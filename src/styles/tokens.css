@@ -1,0 +1,36 @@
+/* Token warna Lega (SPEC R-U1). Komponen hanya boleh memakai variabel ini. */
+:root {
+  --bg: #f5f7fa;
+  --side: #ffffff;
+  --card: #ffffff;
+  --raised: #eceff4;
+  --text: #111827;
+  --sec: #4b5565;
+  --muted: #6b7487;
+  --line: color-mix(in srgb, var(--text) 10%, transparent);
+  --accent: #2563eb;
+  --on-accent: #ffffff;
+  --accent-ink: #1d4ed8;
+  --pos: #16a34a;
+  --neg: #dc2626;
+  --warn: #b45309;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d14;
+    --side: #07080d;
+    --card: #11141c;
+    --raised: #1a1e28;
+    --text: #eef0f5;
+    --sec: #a3a9b8;
+    --muted: #7a8296;
+    --line: color-mix(in srgb, var(--text) 10%, transparent);
+    --accent: #3b82f6;
+    --on-accent: #ffffff;
+    --accent-ink: #93c5fd;
+    --pos: #4cc38a;
+    --neg: #e5484d;
+    --warn: #f5a524;
+  }
+}

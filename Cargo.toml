@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/lega-core", "src-tauri"]
+
+# Disk tipis: info debug secukupnya (jalankan `cargo clean` bila target/ > 6 GB).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

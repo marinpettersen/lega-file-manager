@@ -2,6 +2,18 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Kerangka proyek Tauri + lega-core
+- **Apa:** workspace Cargo (`crates/lega-core`, `src-tauri`), aplikasi Tauri 2 + React 19 + Vite + Tailwind v4, `src/styles/tokens.css` (token terang dan gelap, R-U1) yang dipetakan ke tema Tailwind, font IBM Plex Sans/Mono, `README.md`, `.gitignore`, dan `crates/lega-core/tests/spec_trace.rs`.
+- **Kenapa:** dasar untuk tugas berikutnya; `spec_trace` menegakkan alur spec-driven (CLAUDE.md butir 3).
+- **ID spec:** R-U1 (token warna; bukti test menyusul), semua ID lain masih di `PENDING` dengan alasan "belum dibangun".
+- **Catatan:** profil dev memakai `debug = "line-tables-only"` dan `opt-level = 1` untuk dependensi (disk tipis). Token `--side` terang belum ditentukan spec, dipakai `#FFFFFF`; `--accent-ink` dan `--warn` dipilih agar terbaca di kedua tema.
+- **Verifikasi:**
+  - RED: `spec_trace` dengan `PENDING` kosong gagal dan mendaftar 72 ID tanpa test; setelah semua ID masuk `PENDING`, 4 test lulus.
+  - Uji mutasi: file test sementara berisi `fn r12_contoh` membuat `spec_trace_pending_tidak_basi` gagal dengan "R-12 sudah punya test", sedangkan R-1 tidak ikut tertandai (batas kata benar). File sementara dihapus.
+  - `cargo test -p lega-core`, `cargo build -p lega`, dan `npm run build` berhasil. Jendela tidak dijalankan (`tauri dev` tidak diuji secara visual).
+  - UI: layar hanya judul "Lega" di atas token latar; belum ada komponen, jadi pemeriksaan R-U8 penuh (ui-ux-pro-max, unslop, NN/g, Laws of UX) dilakukan pada tugas UI pertama.
+
+
 ## 2026-12-14 — Spec v0.1 disetujui
 - **Apa:** menulis `SPEC.md` (R-1 sampai R-38, R-U1 sampai R-U8, AC-1 sampai AC-22), `CLAUDE.md` (alur kerja, do & don't), dan desain Figma draf 1 sampai 3.
 - **Kenapa:** pemilik ingin satu aplikasi yang menggabungkan peta disk, duplikat, dan perapian berbasis kata kunci, dengan penghapusan yang selalu aman.

@@ -2,6 +2,15 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Area terlindungi: putaran perbaikan 1 (Tugas 5)
+- **Apa:** perbaikan hasil tinjauan `protect.rs`, lima butir. ID spec: R-12, AC-7.
+  1. Konteks dinormalkan sekali di `ProtectCtx::new(system_drive, system_root, profil, users_dir)`; field privat. Konteks tidak terurai (drive sistem bukan root drive, `SystemRoot` tidak di drive itu) membuat `is_protected` menolak semua path. `from_env` memakai `C:\`, `C:\Windows`, `C:\Users` untuk nilai yang tidak terurai. Struct literal tidak dipakai lagi; konsumen memakai `new` atau `from_env`.
+  2. Cek nama pendek 8.3 juga untuk `System Volume Information` dan `$Recycle.Bin` di setiap drive (`SYSTEM~1`, `$RECYC~1.BIN`).
+  3. UNC: share `<huruf>$` dan `ADMIN$` terlindungi seluruhnya di server mana pun. Hanya `\\?\UNC\` yang awalan verbatim-UNC; `\\unc\share\...` kini server `unc`. Share UNC lain tetap hanya kena aturan setiap-drive dan root share.
+  4. `<SystemDrive>\Users` selalu ikut dilindungi, juga bila `USERPROFILE` dipindah ke drive lain.
+  5. Profil aktif dihormati hanya bila turunan ketat dari folder Users; `USERPROFILE` = `X:\Users` atau root drive tidak membuka profil lain. Folder Users berupa root drive diabaikan (tidak melindungi seluruh drive).
+- **Verifikasi:** `cargo test -p lega-core` lulus (protect 14, scan 11, category 3, spec_trace 4); clippy bersih. Uji mutasi, tiap satu gagal pada test barunya lalu dikembalikan: konteks rusak membuka (`konteks_rusak_menolak_semua`), 8.3 setiap drive dimatikan (`nama_pendek_di_setiap_drive`), `share_admin` dimatikan dan awalan `\\unc\` dikembalikan (`share_admin_unc_terlindungi`), `<SystemDrive>\Users` dilepas (`profil_dipindah_drive...`), cek turunan ketat dihapus (`profil_bukan_anak_users...`).
+
 ## 2026-12-14 — Area terlindungi (Tugas 5)
 - **Apa:** `crates/lega-core/src/protect.rs`: `ProtectCtx` (`from_env`) dan `is_protected(path, ctx)`, diekspor dari `lib.rs`. Test di `tests/protect.rs` (9 test, semua bernama `r12_ac7_*`).
 - **Kenapa:** penjaga backend R-12. Tugas hapus, pindah, dan File Besar memanggilnya dan menolak apa pun yang ditandai.

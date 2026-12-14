@@ -1,14 +1,19 @@
 //! R-12 / AC-7: area terlindungi. Semua path memakai drive X: palsu, tidak menyentuh disk.
 
 use lega_core::{ProtectCtx, is_protected};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn ctx() -> ProtectCtx {
-    ProtectCtx {
-        system_drive: PathBuf::from("X:\\"),
-        system_root: PathBuf::from("X:\\Windows"),
-        current_user_profile: PathBuf::from("X:\\Users\\Saya"),
-        users_dir: PathBuf::from("X:\\Users"),
+    ctx_dengan("X:\\", "X:\\Windows", "X:\\Users\\Saya", "X:\\Users")
+}
+
+fn ctx_dengan(drive: &str, root: &str, profil: &str, users: &str) -> ProtectCtx {
+    ProtectCtx::new(Path::new(drive), Path::new(root), Path::new(profil), Path::new(users))
+}
+
+fn cek_ctx(c: &ProtectCtx, daftar: &[&str], harapan: bool) {
+    for p in daftar {
+        assert_eq!(is_protected(Path::new(p), c), harapan, "{p} seharusnya terlindungi={harapan}");
     }
 }
 
@@ -157,8 +162,62 @@ fn r12_ac7_unc_root_dan_isi_khusus() {
 #[test]
 fn r12_ac7_from_env_memakai_variabel_lingkungan() {
     let c = ProtectCtx::from_env();
-    assert!(c.system_drive.to_string_lossy().ends_with('\\'));
-    assert!(is_protected(&c.system_root.join("System32\\x.dll"), &c));
-    assert!(is_protected(&c.current_user_profile, &c));
-    assert!(!is_protected(&c.current_user_profile.join("Downloads\\a.zip"), &c));
+    let env = |k: &str| std::path::PathBuf::from(std::env::var_os(k).unwrap_or_default());
+    let root = env("SystemRoot");
+    let profil = env("USERPROFILE");
+    if root.as_os_str().is_empty() || profil.as_os_str().is_empty() {
+        return; // lingkungan CI tanpa variabel Windows
+    }
+    assert!(is_protected(&root.join("System32\\x.dll"), &c));
+    assert!(is_protected(&profil, &c));
+    assert!(!is_protected(&profil.join("Downloads\\a.zip"), &c));
+}
+
+#[test]
+fn r12_ac7_konteks_rusak_menolak_semua() {
+    for (d, r) in [("C", "C:\\Windows"), ("", ""), ("X:\\Windows", "X:\\Windows"), ("X:\\", "D:\\Windows"), ("X:\\", "X:\\")] {
+        let c = ctx_dengan(d, r, "X:\\Users\\Saya", "X:\\Users");
+        cek_ctx(&c, &["X:\\Program Files\\a", "D:\\Kerja\\x", "X:\\Users\\Saya\\a"], true);
+    }
+}
+
+#[test]
+fn r12_ac7_nama_pendek_di_setiap_drive() {
+    cek(&["X:\\SYSTEM~1\\a", "D:\\SYSTEM~1\\a", "D:\\$RECYC~1.BIN\\a", "D:\\$RECYC~1.BIN"], true);
+    cek(&["D:\\Kerja~final\\a"], false);
+}
+
+#[test]
+fn r12_ac7_share_admin_unc_terlindungi() {
+    cek(
+        &[
+            "\\\\localhost\\C$\\Windows\\System32\\x.dll",
+            "\\\\?\\UNC\\127.0.0.1\\C$\\Program Files\\a",
+            "\\\\srv\\d$\\Kerja\\a",
+            "\\\\srv\\ADMIN$\\a",
+            "\\\\unc\\share\\$Recycle.Bin\\a",
+            "\\\\?\\UNC\\unc\\share\\$Recycle.Bin\\a",
+        ],
+        true,
+    );
+    // Server bernama "unc" tetap server: isi biasa tidak terlindungi.
+    cek(&["\\\\unc\\share\\Kerja\\a", "\\\\srv\\data$\\a", "\\\\srv\\Kerja\\Windows\\a"], false);
+}
+
+#[test]
+fn r12_ac7_profil_dipindah_drive_users_sistem_tetap_terlindungi() {
+    let c = ctx_dengan("X:\\", "X:\\Windows", "D:\\Users\\Saya", "D:\\Users");
+    cek_ctx(&c, &["X:\\Users\\Default\\a", "X:\\Users\\Public", "X:\\Users\\Lain\\a", "D:\\Users\\Lain\\a", "D:\\Users\\Saya"], true);
+    cek_ctx(&c, &["D:\\Users\\Saya\\Desktop\\a"], false);
+}
+
+#[test]
+fn r12_ac7_profil_bukan_anak_users_tidak_membuka_profil_lain() {
+    for profil in ["X:\\Users", "X:\\", "D:\\", "X:\\Users\\"] {
+        let c = ctx_dengan("X:\\", "X:\\Windows", profil, "X:\\Users");
+        cek_ctx(&c, &["X:\\Users\\Lain\\a", "X:\\Users\\Default\\a", "X:\\Users", "X:\\Users\\Saya\\a"], true);
+    }
+    // Users dir = root drive tidak boleh melindungi seluruh drive data.
+    let c = ctx_dengan("X:\\", "X:\\Windows", "D:\\Saya", "D:\\");
+    cek_ctx(&c, &["D:\\Kerja\\a"], false);
 }

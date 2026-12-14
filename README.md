@@ -6,6 +6,23 @@ Lega menggabungkan peta disk, pencari duplikat, dan perapian file berdasarkan ka
 
 > **Status:** sedang dibangun (v0.1 / MVP). Belum ada rilis.
 
+![Peta Disk](docs/screenshots/peta-disk.png)
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/duplikat.png" alt="Duplikat dengan pratinjau foto"></td>
+    <td><img src="docs/screenshots/rapikan.png" alt="Rapikan berdasarkan kata kunci"></td>
+  </tr>
+  <tr>
+    <td align="center">Duplikat: pratinjau, pilih salinan yang disimpan</td>
+    <td align="center">Rapikan: cari kata kunci, cek isi, pindahkan</td>
+  </tr>
+</table>
+
+![Peta Disk tema gelap](docs/screenshots/peta-disk-gelap.png)
+
+<sub>Gambar di atas adalah desain Figma dengan data contoh, bukan tangkapan layar aplikasi. Tangkapan layar asli akan menyusul setelah UI selesai dibangun.</sub>
+
 ## Fitur v0.1
 
 | Fitur | Yang dilakukan |
@@ -87,3 +104,7 @@ Proyek ini dikerjakan dengan alur **spec-driven**:
 3. Setiap unit kerja ditutup dengan entri di `DEV-LOG.md`.
 
 Lihat [`CLAUDE.md`](CLAUDE.md) untuk panduan lengkapnya.
+
+## Lisensi
+
+[MIT](LICENSE)

@@ -74,7 +74,6 @@ const PENDING: &[(&str, &str)] = &[
     ("R-6", "belum dibangun"),
     ("R-7", "belum dibangun"),
     ("R-8", "belum dibangun"),
-    ("R-9", "belum dibangun"),
     ("R-U1", "belum dibangun"),
     ("R-U2", "belum dibangun"),
     ("R-U3", "belum dibangun"),

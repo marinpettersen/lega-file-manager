@@ -2,6 +2,16 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Kategori file (Tugas 2)
+- **Apa:** `crates/lega-core/src/category.rs` dengan `Category` (serde huruf kecil), `FileKind`, `category_of`, `file_kind_of`; satu tabel ekstensi huruf kecil, ekstensi ganda `tar.gz/xz/bz2/zst` dicek lebih dulu. Ditambah dependensi `serde` (derive) dan `serde_json` (dev).
+- **Kenapa:** warna petak peta disk dan filter File Besar/pratinjau butuh pemetaan ekstensi yang satu tempat (R-9).
+- **ID spec:** R-9 (dikeluarkan dari `PENDING`). AC-5 (kategori dominan menurut byte) tetap `PENDING` sampai Tugas 4.
+- **Keputusan:** `.iso/.vhd/.vhdx/.img/.vmdk` = kategori Arsip, jenis ImageDisk; `.msi/.exe/.msix/.appx` = App, Installer; `.dll/.sys/.tmp/.cache` = App; file teks biasa (`txt/md/log/csv`) = Doc, jenis Teks; kode dan file `lock` = Kode; nama berawalan titik (`.gitignore`) atau berakhiran titik = Lainnya.
+- **Verifikasi:**
+  - RED: `cargo test -p lega-core --test category` gagal dengan "unresolved imports" sebelum kode ada.
+  - Uji mutasi: menghapus `dll` dari tabel membuat `r9_kategori_ekstensi` gagal (left: Lainnya, right: App); dikembalikan, lulus.
+  - Setelah R-9 dikeluarkan dari `PENDING`, `cargo test -p lega-core` lulus (3 test category + 4 spec_trace). Tidak ada UI.
+
 ## 2026-12-14 — Kerangka proyek Tauri + lega-core
 - **Apa:** workspace Cargo (`crates/lega-core`, `src-tauri`), aplikasi Tauri 2 + React 19 + Vite + Tailwind v4, `src/styles/tokens.css` (token terang dan gelap, R-U1) yang dipetakan ke tema Tailwind, font IBM Plex Sans/Mono, `README.md`, `.gitignore`, dan `crates/lega-core/tests/spec_trace.rs`.
 - **Kenapa:** dasar untuk tugas berikutnya; `spec_trace` menegakkan alur spec-driven (CLAUDE.md butir 3).

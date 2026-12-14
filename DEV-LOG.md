@@ -2,6 +2,16 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Duplikat: putaran perbaikan 1 (Tugas 10)
+- **Apa:**
+  1. **R-17:** `removal_targets` mengecek ulang salinan yang disimpan (`symlink_metadata`: harus ada, file biasa, ukuran dan mtime sama dengan hasil pindai); kalau tidak, `OpError::TidakBerlaku("Salinan yang disimpan sudah berubah atau hilang; pindai ulang dulu")`. Mencegah hapus yang lain padahal semua salinan sudah tidak utuh.
+  2. **R-15:** `DupProgress` kini punya `files_done`/`files_total` (satuan file-tahap, tidak pernah turun) dan `fraction` 0..=1 (tahap parsial 30%, tahap penuh 70%, tidak pernah turun, 1.0 hanya bila selesai tanpa batal). Byte lama dipertahankan. `DupProgress` tidak lagi `Eq` (ada f64).
+  3. Dokumen: grup yang sudah dikirim lewat `on_group` harus dibuang pemanggil bila hasilnya `Err(Cancelled)`.
+  4. Test dua pohon (`tree_idx` 0 dan 1, satu grup) dan klem `min_size = 0`.
+  5. Hash berjalan di `rayon::ThreadPool` sendiri (`available_parallelism`), jadi jeda tidak menahan kolam global. Gagal membuat kolam = jatuh ke kolam global.
+- **ID spec:** R-15, R-17, R-13.
+- **Verifikasi:** `cargo test -p lega-core` lulus (dupes 24 test, 3 kali tanpa flaky), clippy bersih. Mutasi (dikembalikan): cek ulang keep dimatikan, `r17_salinan_disimpan_dicek_ulang` gagal; klem min dihapus, `r13_min_size_nol...` gagal; pecahan tahap-lokal tanpa penjaga monoton, `r15_progres_kandidat...` gagal; `files_total` tidak bertambah, gagal; `selesai` tidak diset, `r15_pecahan_tanpa_tahap_penuh...` gagal. Catatan: penjaga monoton di thread pemanggil (`maks`) menutupi rumus tahap-lokal; mutasi baru terdeteksi bila keduanya dimatikan, jadi penjaga itu sabuk pengaman. Kolam rayon khusus tidak punya test (perilaku internal, tidak terlihat dari luar).
+
 ## 2026-12-14 — Duplikat: pencari blake3 bertahap (Tugas 10)
 - **Apa:** `crates/lega-core/src/dupes.rs` (`find_duplicates`, `DupGroup`/`DupFile`, `DupCtl`, `DupProgress`, `KeepRule`, `pick_keep`, `removal_targets`, `Cancelled`) dan `tests/dupes.rs` (18 test). Tidak ada dependency baru (blake3, rayon sudah ada).
 - **Kenapa:** menemukan salinan identik tanpa pernah menyentuh data, dan memastikan backend tidak bisa menghapus semua salinan.

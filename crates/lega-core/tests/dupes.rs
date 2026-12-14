@@ -316,19 +316,66 @@ fn r17_ac9_semua_salinan_ditolak() {
     assert!(removal_targets(&grup(vec![df("D:\\a", 1, 1)]), 0).is_err());
     let kosong = DupGroup { hash: [0; 32], size: 0, savings: 0, files: vec![] };
     assert!(removal_targets(&kosong, 0).is_err());
-    // Untuk setiap keep yang sah: persis n-1 target dan salinan yang disimpan tidak ada di dalamnya.
+    // Untuk setiap keep yang sah (file nyata): persis n-1 target, salinan yang disimpan tidak ikut.
+    let (_fx, t) = tiga_salinan();
+    let nyata = cari(&t, 1 << 20, &ctx_bebas()).remove(0);
     for keep in 0..3 {
-        let t = removal_targets(&g, keep).unwrap();
-        assert_eq!(t.len(), 2);
-        assert!(t.iter().all(|x| x.path != g.files[keep].path));
+        let tg = removal_targets(&nyata, keep).unwrap();
+        assert_eq!(tg.len(), 2);
+        assert!(tg.iter().all(|x| x.path != nyata.files[keep].path));
     }
     // Entri dengan path sama dengan yang disimpan tidak pernah ikut jadi target.
-    let g2 = grup(vec![df("D:\\a", 1, 1), df("d:\\A", 1, 1)]);
+    let kembar = |i: usize| DupFile { path: PathBuf::from(nyata.files[i].path.to_string_lossy().to_uppercase()), ..nyata.files[i].clone() };
+    let mut g2 = nyata.clone();
+    g2.files = vec![nyata.files[0].clone(), kembar(0)];
     assert!(removal_targets(&g2, 0).is_err(), "satu-satunya 'salinan lain' adalah file yang sama");
-    let g3 = grup(vec![df("D:\\a", 1, 1), df("d:\\A", 1, 1), df("D:\\b", 1, 1)]);
-    let t = removal_targets(&g3, 0).unwrap();
-    assert_eq!(t.len(), 1);
-    assert_eq!(t[0].path, PathBuf::from("D:\\b"));
+    let mut g3 = nyata.clone();
+    g3.files = vec![nyata.files[0].clone(), kembar(0), nyata.files[1].clone()];
+    let tg = removal_targets(&g3, 0).unwrap();
+    assert_eq!(tg.len(), 1);
+    assert_eq!(tg[0].path, nyata.files[1].path);
+}
+
+fn tiga_salinan() -> (Fixture, Tree) {
+    let fx = Fixture::new();
+    let d = isi(70, 2 * MIB);
+    for rel in ["a.bin", "b.bin", "c.bin"] {
+        tulis(&fx, rel, &d);
+    }
+    let t = pindai(&fx);
+    (fx, t)
+}
+
+#[test]
+fn r17_salinan_disimpan_dicek_ulang() {
+    // Salinan yang disimpan hilang: menghapus dua lainnya akan menghapus semua salinan. Ditolak.
+    let (fx, t) = tiga_salinan();
+    let g = cari(&t, 1 << 20, &ctx_bebas()).remove(0);
+    fs::remove_file(fx.p("a.bin")).unwrap();
+    assert!(matches!(removal_targets(&g, 0), Err(OpError::TidakBerlaku(m)) if m.contains("pindai ulang")));
+    // Menyimpan salinan lain yang masih utuh tetap boleh.
+    assert_eq!(removal_targets(&g, 1).unwrap().len(), 2);
+
+    // Berubah ukuran.
+    let (fx, t) = tiga_salinan();
+    let g = cari(&t, 1 << 20, &ctx_bebas()).remove(0);
+    fs::write(fx.p("a.bin"), isi(71, MIB)).unwrap();
+    assert!(removal_targets(&g, 0).is_err());
+
+    // Ukuran sama, hanya waktu ubah yang berbeda.
+    let (fx, t) = tiga_salinan();
+    let g = cari(&t, 1 << 20, &ctx_bebas()).remove(0);
+    let f = fs::OpenOptions::new().write(true).open(fx.p("a.bin")).unwrap();
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600)).unwrap();
+    drop(f);
+    assert!(removal_targets(&g, 0).is_err());
+
+    // Diganti folder bernama sama.
+    let (fx, t) = tiga_salinan();
+    let g = cari(&t, 1 << 20, &ctx_bebas()).remove(0);
+    fs::remove_file(fx.p("a.bin")).unwrap();
+    fs::create_dir(fx.p("a.bin")).unwrap();
+    assert!(removal_targets(&g, 0).is_err());
 }
 
 #[test]
@@ -542,4 +589,93 @@ fn r15_grup_langsung_dikirim_sebelum_selesai() {
     assert_eq!(g.len(), 2);
     assert_eq!(*urutan.lock().unwrap(), [2 * MIB as u64, 6 * MIB as u64], "yang cepat muncul lebih dulu");
     assert_eq!(g[0].size, 6 * MIB as u64, "hasil akhir tetap terurut menurut penghematan");
+}
+
+// ------------------------------------------------------------------ putaran perbaikan 1
+
+#[test]
+fn r15_progres_kandidat_dan_pecahan_tidak_pernah_turun() {
+    let (_fx, t) = fixture_lambat();
+    let ctl = DupCtl::default();
+    ctl.vertraging_ms.store(100, Ordering::Relaxed);
+    let rekam: Mutex<Vec<DupProgress>> = Mutex::new(Vec::new());
+    let g = find_duplicates(&[&t], 1 << 20, &ctx_bebas(), &ctl, &|p| rekam.lock().unwrap().push(*p), &|_| {}).unwrap();
+    assert_eq!(g.len(), 1);
+    let r = rekam.lock().unwrap();
+    assert!(r.len() >= 5);
+    for w in r.windows(2) {
+        assert!(w[1].fraction >= w[0].fraction, "pecahan turun: {:?} -> {:?}", w[0], w[1]);
+        assert!(w[1].files_done >= w[0].files_done && w[1].files_total >= w[0].files_total);
+    }
+    assert!(r.iter().all(|p| (0.0..=1.0).contains(&p.fraction) && p.files_done <= p.files_total));
+    assert!(r.iter().any(|p| p.fraction > 0.0 && p.fraction < 1.0), "ada tik di tengah jalan");
+    assert!(r.iter().any(|p| p.fraction >= 0.3), "tahap penuh terlihat");
+    let akhir = r.last().unwrap();
+    assert_eq!(akhir.fraction, 1.0);
+    assert_eq!((akhir.files_done, akhir.files_total), (6, 6), "3 kandidat x 2 tahap");
+}
+
+#[test]
+fn r15_pecahan_tanpa_tahap_penuh_berakhir_satu() {
+    // Tidak ada yang lolos ke hash penuh (isi beda): tetap berakhir 1.0.
+    let fx = Fixture::new();
+    tulis(&fx, "a.bin", &isi(80, 2 * MIB));
+    tulis(&fx, "b.bin", &isi(81, 2 * MIB));
+    let t = pindai(&fx);
+    let akhir = Mutex::new(DupProgress::default());
+    let g = find_duplicates(&[&t], 1 << 20, &ctx_bebas(), &DupCtl::default(), &|p| *akhir.lock().unwrap() = *p, &|_| {}).unwrap();
+    assert!(g.is_empty());
+    let p = *akhir.lock().unwrap();
+    assert_eq!((p.fraction, p.files_done, p.files_total), (1.0, 2, 2));
+}
+
+#[test]
+fn r15_dibatalkan_pecahan_bukan_satu() {
+    let (_fx, t) = fixture_lambat();
+    let ctl = DupCtl::default();
+    ctl.cancel.store(false, Ordering::SeqCst);
+    ctl.vertraging_ms.store(100, Ordering::Relaxed);
+    let akhir = Mutex::new(DupProgress::default());
+    let r = thread::scope(|s| {
+        let h = s.spawn(|| find_duplicates(&[&t], 1 << 20, &ctx_bebas(), &ctl, &|p| *akhir.lock().unwrap() = *p, &|_| {}));
+        tunggu(|| akhir.lock().unwrap().done > 0);
+        ctl.cancel.store(true, Ordering::SeqCst);
+        h.join().unwrap()
+    });
+    assert_eq!(r.unwrap_err(), Cancelled);
+    assert!(akhir.lock().unwrap().fraction < 1.0);
+}
+
+#[test]
+fn r13_dua_pohon_berbeda_satu_grup() {
+    let (fa, fb) = (Fixture::new(), Fixture::new());
+    let d = isi(90, 2 * MIB);
+    tulis(&fa, "satu/a.bin", &d);
+    tulis(&fb, "dua/b.bin", &d);
+    tulis(&fb, "dua/lain.bin", &isi(91, 2 * MIB));
+    let (ta, tb) = (pindai(&fa), pindai(&fb));
+    let g = find_duplicates(&[&ta, &tb], 1 << 20, &ctx_bebas(), &DupCtl::default(), &|_| {}, &|_| {}).unwrap();
+    assert_eq!(g.len(), 1);
+    let mut idx: Vec<usize> = g[0].files.iter().map(|f| f.tree_idx).collect();
+    idx.sort();
+    assert_eq!(idx, [0, 1]);
+    for f in &g[0].files {
+        let tree = [&ta, &tb][f.tree_idx];
+        assert_eq!(tree.path_of(f.id), f.path, "id valid di pohon asalnya");
+    }
+    assert_eq!(removal_targets(&g[0], 0).unwrap().len(), 1);
+}
+
+#[test]
+fn r13_min_size_nol_dijepit_file_kosong_tidak_ikut() {
+    let fx = Fixture::new();
+    fx.file("kosong1.bin", 0);
+    fx.file("kosong2.bin", 0);
+    tulis(&fx, "k1.bin", b"0123456789");
+    tulis(&fx, "k2.bin", b"0123456789");
+    let t = pindai(&fx);
+    let g = cari(&t, 0, &ctx_bebas());
+    assert_eq!(g.len(), 1);
+    assert_eq!(nama(&g[0]), ["k1.bin", "k2.bin"]);
+    assert_eq!(g[0].size, 10);
 }

@@ -12,9 +12,17 @@
 //! hardlink kecil tidak terdeteksi dan bisa tampil sebagai duplikat; menghapus salah
 //! satunya tetap tidak merusak data (nama yang lain tetap ada).
 //!
-//! Progres: `total` dan `done` dalam **byte yang dibaca pada tahap berjalan** (tahap
-//! hash parsial, lalu tahap hash penuh; keduanya mulai dari 0 saat tahap berganti).
-//! Byte dipilih daripada jumlah file supaya satu file raksasa tidak membuat bar diam.
+//! Progres (R-15), tiga ukuran:
+//! - `done`/`total`: **byte yang dibaca pada tahap berjalan** (tahap hash parsial, lalu
+//!   tahap hash penuh; keduanya mulai dari 0 saat tahap berganti).
+//! - `files_done`/`files_total`: satuan "file-tahap". `files_total` mulai dari jumlah
+//!   kandidat dan bertambah sebesar jumlah file yang lolos ke hash penuh saat tahap itu
+//!   dimulai; `files_done` naik tiap file selesai diproses di tahapnya (juga yang
+//!   dibuang). Keduanya tidak pernah turun, dan sama di akhir.
+//! - `fraction` (0..=1), untuk persen di UI: tahap parsial berbobot 30% dan tahap penuh
+//!   70% dari byte (hash penuh jauh lebih berat). Tidak pernah turun, dan tepat 1.0 hanya
+//!   bila pencarian selesai tanpa dibatalkan.
+//!
 //! `on_progress` dan `on_group` selalu dipanggil dari thread pemanggil.
 
 use std::collections::{HashMap, HashSet};
@@ -22,8 +30,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -97,7 +105,7 @@ pub struct DupCtl {
     pub vertraging_ms: AtomicU64,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct DupProgress {
     /// Byte yang sudah dibaca pada tahap berjalan.
     pub done: u64,
@@ -105,6 +113,11 @@ pub struct DupProgress {
     pub total: u64,
     /// File yang dibuang dari pencarian karena tidak terbaca (terkunci, hilang, akses ditolak).
     pub skipped: u64,
+    /// Kandidat yang sudah selesai diproses (satuan file-tahap, lihat dokumentasi modul).
+    pub files_done: u64,
+    pub files_total: u64,
+    /// Kemajuan keseluruhan 0..=1, tidak pernah turun.
+    pub fraction: f64,
 }
 
 /// Aturan memilih satu salinan yang disimpan (R-17).
@@ -190,9 +203,48 @@ fn kumpulkan(trees: &[&Tree], min_size: u64, ctx: &ProtectCtx, ctl: &DupCtl) -> 
 
 #[derive(Default)]
 struct Bersama {
-    done: AtomicU64,
-    total: AtomicU64,
+    /// Tahap berjalan: 2 = hash parsial, 3 = hash penuh.
+    tahap: AtomicU8,
+    selesai: AtomicBool,
+    d2: AtomicU64,
+    t2: AtomicU64,
+    d3: AtomicU64,
+    t3: AtomicU64,
     skipped: AtomicU64,
+    f_done: AtomicU64,
+    f_total: AtomicU64,
+}
+
+impl Bersama {
+    fn tambah(&self, tahap: u8, n: u64) {
+        let d = if tahap == 2 { &self.d2 } else { &self.d3 };
+        d.fetch_add(n, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> DupProgress {
+        let tahap = self.tahap.load(Ordering::SeqCst);
+        let (done, total) = if tahap >= 3 {
+            (self.d3.load(Ordering::SeqCst), self.t3.load(Ordering::SeqCst))
+        } else {
+            (self.d2.load(Ordering::SeqCst), self.t2.load(Ordering::SeqCst))
+        };
+        let bagian = |d: u64, t: u64| if t == 0 { 1.0 } else { (d as f64 / t as f64).min(1.0) };
+        let fraction = if self.selesai.load(Ordering::SeqCst) {
+            1.0
+        } else if tahap >= 3 {
+            0.3 + 0.7 * if self.t3.load(Ordering::SeqCst) == 0 { 0.0 } else { bagian(done, total) }
+        } else {
+            0.3 * bagian(done, total)
+        };
+        DupProgress {
+            done,
+            total,
+            skipped: self.skipped.load(Ordering::Relaxed),
+            files_done: self.f_done.load(Ordering::SeqCst),
+            files_total: self.f_total.load(Ordering::SeqCst),
+            fraction,
+        }
+    }
 }
 
 enum Henti {
@@ -220,6 +272,7 @@ fn jeda(ctl: &DupCtl) -> Result<(), Henti> {
 
 /// Baca `sisa` byte (`None` = sampai EOF) dari posisi file sekarang ke `h`.
 /// File lebih pendek dari yang dijanjikan = `Lewati`.
+#[allow(clippy::too_many_arguments)]
 fn baca_hash(
     f: &mut File,
     mut sisa: Option<u64>,
@@ -227,6 +280,7 @@ fn baca_hash(
     h: &mut blake3::Hasher,
     ctl: &DupCtl,
     st: &Bersama,
+    tahap: u8,
     terbaca: &mut u64,
 ) -> Result<(), Henti> {
     let mut buf = vec![0u8; potongan];
@@ -247,7 +301,7 @@ fn baca_hash(
         }
         h.update(&buf[..n]);
         *terbaca += n as u64;
-        st.done.fetch_add(n as u64, Ordering::Relaxed);
+        st.tambah(tahap, n as u64);
         if let Some(s) = sisa.as_mut() {
             *s -= n as u64;
         }
@@ -265,11 +319,11 @@ fn hash_parsial_file(k: &Kand, ctl: &DupCtl, st: &Bersama, terbaca: &mut u64) ->
     let mut f = File::open(&k.path)?;
     let mut h = blake3::Hasher::new();
     if k.size <= SELURUH {
-        baca_hash(&mut f, Some(k.size), PARSIAL as usize, &mut h, ctl, st, terbaca)?;
+        baca_hash(&mut f, Some(k.size), PARSIAL as usize, &mut h, ctl, st, 2, terbaca)?;
     } else {
-        baca_hash(&mut f, Some(PARSIAL), PARSIAL as usize, &mut h, ctl, st, terbaca)?;
+        baca_hash(&mut f, Some(PARSIAL), PARSIAL as usize, &mut h, ctl, st, 2, terbaca)?;
         f.seek(SeekFrom::Start(k.size - PARSIAL))?;
-        baca_hash(&mut f, Some(PARSIAL), PARSIAL as usize, &mut h, ctl, st, terbaca)?;
+        baca_hash(&mut f, Some(PARSIAL), PARSIAL as usize, &mut h, ctl, st, 2, terbaca)?;
     }
     Ok(*h.finalize().as_bytes())
 }
@@ -277,7 +331,7 @@ fn hash_parsial_file(k: &Kand, ctl: &DupCtl, st: &Bersama, terbaca: &mut u64) ->
 fn hash_penuh_file(k: &Kand, ctl: &DupCtl, st: &Bersama, terbaca: &mut u64) -> Result<[u8; 32], Henti> {
     let mut f = File::open(&k.path)?;
     let mut h = blake3::Hasher::new();
-    baca_hash(&mut f, None, POTONGAN_PENUH, &mut h, ctl, st, terbaca)?;
+    baca_hash(&mut f, None, POTONGAN_PENUH, &mut h, ctl, st, 3, terbaca)?;
     Ok(*h.finalize().as_bytes())
 }
 
@@ -288,21 +342,24 @@ type HashFile = fn(&Kand, &DupCtl, &Bersama, &mut u64) -> Result<[u8; 32], Henti
 fn hash_satu(
     k: &Kand,
     rencana: u64,
+    tahap: u8,
     f: HashFile,
     ctl: &DupCtl,
     st: &Bersama,
 ) -> Result<Option<[u8; 32]>, Cancelled> {
     jeda(ctl).map_err(|_| Cancelled)?;
     let mut terbaca = 0u64;
-    match f(k, ctl, st, &mut terbaca) {
-        Ok(h) => Ok(Some(h)),
-        Err(Henti::Batal) => Err(Cancelled),
+    let hasil = match f(k, ctl, st, &mut terbaca) {
+        Ok(h) => Some(h),
+        Err(Henti::Batal) => return Err(Cancelled),
         Err(Henti::Lewati) => {
             st.skipped.fetch_add(1, Ordering::Relaxed);
-            st.done.fetch_add(rencana.saturating_sub(terbaca), Ordering::Relaxed);
-            Ok(None)
+            st.tambah(tahap, rencana.saturating_sub(terbaca));
+            None
         }
-    }
+    };
+    st.f_done.fetch_add(1, Ordering::SeqCst);
+    Ok(hasil)
 }
 
 fn buat_grup(hash: [u8; 32], size: u64, mut files: Vec<DupFile>) -> DupGroup {
@@ -316,7 +373,7 @@ fn kerjakan(kand: &[Kand], ctl: &DupCtl, st: &Bersama, tx: mpsc::Sender<DupGroup
     // Tahap 2: hash parsial. `total` sudah diisi pemanggil.
     let parsial: Vec<Option<[u8; 32]>> = kand
         .par_iter()
-        .map(|k| hash_satu(k, k.size.min(SELURUH), hash_parsial_file, ctl, st))
+        .map(|k| hash_satu(k, k.size.min(SELURUH), 2, hash_parsial_file, ctl, st))
         .collect::<Result<_, _>>()?;
     let mut kelompok: HashMap<(u64, [u8; 32]), Vec<usize>> = HashMap::new();
     for (i, h) in parsial.iter().enumerate() {
@@ -340,12 +397,14 @@ fn kerjakan(kand: &[Kand], ctl: &DupCtl, st: &Bersama, tx: mpsc::Sender<DupGroup
         }
     }
     // Tahap 3: hash penuh; tahap baru, progres mulai dari nol.
-    st.done.store(0, Ordering::Relaxed);
-    st.total.store(ukuran_penuh, Ordering::Relaxed);
+    st.f_total.fetch_add(perlu_penuh.iter().map(|g| g.len() as u64).sum(), Ordering::SeqCst);
+    st.d3.store(0, Ordering::SeqCst);
+    st.t3.store(ukuran_penuh, Ordering::SeqCst);
+    st.tahap.store(3, Ordering::SeqCst);
     perlu_penuh.par_iter().try_for_each_with(tx, |tx, idx| -> Result<(), Cancelled> {
         let hasil: Vec<Option<[u8; 32]>> = idx
             .par_iter()
-            .map(|&i| hash_satu(&kand[i], kand[i].size, hash_penuh_file, ctl, st))
+            .map(|&i| hash_satu(&kand[i], kand[i].size, 3, hash_penuh_file, ctl, st))
             .collect::<Result<_, _>>()?;
         let mut per_hash: HashMap<[u8; 32], Vec<DupFile>> = HashMap::new();
         for (&i, h) in idx.iter().zip(hasil) {
@@ -360,7 +419,9 @@ fn kerjakan(kand: &[Kand], ctl: &DupCtl, st: &Bersama, tx: mpsc::Sender<DupGroup
             }
         }
         Ok(())
-    })
+    })?;
+    st.selesai.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 /// Cari duplikat di `trees` (R-13 sampai R-16).
@@ -370,8 +431,9 @@ fn kerjakan(kand: &[Kand], ctl: &DupCtl, st: &Bersama, tx: mpsc::Sender<DupGroup
 /// - `on_group`: dipanggil begitu hash penuh sebuah grup terkonfirmasi (R-15); urutan
 ///   panggilan tidak deterministik. Hasil akhir terurut: penghematan menurun, lalu
 ///   ukuran menurun, lalu path file pertama; file dalam grup terurut menurut path.
-/// - Dibatalkan (`ctl.cancel`, juga saat dijeda): `Err(Cancelled)`. Permintaan batal yang
-///   masuk sebelum fungsi kembali selalu menang, walau semua grup sudah ditemukan.
+/// - Dibatalkan (`ctl.cancel`, juga saat dijeda): `Err(Cancelled)`. Grup yang sudah dikirim
+///   lewat `on_group` harus dibuang pemanggil saat fungsi mengembalikan `Err(Cancelled)`.
+///   Permintaan batal yang masuk sebelum fungsi kembali selalu menang, walau semua grup sudah ditemukan.
 /// - File yang tidak bisa dibuka atau dibaca dibuang diam-diam dan dihitung di
 ///   `DupProgress::skipped`.
 pub fn find_duplicates(
@@ -387,17 +449,31 @@ pub fn find_duplicates(
     }
     let kand = kumpulkan(trees, min_size, ctx, ctl)?;
     let st = Bersama::default();
-    st.total.store(kand.iter().map(|k| k.size.min(SELURUH)).sum(), Ordering::Relaxed);
-    let snap = || DupProgress {
-        done: st.done.load(Ordering::Relaxed),
-        total: st.total.load(Ordering::Relaxed),
-        skipped: st.skipped.load(Ordering::Relaxed),
+    st.tahap.store(2, Ordering::SeqCst);
+    st.t2.store(kand.iter().map(|k| k.size.min(SELURUH)).sum(), Ordering::SeqCst);
+    st.f_total.store(kand.len() as u64, Ordering::SeqCst);
+    // Pecahan tidak pernah turun, apa pun urutan pembacaan atom.
+    let maks = Mutex::new(0f64);
+    let snap = || {
+        let mut p = st.snapshot();
+        let mut m = maks.lock().unwrap();
+        *m = m.max(p.fraction);
+        p.fraction = *m;
+        p
     };
 
     let (tx, rx) = mpsc::channel::<DupGroup>();
     let mut out: Vec<DupGroup> = Vec::new();
     let hasil = thread::scope(|s| {
-        let pekerja = s.spawn(|| kerjakan(&kand, ctl, &st, tx));
+        let pekerja = s.spawn(|| {
+            // Kolam sendiri: jeda tidak menahan kolam global rayon milik pekerjaan lain.
+            let n = thread::available_parallelism().map_or(2, |n| n.get());
+            let jalan = || kerjakan(&kand, ctl, &st, tx);
+            match rayon::ThreadPoolBuilder::new().num_threads(n).build() {
+                Ok(kolam) => kolam.install(jalan),
+                Err(_) => jalan(),
+            }
+        });
         let mut terakhir: Option<Instant> = None;
         loop {
             match rx.recv_timeout(Duration::from_millis(20)) {
@@ -465,8 +541,9 @@ pub fn pick_keep(g: &DupGroup, r: KeepRule) -> usize {
 
 /// Semua file grup kecuali `keep`, dengan ukuran dan waktu ubah dari hasil pindai (untuk
 /// `restat`). Menolak bila grup kurang dari 2 file atau `keep` di luar jangkauan; tidak
-/// pernah menghasilkan target yang mencakup semua salinan (R-17): entri lain yang path-nya
-/// sama dengan `keep` juga tidak ikut.
+/// pernah menghasilkan target yang mencakup semua salinan (R-17): salinan yang disimpan
+/// dicek ulang di disk (harus masih file biasa dengan ukuran dan waktu ubah hasil pindai),
+/// dan entri lain yang path-nya sama dengan `keep` tidak ikut.
 pub fn removal_targets(g: &DupGroup, keep: usize) -> Result<Vec<Target>, OpError> {
     if g.files.len() < 2 {
         return Err(OpError::TidakBerlaku("Grup duplikat harus punya minimal dua salinan".into()));
@@ -474,7 +551,15 @@ pub fn removal_targets(g: &DupGroup, keep: usize) -> Result<Vec<Target>, OpError
     if keep >= g.files.len() {
         return Err(OpError::TidakBerlaku("Pilih satu salinan yang disimpan; semua salinan tidak boleh dihapus".into()));
     }
-    let dijaga = kunci(&g.files[keep].path);
+    // Cek ulang salinan yang disimpan tepat sebelum menghasilkan target: bila sudah hilang,
+    // berubah, atau bukan file lagi, menghapus yang lain bisa menghapus semua salinan (R-17).
+    let simpan = &g.files[keep];
+    let utuh = std::fs::symlink_metadata(&simpan.path)
+        .is_ok_and(|md| md.is_file() && md.len() == simpan.size && crate::scan::waktu(&md).0 == simpan.mtime);
+    if !utuh {
+        return Err(OpError::TidakBerlaku("Salinan yang disimpan sudah berubah atau hilang; pindai ulang dulu".into()));
+    }
+    let dijaga = kunci(&simpan.path);
     let targets: Vec<Target> = g
         .files
         .iter()

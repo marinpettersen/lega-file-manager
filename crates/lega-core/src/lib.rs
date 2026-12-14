@@ -8,6 +8,7 @@ pub mod journal;
 pub mod ops;
 pub mod protect;
 pub mod scan;
+pub mod search;
 pub mod tree;
 
 pub use dupes::{Cancelled, DupCtl, DupFile, DupGroup, DupProgress, KeepRule, find_duplicates, pick_keep, removal_targets};

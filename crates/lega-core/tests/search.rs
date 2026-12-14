@@ -1,0 +1,264 @@
+//! Pencarian kata kunci dan nama mirip (R-19, R-20, R-22, AC-11, P-4).
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use lega_core::category::Category;
+use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts, name_score, normalize, search_names};
+use lega_core::tree::{Node, NodeId, Tree, WAKTU_TIDAK_DIKETAHUI};
+
+fn node(name: &str, parent: Option<u32>, is_dir: bool, size: u64) -> Node {
+    Node {
+        name: name.into(),
+        parent: parent.map(NodeId),
+        is_dir,
+        size,
+        files: if is_dir { 0 } else { 1 },
+        mtime: WAKTU_TIDAK_DIKETAHUI,
+        created: WAKTU_TIDAK_DIKETAHUI,
+        category: Category::Lainnya,
+        link: false,
+        unreadable: false,
+    }
+}
+
+fn opts() -> SearchOpts {
+    SearchOpts { fuzzy: true, archives: false, drives: None, kind: KindFilter::Semua }
+}
+
+/// Pohon uji: akar `C:\zz` berisi tiga file dan dua folder.
+fn pohon_zeta() -> Tree {
+    let nodes = vec![
+        node("C:\\zz", None, true, 0),                  // 0 akar (namanya "zz", tidak boleh jadi hit)
+        node("ZETA_notulen.docx", Some(0), false, 10),  // 1
+        node("Zéta.txt", Some(0), false, 20),           // 2
+        node("zeta-dashboard", Some(0), true, 30),      // 3
+        node("ze-ta_rekap.xlsx", Some(0), false, 40),   // 4
+        node("zetta.pdf", Some(0), false, 50),          // 5
+        node("laporan.pdf", Some(0), false, 60),        // 6
+        node("isi.json", Some(3), false, 70),           // 7 anak folder yang cocok, tidak cocok sendiri
+    ];
+    Tree::from_nodes(PathBuf::from("C:\\zz"), nodes, vec![])
+}
+
+fn nama_hit(hits: &[Hit]) -> Vec<String> {
+    hits.iter().map(|h| h.path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+}
+
+#[test]
+fn r19_r20_ac11_kata_kunci_zeta() {
+    use MatchGroup::*;
+    assert_eq!(name_score("ZETA_notulen.docx", "zeta"), Some((Nama, 1.0)));
+    assert_eq!(name_score("Zéta.txt", "zeta"), Some((Nama, 1.0)));
+    assert_eq!(name_score("zeta-dashboard", "zeta"), Some((Nama, 1.0)));
+    assert_eq!(name_score("ze-ta_rekap.xlsx", "zeta"), Some((Mirip, 0.95)));
+    let (g, s) = name_score("zetta.pdf", "zeta").unwrap();
+    assert_eq!(g, Mirip);
+    assert!((0.85..1.0).contains(&s), "skor zetta = {s}");
+    assert_eq!(name_score("laporan.pdf", "zeta"), None);
+}
+
+#[test]
+fn r19_tanpa_beda_huruf_dan_aksen() {
+    use MatchGroup::*;
+    assert_eq!(normalize("ÉCOLE Zéta"), "ecole zeta");
+    assert_eq!(name_score("RÉSUMÉ.pdf", "resume"), Some((Nama, 1.0)));
+    assert_eq!(name_score("resume.pdf", "RÉSUMÉ"), Some((Nama, 1.0)));
+}
+
+#[test]
+fn r20_ekstensi_tidak_ikut_dinilai() {
+    // ".pdf" tidak boleh membuat "pdf" cocok, dan tidak mengubah skor.
+    assert_eq!(name_score("laporan.pdf", "pdf"), None);
+    // File tanpa nama dasar (".gitignore") tetap dinilai utuh.
+    assert_eq!(name_score(".gitignore", "gitignore"), Some((MatchGroup::Nama, 1.0)));
+    // Folder: titik di nama bukan ekstensi.
+    assert_eq!(name_score_dir("proyek.zeta", "zeta"), Some((MatchGroup::Nama, 1.0)));
+    assert_eq!(name_score_dir("data.pdf", "pdf"), Some((MatchGroup::Nama, 1.0)));
+}
+
+fn name_score_dir(name: &str, kw: &str) -> Option<(MatchGroup, f32)> {
+    lega_core::search::name_score_for(name, true, kw)
+}
+
+#[test]
+fn r20_kata_kunci_kosong_atau_spasi_tanpa_hasil() {
+    assert_eq!(name_score("zeta.txt", ""), None);
+    assert_eq!(name_score("zeta.txt", "   "), None);
+    let t = pohon_zeta();
+    assert!(search_names(&[&t], "", &opts()).is_empty());
+    assert!(search_names(&[&t], " \t ", &opts()).is_empty());
+}
+
+#[test]
+fn r20_kata_kunci_pendek_hanya_nama() {
+    use MatchGroup::*;
+    assert_eq!(name_score("zeta.txt", "ze"), Some((Nama, 1.0)));
+    // Kurang dari 3 karakter: tanpa fuzzy dan tanpa pemisah-dibuang.
+    assert_eq!(name_score("z-e.txt", "ze"), None);
+    assert_eq!(name_score("zxe.txt", "ze"), None);
+    assert_eq!(name_score("zt.txt", "zt"), Some((Nama, 1.0)));
+}
+
+#[test]
+fn r20_pagar_derau_token_pendek_tidak_cocok() {
+    // Tanpa pagar panjang, "lap" mirip "laporan" (JW > 0,9). Dengan pagar: tidak cocok.
+    for nama in ["lap.txt", "la.txt", "pola.txt", "a.txt", "of the.txt", "to and for.txt"] {
+        assert_eq!(name_score(nama, "laporan"), None, "{nama} tidak boleh cocok");
+    }
+    // Panjang sebanding tetap cocok.
+    let (g, s) = name_score("lapooran.txt", "laporan").unwrap();
+    assert_eq!(g, MatchGroup::Mirip);
+    assert!((0.85..1.0).contains(&s));
+}
+
+#[test]
+fn r20_gabungan_dua_token_bersebelahan() {
+    // Tiap token terlalu pendek terhadap kata kunci (pagar derau) dan (a) gagal karena
+    // salah ketik; hanya gabungan "rekap"+"itulsi" = "rekapitulsi" yang cukup mirip.
+    let (g, s) = name_score("rekap itulsi.txt", "rekapitulasi").unwrap();
+    assert_eq!(g, MatchGroup::Mirip);
+    assert!((0.85..1.0).contains(&s), "skor = {s}");
+    assert_eq!(name_score("rekap.txt", "rekapitulasi"), None);
+}
+
+#[test]
+fn r19_tanpa_fuzzy_tidak_ada_mirip() {
+    let t = pohon_zeta();
+    let hits = search_names(&[&t], "zeta", &SearchOpts { fuzzy: false, ..opts() });
+    assert!(hits.iter().all(|h| h.group == MatchGroup::Nama));
+    assert_eq!(hits.len(), 3);
+}
+
+#[test]
+fn r19_r20_ac11_cari_di_pohon() {
+    let t = pohon_zeta();
+    let hits = search_names(&[&t], "zeta", &opts());
+    // Akar dilewati, anak folder yang tidak cocok tidak ikut (folder tidak diperluas).
+    assert_eq!(hits.len(), 5, "{:?}", nama_hit(&hits));
+    // Urutan: kelompok, skor menurun, path.
+    let urut: Vec<_> = hits.iter().map(|h| (h.group, h.path.file_name().unwrap().to_str().unwrap())).collect();
+    assert_eq!(
+        urut,
+        vec![
+            (MatchGroup::Nama, "ZETA_notulen.docx"),
+            (MatchGroup::Nama, "Zéta.txt"),
+            (MatchGroup::Nama, "zeta-dashboard"),
+            (MatchGroup::Mirip, "zetta.pdf"), // skor ~0,96 > 0,95
+            (MatchGroup::Mirip, "ze-ta_rekap.xlsx"),
+        ]
+    );
+    assert!(hits[3].score > 0.95 && hits[3].score < 1.0 && hits[4].score == 0.95);
+    let dir = &hits[2];
+    assert!(dir.is_dir && dir.size == 30);
+    assert_eq!(dir.path, PathBuf::from("C:\\zz").join("zeta-dashboard"));
+    assert_eq!(hits[0].archive_hits, 0);
+    assert_eq!(hits[0].archive_note, None);
+}
+
+#[test]
+fn r22_status_awal_relevan() {
+    let t = pohon_zeta();
+    let hits = search_names(&[&t], "zeta", &opts());
+    assert!(!hits.is_empty());
+    for h in &hits {
+        assert_eq!(h.relevant, h.group == MatchGroup::Nama, "{:?}", h.path);
+    }
+    assert!(hits.iter().any(|h| h.group == MatchGroup::Mirip && !h.relevant));
+    // Arsip (Tugas 12) juga tidak relevan di awal: dijaga lewat konstruktor kelompok.
+    assert!(!lega_core::search::relevan_awal(MatchGroup::Arsip));
+    assert!(lega_core::search::relevan_awal(MatchGroup::Nama));
+    assert!(!lega_core::search::relevan_awal(MatchGroup::Mirip));
+}
+
+#[test]
+fn r19_filter_jenis_file_folder() {
+    let t = pohon_zeta();
+    let f = search_names(&[&t], "zeta", &SearchOpts { kind: KindFilter::File, ..opts() });
+    assert!(f.iter().all(|h| !h.is_dir) && f.len() == 4);
+    let d = search_names(&[&t], "zeta", &SearchOpts { kind: KindFilter::Folder, ..opts() });
+    assert_eq!(nama_hit(&d), vec!["zeta-dashboard"]);
+}
+
+#[test]
+fn r19_filter_drive() {
+    let a = pohon_zeta();
+    let nodes = vec![node("D:\\data", None, true, 0), node("zeta-d.txt", Some(0), false, 5)];
+    let b = Tree::from_nodes(PathBuf::from("D:\\data"), nodes, vec![]);
+    let semua = search_names(&[&a, &b], "zeta", &opts());
+    assert!(semua.iter().any(|h| h.path.starts_with("D:\\data")));
+    let hanya_d = search_names(&[&a, &b], "zeta", &SearchOpts { drives: Some(vec![PathBuf::from("D:\\")]), ..opts() });
+    assert_eq!(nama_hit(&hanya_d), vec!["zeta-d.txt"]);
+    let kosong = search_names(&[&a, &b], "zeta", &SearchOpts { drives: Some(vec![]), ..opts() });
+    assert!(kosong.is_empty());
+}
+
+#[test]
+fn r19_lewati_node_terhapus_dan_tautan() {
+    let mut nodes = vec![node("C:\\zz", None, true, 0), node("zeta-a.txt", Some(0), false, 1), node("zeta-b.txt", Some(0), false, 2)];
+    nodes.push({
+        let mut n = node("zeta-tautan", Some(0), true, 0);
+        n.link = true;
+        n
+    });
+    let mut t = Tree::from_nodes(PathBuf::from("C:\\zz"), nodes, vec![]);
+    t.apply_removed(&[NodeId(1)]);
+    let hits = search_names(&[&t], "zeta", &opts());
+    assert_eq!(nama_hit(&hits), vec!["zeta-b.txt"]);
+}
+
+#[test]
+fn r19_akar_tidak_pernah_jadi_hit() {
+    let nodes = vec![node("zeta", None, true, 0)];
+    let t = Tree::from_nodes(PathBuf::from("C:\\zeta"), nodes, vec![]);
+    assert!(search_names(&[&t], "zeta", &opts()).is_empty());
+}
+
+#[test]
+fn r19_nama_unicode_dan_emoji_tidak_panik() {
+    let nodes = vec![
+        node("C:\\zz", None, true, 0),
+        node("ＺＥＴＡ 📁 café.txt", Some(0), false, 1),
+        node("日本語_zeta.md", Some(0), false, 1),
+        node("e\u{301}zeta.txt", Some(0), false, 1), // 'e' + aksen gabung
+    ];
+    let t = Tree::from_nodes(PathBuf::from("C:\\zz"), nodes, vec![]);
+    let hits = search_names(&[&t], "zeta", &opts());
+    let n = nama_hit(&hits);
+    assert!(n.contains(&"日本語_zeta.md".to_string()) && n.contains(&"e\u{301}zeta.txt".to_string()), "{n:?}");
+}
+
+#[test]
+#[ignore = "P-4: jalankan di release: cargo test --release -p lega-core --test search -- --ignored p4"]
+fn p4_cari_sejuta_nama_di_bawah_1_detik() {
+    const N: usize = 1_000_000;
+    let mut nodes = Vec::with_capacity(N + 1);
+    nodes.push(node("C:\\sintetis", None, true, 0));
+    let kata = ["laporan", "notulen", "rekap", "foto", "draft", "final", "arsip", "unduhan", "catatan", "proyek"];
+    let ekst = ["pdf", "docx", "xlsx", "jpg", "txt", "zip"];
+    for i in 0..N {
+        let parent = (i / 50) as u32; // pohon dangkal: folder tiap 50 anak (id < i, jadi sah)
+        let nama = format!(
+            "{}_{}-{}_{:06}.{}",
+            kata[i % kata.len()],
+            kata[(i / 7) % kata.len()],
+            kata[(i / 13) % kata.len()],
+            i,
+            ekst[i % ekst.len()]
+        );
+        let is_dir = i % 50 == 0 && i > 0;
+        nodes.push(node(&nama, Some(parent), is_dir, 1));
+    }
+    // Sisipkan beberapa target yang harus ditemukan.
+    nodes.push(node("ZETA_notulen.docx", Some(0), false, 1));
+    nodes.push(node("ze-ta_rekap.xlsx", Some(0), false, 1));
+    nodes.push(node("zetta.pdf", Some(0), false, 1));
+    let t = Tree::from_nodes(PathBuf::from("C:\\sintetis"), nodes, vec![]);
+    let o = opts();
+    let mulai = Instant::now();
+    let hits = search_names(&[&t], "zeta", &o);
+    let dt = mulai.elapsed();
+    eprintln!("P-4: {} nama, {} hit, {:?}", t.nodes.len(), hits.len(), dt);
+    assert_eq!(hits.len(), 3);
+    assert!(dt.as_secs_f64() <= 1.0, "terlalu lambat: {dt:?}");
+}

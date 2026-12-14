@@ -11,17 +11,13 @@ use std::path::{Path, PathBuf};
 
 /// (id, alasan). Hapus entri begitu ID-nya punya test.
 const PENDING: &[(&str, &str)] = &[
-    ("AC-11", "belum dibangun"),
     ("AC-12", "belum dibangun"),
     ("AC-17b", "backend siap (empty_recycle_bin mengembalikan selisih ruang kosong, entri ditandai; uji r31a_*); teks toast \"dipindahkan ke Recycle Bin\"/\"dibebaskan\" di UI Tugas 18"),
     ("AC-20", "belum dibangun"),
     ("AC-21", "belum dibangun"),
     ("AC-22", "belum dibangun"),
     ("R-18", "belum dibangun"),
-    ("R-19", "belum dibangun"),
-    ("R-20", "belum dibangun"),
-    ("R-21", "belum dibangun"),
-    ("R-22", "belum dibangun"),
+    ("R-21", "belum dibangun (pemeriksaan arsip: Tugas 12)"),
     ("R-29", "belum dibangun"),
     ("R-30", "belum dibangun"),
     ("R-35", "belum dibangun"),

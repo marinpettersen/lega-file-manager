@@ -2,6 +2,18 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Pencarian kata kunci & nama mirip (Tugas 11)
+- **Apa:** `crates/lega-core/src/search.rs` (`normalize`, `name_score`, `name_score_for`, `search_names`, `Hit`, `MatchGroup`, `SearchOpts`, `KindFilter`, `relevan_awal`) dan `tests/search.rs` (15 test + P-4 `#[ignore]`). Dependency baru: `strsim` 0.11, `unicode-normalization` 0.1 (belum ada di Cargo.toml).
+- **Kenapa:** Rapikan perlu menemukan semua file terkait satu kata kunci, termasuk nama yang mirip, sebelum dikumpulkan dan dipindah.
+- **ID spec:** R-19, R-20, R-22, AC-11, P-4 keluar dari `PENDING`. R-18 (UI duplikat) dan R-21 (arsip, Tugas 12) tetap; kelompok `Arsip` baru berupa enum, `archive_hits` = 0 dan `archive_note` = `None`.
+- **Keputusan:**
+  - `normalize`: NFD, buang tanda gabung, huruf kecil (jalur cepat ASCII). Pemisah = karakter non-alfanumerik setelah normalisasi. File: ekstensi terakhir dibuang sebelum dinilai (".gitignore" tetap utuh); folder tidak.
+  - Skor: substring = Nama 1,0; (a) pemisah dibuang = Mirip 0,95; (b) Jaro-Winkler maks atas token dan gabungan dua token bersebelahan, >= 0,85, dijepit 0,999. Kata kunci kosong = tanpa hasil; < 3 karakter = hanya Nama.
+  - Pagar derau pada (b): hanya token/gabungan dengan panjang dalam +-max(2, panjang_kata_kunci/3). Contoh: "lap" tidak cocok dengan "laporan".
+  - Batas yang diketahui: token dipecah dari teks yang sudah huruf kecil, jadi batas camelCase (R-20 b) belum dipakai ("zetaDashboard" tetap Nama lewat substring, tetapi "reKapitulasi" tidak terpecah). Mengikuti keputusan pengendali: definisi normalize yang sama untuk tokenisasi.
+  - `search_names`: akar, node terhapus, dan tautan dilewati; filter jenis dan drive (`root_path.starts_with`); rayon `map_init` dengan buffer per thread (tanpa alokasi per node); `path_of` hanya untuk yang cocok; urut kelompok, skor menurun, path. Folder yang cocok tidak diperluas. `Hit.tree_idx` ditambahkan (NodeId hanya unik per pohon).
+- **Verifikasi:** `cargo test -p lega-core` lulus semua, clippy bersih. P-4 (release, 1.000.004 nama, fuzzy menyala): 217 ms (batas 1 detik). Bukti gagal: test ditulis sebelum modul ada (kompilasi gagal: `lega_core::search` tidak ditemukan). Mutasi (dikembalikan), tiap-tiapnya menggagalkan test: skor (a) 1,0; pagar derau dimatikan; `relevant` selalu true; ekstensi ikut dinilai; node terhapus tidak dilewati; tautan tidak dilewati; aksen tidak dibuang. Menghapus jalur cepat ASCII tidak mengubah hasil (hanya kecepatan).
+
 ## 2026-12-14 — Duplikat: putaran perbaikan 1 (Tugas 10)
 - **Apa:**
   1. **R-17:** `removal_targets` mengecek ulang salinan yang disimpan (`symlink_metadata`: harus ada, file biasa, ukuran dan mtime sama dengan hasil pindai); kalau tidak, `OpError::TidakBerlaku("Salinan yang disimpan sudah berubah atau hilang; pindai ulang dulu")`. Mencegah hapus yang lain padahal semua salinan sudah tidak utuh.

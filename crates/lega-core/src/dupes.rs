@@ -1,0 +1,489 @@
+//! Pencari duplikat (R-13 sampai R-17).
+//!
+//! Tahapan (R-14): kelompok per ukuran persis, lalu hash blake3 dari 64 KiB pertama
+//! dan 64 KiB terakhir (file <= 128 KiB: seluruh isi), lalu hash blake3 penuh (dibaca
+//! berpotongan 1 MiB, tidak pernah seluruh file di memori). Hanya file dengan hash
+//! penuh yang sama yang dilaporkan.
+//!
+//! Hardlink: file yang sama dengan dua nama bukan duplikat (menghapus salah satunya
+//! tidak membebaskan apa pun). Modul ini mengandalkan pemindai, yang sudah memberi
+//! ukuran 0 pada hardlink kedua dan seterusnya untuk file >= 1 MiB, sehingga setiap
+//! identitas file muncul sekali di pohon. Bila `min_size` diturunkan di bawah 1 MiB,
+//! hardlink kecil tidak terdeteksi dan bisa tampil sebagai duplikat; menghapus salah
+//! satunya tetap tidak merusak data (nama yang lain tetap ada).
+//!
+//! Progres: `total` dan `done` dalam **byte yang dibaca pada tahap berjalan** (tahap
+//! hash parsial, lalu tahap hash penuh; keduanya mulai dari 0 saat tahap berganti).
+//! Byte dipilih daripada jumlah file supaya satu file raksasa tidak membuat bar diam.
+//! `on_progress` dan `on_group` selalu dipanggil dari thread pemanggil.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rayon::prelude::*;
+use serde::{Serialize, Serializer};
+
+use crate::ops::{OpError, Target, kunci};
+use crate::protect::{ProtectCtx, is_protected};
+use crate::tree::{NodeId, Tree, WAKTU_TIDAK_DIKETAHUI};
+
+/// Ambang bawaan kandidat (R-13): 1 MiB.
+pub const MIN_SIZE_BAWAAN: u64 = 1_048_576;
+const PARSIAL: u64 = 64 * 1024;
+/// File sebesar ini atau lebih kecil: hash parsial = hash seluruh isi.
+const SELURUH: u64 = 2 * PARSIAL;
+const POTONGAN_PENUH: usize = 1 << 20;
+const JEDA_CEK: Duration = Duration::from_millis(50);
+const SELANG_PROGRES: Duration = Duration::from_millis(100);
+
+/// Pencarian dibatalkan pengguna.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cancelled;
+
+impl fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Pencarian duplikat dibatalkan")
+    }
+}
+impl std::error::Error for Cancelled {}
+
+fn hex<S: Serializer>(h: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&blake3::Hash::from_bytes(*h).to_hex())
+}
+
+/// Satu salinan dalam grup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DupFile {
+    pub id: NodeId,
+    /// Indeks pohon asal di daftar yang diberikan ke [`find_duplicates`] (tambahan di luar
+    /// plan: `NodeId` hanya unik per pohon).
+    pub tree_idx: usize,
+    pub path: PathBuf,
+    pub size: u64,
+    /// Detik Unix dari hasil pindai; `i64::MIN` = tidak diketahui.
+    pub mtime: i64,
+    /// Detik Unix dari hasil pindai; `i64::MIN` = tidak diketahui.
+    pub created: i64,
+}
+
+/// Sekumpulan file dengan isi identik (minimal 2), terurut menurut path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DupGroup {
+    #[serde(serialize_with = "hex")]
+    pub hash: [u8; 32],
+    pub size: u64,
+    pub files: Vec<DupFile>,
+    /// `size * (jumlah salinan - 1)` (R-16).
+    pub savings: u64,
+}
+
+/// Kendali dari luar: jeda dan batal (R-15). Pekerja memeriksanya di antara file dan di
+/// dalam loop potongan, tidur 50 ms per pemeriksaan saat dijeda.
+#[derive(Debug, Default)]
+pub struct DupCtl {
+    pub paused: AtomicBool,
+    pub cancel: AtomicBool,
+    /// Pengait uji: tidur (ms) setelah tiap potongan dibaca, supaya jeda/batal bisa diuji
+    /// tanpa bergantung pada kecepatan disk.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub vertraging_ms: AtomicU64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct DupProgress {
+    /// Byte yang sudah dibaca pada tahap berjalan.
+    pub done: u64,
+    /// Byte yang harus dibaca pada tahap berjalan.
+    pub total: u64,
+    /// File yang dibuang dari pencarian karena tidak terbaca (terkunci, hilang, akses ditolak).
+    pub skipped: u64,
+}
+
+/// Aturan memilih satu salinan yang disimpan (R-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum KeepRule {
+    /// Waktu dibuat paling awal (jatuh ke waktu ubah bila waktu dibuat tidak diketahui).
+    Terlama,
+    /// Waktu ubah paling akhir.
+    Terbaru,
+    /// Path dengan karakter paling sedikit, seri menurut urutan path.
+    PathTerpendek,
+}
+
+// ---------------------------------------------------------------- kandidat
+
+struct Kand {
+    tree_idx: usize,
+    id: NodeId,
+    path: PathBuf,
+    size: u64,
+    mtime: i64,
+    created: i64,
+}
+
+impl Kand {
+    fn ke_file(&self) -> DupFile {
+        DupFile { id: self.id, tree_idx: self.tree_idx, path: self.path.clone(), size: self.size, mtime: self.mtime, created: self.created }
+    }
+}
+
+fn batal(ctl: &DupCtl) -> bool {
+    ctl.cancel.load(Ordering::Relaxed)
+}
+
+/// Kandidat (R-13): file biasa, bukan tautan, belum dihapus dari pohon, `size >= min_size`
+/// (dan > 0), bukan area terlindungi (R-12), dan punya setidaknya satu file lain dengan
+/// ukuran sama. Path yang sama di dua pohon dihitung sekali. Terurut (ukuran, path).
+fn kumpulkan(trees: &[&Tree], min_size: u64, ctx: &ProtectCtx, ctl: &DupCtl) -> Result<Vec<Kand>, Cancelled> {
+    let min = min_size.max(1);
+    let mut per_ukuran: HashMap<u64, Vec<(usize, NodeId)>> = HashMap::new();
+    let mut n = 0usize;
+    for (ti, t) in trees.iter().enumerate() {
+        for (i, node) in t.nodes.iter().enumerate() {
+            n += 1;
+            if n.is_multiple_of(65_536) && batal(ctl) {
+                return Err(Cancelled);
+            }
+            let id = NodeId(i as u32);
+            if node.is_dir || node.link || node.size < min || t.is_removed(id) {
+                continue;
+            }
+            per_ukuran.entry(node.size).or_default().push((ti, id));
+        }
+    }
+    let mut out = Vec::new();
+    for (size, anggota) in per_ukuran {
+        if anggota.len() < 2 {
+            continue;
+        }
+        if batal(ctl) {
+            return Err(Cancelled);
+        }
+        let mut terlihat: HashSet<Vec<String>> = HashSet::new();
+        let mut bucket = Vec::with_capacity(anggota.len());
+        for (ti, id) in anggota {
+            let t = trees[ti];
+            let path = t.path_of(id);
+            if is_protected(&path, ctx) || !terlihat.insert(kunci(&path)) {
+                continue;
+            }
+            let node = t.node(id);
+            bucket.push(Kand { tree_idx: ti, id, path, size, mtime: node.mtime, created: node.created });
+        }
+        if bucket.len() >= 2 {
+            out.append(&mut bucket);
+        }
+    }
+    out.sort_by(|a, b| a.size.cmp(&b.size).then_with(|| a.path.cmp(&b.path)));
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- hash
+
+#[derive(Default)]
+struct Bersama {
+    done: AtomicU64,
+    total: AtomicU64,
+    skipped: AtomicU64,
+}
+
+enum Henti {
+    Batal,
+    Lewati,
+}
+impl From<io::Error> for Henti {
+    fn from(_: io::Error) -> Self {
+        Henti::Lewati
+    }
+}
+
+/// Tidur 50 ms per pemeriksaan selama dijeda; `Err(Batal)` bila dibatalkan (juga saat dijeda).
+fn jeda(ctl: &DupCtl) -> Result<(), Henti> {
+    loop {
+        if batal(ctl) {
+            return Err(Henti::Batal);
+        }
+        if !ctl.paused.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        thread::sleep(JEDA_CEK);
+    }
+}
+
+/// Baca `sisa` byte (`None` = sampai EOF) dari posisi file sekarang ke `h`.
+/// File lebih pendek dari yang dijanjikan = `Lewati`.
+fn baca_hash(
+    f: &mut File,
+    mut sisa: Option<u64>,
+    potongan: usize,
+    h: &mut blake3::Hasher,
+    ctl: &DupCtl,
+    st: &Bersama,
+    terbaca: &mut u64,
+) -> Result<(), Henti> {
+    let mut buf = vec![0u8; potongan];
+    loop {
+        jeda(ctl)?;
+        let mau = match sisa {
+            Some(0) => return Ok(()),
+            Some(s) => s.min(potongan as u64) as usize,
+            None => potongan,
+        };
+        let n = match f.read(&mut buf[..mau]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if n == 0 {
+            return if sisa.is_some() { Err(Henti::Lewati) } else { Ok(()) };
+        }
+        h.update(&buf[..n]);
+        *terbaca += n as u64;
+        st.done.fetch_add(n as u64, Ordering::Relaxed);
+        if let Some(s) = sisa.as_mut() {
+            *s -= n as u64;
+        }
+        #[cfg(feature = "test-hooks")]
+        {
+            let ms = ctl.vertraging_ms.load(Ordering::Relaxed);
+            if ms > 0 {
+                thread::sleep(Duration::from_millis(ms));
+            }
+        }
+    }
+}
+
+fn hash_parsial_file(k: &Kand, ctl: &DupCtl, st: &Bersama, terbaca: &mut u64) -> Result<[u8; 32], Henti> {
+    let mut f = File::open(&k.path)?;
+    let mut h = blake3::Hasher::new();
+    if k.size <= SELURUH {
+        baca_hash(&mut f, Some(k.size), PARSIAL as usize, &mut h, ctl, st, terbaca)?;
+    } else {
+        baca_hash(&mut f, Some(PARSIAL), PARSIAL as usize, &mut h, ctl, st, terbaca)?;
+        f.seek(SeekFrom::Start(k.size - PARSIAL))?;
+        baca_hash(&mut f, Some(PARSIAL), PARSIAL as usize, &mut h, ctl, st, terbaca)?;
+    }
+    Ok(*h.finalize().as_bytes())
+}
+
+fn hash_penuh_file(k: &Kand, ctl: &DupCtl, st: &Bersama, terbaca: &mut u64) -> Result<[u8; 32], Henti> {
+    let mut f = File::open(&k.path)?;
+    let mut h = blake3::Hasher::new();
+    baca_hash(&mut f, None, POTONGAN_PENUH, &mut h, ctl, st, terbaca)?;
+    Ok(*h.finalize().as_bytes())
+}
+
+type HashFile = fn(&Kand, &DupCtl, &Bersama, &mut u64) -> Result<[u8; 32], Henti>;
+
+/// `Ok(None)` = file dibuang dari pencarian (dihitung di `skipped`); progres tetap maju
+/// sebesar byte yang direncanakan supaya bar bisa mencapai 100%.
+fn hash_satu(
+    k: &Kand,
+    rencana: u64,
+    f: HashFile,
+    ctl: &DupCtl,
+    st: &Bersama,
+) -> Result<Option<[u8; 32]>, Cancelled> {
+    jeda(ctl).map_err(|_| Cancelled)?;
+    let mut terbaca = 0u64;
+    match f(k, ctl, st, &mut terbaca) {
+        Ok(h) => Ok(Some(h)),
+        Err(Henti::Batal) => Err(Cancelled),
+        Err(Henti::Lewati) => {
+            st.skipped.fetch_add(1, Ordering::Relaxed);
+            st.done.fetch_add(rencana.saturating_sub(terbaca), Ordering::Relaxed);
+            Ok(None)
+        }
+    }
+}
+
+fn buat_grup(hash: [u8; 32], size: u64, mut files: Vec<DupFile>) -> DupGroup {
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    let savings = size * (files.len() as u64 - 1);
+    DupGroup { hash, size, files, savings }
+}
+
+/// Tahap 2 dan 3, dijalankan di thread terpisah; grup yang pasti dikirim lewat `tx`.
+fn kerjakan(kand: &[Kand], ctl: &DupCtl, st: &Bersama, tx: mpsc::Sender<DupGroup>) -> Result<(), Cancelled> {
+    // Tahap 2: hash parsial. `total` sudah diisi pemanggil.
+    let parsial: Vec<Option<[u8; 32]>> = kand
+        .par_iter()
+        .map(|k| hash_satu(k, k.size.min(SELURUH), hash_parsial_file, ctl, st))
+        .collect::<Result<_, _>>()?;
+    let mut kelompok: HashMap<(u64, [u8; 32]), Vec<usize>> = HashMap::new();
+    for (i, h) in parsial.iter().enumerate() {
+        if let Some(h) = h {
+            kelompok.entry((kand[i].size, *h)).or_default().push(i);
+        }
+    }
+    let mut perlu_penuh: Vec<Vec<usize>> = Vec::new();
+    let mut ukuran_penuh = 0u64;
+    for ((size, hash), idx) in kelompok {
+        if idx.len() < 2 {
+            continue;
+        }
+        if size <= SELURUH {
+            // Hash parsial sudah hash seluruh isi.
+            let files = idx.iter().map(|&i| kand[i].ke_file()).collect();
+            let _ = tx.send(buat_grup(hash, size, files));
+        } else {
+            ukuran_penuh += size * idx.len() as u64;
+            perlu_penuh.push(idx);
+        }
+    }
+    // Tahap 3: hash penuh; tahap baru, progres mulai dari nol.
+    st.done.store(0, Ordering::Relaxed);
+    st.total.store(ukuran_penuh, Ordering::Relaxed);
+    perlu_penuh.par_iter().try_for_each_with(tx, |tx, idx| -> Result<(), Cancelled> {
+        let hasil: Vec<Option<[u8; 32]>> = idx
+            .par_iter()
+            .map(|&i| hash_satu(&kand[i], kand[i].size, hash_penuh_file, ctl, st))
+            .collect::<Result<_, _>>()?;
+        let mut per_hash: HashMap<[u8; 32], Vec<DupFile>> = HashMap::new();
+        for (&i, h) in idx.iter().zip(hasil) {
+            if let Some(h) = h {
+                per_hash.entry(h).or_default().push(kand[i].ke_file());
+            }
+        }
+        for (hash, files) in per_hash {
+            if files.len() >= 2 {
+                let size = files[0].size;
+                let _ = tx.send(buat_grup(hash, size, files));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Cari duplikat di `trees` (R-13 sampai R-16).
+///
+/// - `on_progress`: panggilan pertama langsung, lalu paling sering tiap 100 ms, ditambah
+///   satu panggilan akhir.
+/// - `on_group`: dipanggil begitu hash penuh sebuah grup terkonfirmasi (R-15); urutan
+///   panggilan tidak deterministik. Hasil akhir terurut: penghematan menurun, lalu
+///   ukuran menurun, lalu path file pertama; file dalam grup terurut menurut path.
+/// - Dibatalkan (`ctl.cancel`, juga saat dijeda): `Err(Cancelled)`. Permintaan batal yang
+///   masuk sebelum fungsi kembali selalu menang, walau semua grup sudah ditemukan.
+/// - File yang tidak bisa dibuka atau dibaca dibuang diam-diam dan dihitung di
+///   `DupProgress::skipped`.
+pub fn find_duplicates(
+    trees: &[&Tree],
+    min_size: u64,
+    ctx: &ProtectCtx,
+    ctl: &DupCtl,
+    on_progress: &dyn Fn(&DupProgress),
+    on_group: &dyn Fn(&DupGroup),
+) -> Result<Vec<DupGroup>, Cancelled> {
+    if batal(ctl) {
+        return Err(Cancelled);
+    }
+    let kand = kumpulkan(trees, min_size, ctx, ctl)?;
+    let st = Bersama::default();
+    st.total.store(kand.iter().map(|k| k.size.min(SELURUH)).sum(), Ordering::Relaxed);
+    let snap = || DupProgress {
+        done: st.done.load(Ordering::Relaxed),
+        total: st.total.load(Ordering::Relaxed),
+        skipped: st.skipped.load(Ordering::Relaxed),
+    };
+
+    let (tx, rx) = mpsc::channel::<DupGroup>();
+    let mut out: Vec<DupGroup> = Vec::new();
+    let hasil = thread::scope(|s| {
+        let pekerja = s.spawn(|| kerjakan(&kand, ctl, &st, tx));
+        let mut terakhir: Option<Instant> = None;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(g) => {
+                    on_group(&g);
+                    out.push(g);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if terakhir.is_none_or(|t| t.elapsed() >= SELANG_PROGRES) {
+                on_progress(&snap());
+                terakhir = Some(Instant::now());
+            }
+        }
+        pekerja.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+    });
+    on_progress(&snap());
+    hasil?;
+    if batal(ctl) {
+        return Err(Cancelled);
+    }
+    out.sort_by(|a, b| {
+        b.savings
+            .cmp(&a.savings)
+            .then_with(|| b.size.cmp(&a.size))
+            .then_with(|| a.files[0].path.cmp(&b.files[0].path))
+    });
+    Ok(out)
+}
+
+// ---------------------------------------------------------------- aturan simpan
+
+/// Indeks salinan yang disimpan menurut `r` (R-17). Waktu yang tidak diketahui tidak
+/// pernah dipilih mengalahkan waktu yang diketahui. Seri jatuh ke path terdahulu (urutan
+/// path), lalu indeks terkecil. Grup kosong mengembalikan 0.
+pub fn pick_keep(g: &DupGroup, r: KeepRule) -> usize {
+    // Kunci menaik: yang terkecil disimpan.
+    let kunci_waktu = |f: &DupFile| -> i64 {
+        match r {
+            KeepRule::Terlama => {
+                let t = if f.created != WAKTU_TIDAK_DIKETAHUI { f.created } else { f.mtime };
+                if t == WAKTU_TIDAK_DIKETAHUI { i64::MAX } else { t }
+            }
+            KeepRule::Terbaru => {
+                if f.mtime == WAKTU_TIDAK_DIKETAHUI { i64::MAX } else { -f.mtime }
+            }
+            KeepRule::PathTerpendek => 0,
+        }
+    };
+    let panjang = |f: &DupFile| -> usize {
+        if r == KeepRule::PathTerpendek { f.path.to_string_lossy().chars().count() } else { 0 }
+    };
+    (0..g.files.len())
+        .min_by(|&a, &b| {
+            let (x, y) = (&g.files[a], &g.files[b]);
+            kunci_waktu(x)
+                .cmp(&kunci_waktu(y))
+                .then_with(|| panjang(x).cmp(&panjang(y)))
+                .then_with(|| x.path.cmp(&y.path))
+                .then_with(|| a.cmp(&b))
+        })
+        .unwrap_or(0)
+}
+
+/// Semua file grup kecuali `keep`, dengan ukuran dan waktu ubah dari hasil pindai (untuk
+/// `restat`). Menolak bila grup kurang dari 2 file atau `keep` di luar jangkauan; tidak
+/// pernah menghasilkan target yang mencakup semua salinan (R-17): entri lain yang path-nya
+/// sama dengan `keep` juga tidak ikut.
+pub fn removal_targets(g: &DupGroup, keep: usize) -> Result<Vec<Target>, OpError> {
+    if g.files.len() < 2 {
+        return Err(OpError::TidakBerlaku("Grup duplikat harus punya minimal dua salinan".into()));
+    }
+    if keep >= g.files.len() {
+        return Err(OpError::TidakBerlaku("Pilih satu salinan yang disimpan; semua salinan tidak boleh dihapus".into()));
+    }
+    let dijaga = kunci(&g.files[keep].path);
+    let targets: Vec<Target> = g
+        .files
+        .iter()
+        .enumerate()
+        .filter(|&(i, f)| i != keep && kunci(&f.path) != dijaga)
+        .map(|(_, f)| Target { path: f.path.clone(), size: f.size, mtime: f.mtime })
+        .collect();
+    if targets.is_empty() {
+        return Err(OpError::TidakBerlaku("Tidak ada salinan lain yang bisa dihapus".into()));
+    }
+    Ok(targets)
+}

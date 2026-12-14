@@ -3,12 +3,14 @@
 
 pub mod category;
 pub mod drives;
+pub mod dupes;
 pub mod journal;
 pub mod ops;
 pub mod protect;
 pub mod scan;
 pub mod tree;
 
+pub use dupes::{Cancelled, DupCtl, DupFile, DupGroup, DupProgress, KeepRule, find_duplicates, pick_keep, removal_targets};
 pub use journal::{Journal, OpEntry, OpItem, OpKind, OpStatus};
 pub use protect::{ProtectCtx, is_protected};
 pub use category::{Category, FileKind, category_of, file_kind_of};

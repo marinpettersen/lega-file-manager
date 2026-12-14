@@ -2,6 +2,28 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Duplikat: pencari blake3 bertahap (Tugas 10)
+- **Apa:** `crates/lega-core/src/dupes.rs` (`find_duplicates`, `DupGroup`/`DupFile`, `DupCtl`, `DupProgress`, `KeepRule`, `pick_keep`, `removal_targets`, `Cancelled`) dan `tests/dupes.rs` (18 test). Tidak ada dependency baru (blake3, rayon sudah ada).
+- **Kenapa:** menemukan salinan identik tanpa pernah menyentuh data, dan memastikan backend tidak bisa menghapus semua salinan.
+- **ID spec:** R-13, R-14, R-15, R-16, R-17, AC-8, AC-9, AC-10 keluar dari `PENDING`.
+  - **Sisi UI R-15 masih tersisa (Tugas 17):** daftar yang tampil bertahap di layar Duplikat dan tombol Jeda/Batal di strip atas. Backend sudah menyediakan `on_group` (streaming), `on_progress`, `DupCtl.paused/cancel`.
+- **Keputusan:**
+  - Kandidat: bukan folder, bukan tautan, belum dihapus dari pohon, `size >= min_size` (dan > 0), bukan area terlindungi (`is_protected` pada `path_of`), minimal dua file seukuran. Path yang sama di dua pohon dihitung sekali (kunci `ops::kunci`), supaya file tidak pernah jadi "duplikat" dirinya sendiri. Hardlink: mengandalkan pemindai yang memberi ukuran 0 pada hardlink kedua dst. untuk file >= 1 MiB (didokumentasikan di modul); di bawah 1 MiB dengan `min_size` diturunkan, hardlink bisa tampil sebagai duplikat (menghapus satu nama tetap tidak merusak data).
+  - Tahap: ukuran -> blake3(64 KiB awal ‖ 64 KiB akhir; file <= 128 KiB: seluruh isi, dan hash itu langsung dipakai sebagai hash penuh) -> blake3 penuh dibaca berpotongan 1 MiB. Hash paralel dengan rayon (antar file dan antar grup).
+  - File tak terbuka/terbaca (terkunci, hilang, akses ditolak, lebih pendek dari hasil pindai) dibuang diam-diam, dihitung di `DupProgress.skipped`, tidak menggagalkan pencarian.
+  - Progres dalam **byte pada tahap berjalan** (`done`/`total` mulai dari 0 saat tahap berganti); file yang dibuang tetap memajukan `done` sebesar rencananya agar bar bisa mencapai 100%. `on_progress` dan `on_group` selalu dipanggil dari thread pemanggil (tidak perlu `Sync`): pekerja jalan di thread terpisah dan mengirim grup lewat channel; pemanggil memproses kiriman dan memanggil progres pertama langsung, lalu paling sering tiap 100 ms, ditambah satu panggilan akhir.
+  - Jeda/batal diperiksa antar file dan di dalam loop potongan (tidur 50 ms per pemeriksaan saat dijeda). Batal menembus jeda. `Cancelled` adalah tipe baru di `dupes` (pemindai punya `ScanError::Cancelled`, varian enum, jadi tidak bisa dipakai ulang langsung). Permintaan batal yang masuk sebelum fungsi kembali selalu menang, walau semua grup sudah ditemukan.
+  - Urutan: file dalam grup menurut path; grup menurut penghematan menurun, lalu ukuran menurun, lalu path file pertama (deterministik). `on_group` tidak berurutan.
+  - `pick_keep`: Terlama = `created` terawal (jatuh ke `mtime` bila tidak diketahui; keduanya tidak diketahui = tidak pernah mengalahkan yang diketahui); Terbaru = `mtime` terakhir (tidak diketahui kalah); PathTerpendek = karakter paling sedikit. Seri apa pun jatuh ke file pertama menurut urutan path, lalu indeks.
+  - `removal_targets`: `OpError::TidakBerlaku` bila grup < 2 file atau `keep` di luar jangkauan; entri lain yang path-nya sama dengan `keep` (tanpa membedakan huruf besar/kecil) tidak ikut jadi target; target kosong = galat. Target membawa `size`/`mtime` hasil pindai, jadi `restat` (Tugas 8) melewati file yang berubah atau hilang ("Berubah sejak dipindai").
+  - Penambahan di luar plan: `DupFile.tree_idx` (NodeId hanya unik per pohon), `DupProgress.skipped`, `DupCtl.vertraging_ms` (pengait uji di balik fitur `test-hooks`), `Serialize` (hash ditulis heksadesimal).
+- **Verifikasi:**
+  - `cargo test -p lega-core` lulus (tests/dupes.rs 18 test, diulang 4 kali tanpa flaky; `spec_trace` lulus), `cargo clippy -p lega-core --all-targets` bersih, `cargo build -p lega` lulus.
+  - Test dan kode ditulis bersamaan, jadi pembuktian gagalnya lewat uji mutasi (tiap satu dikembalikan, semuanya menggagalkan test yang dituju): hash penuh dilewati (`r14_ac8_beda_di_tengah...`, `r13_r14_ac8_...`); pemeriksaan jeda dimatikan (3 test r15_ac10); cek terlindungi dimatikan; cek `keep` dimatikan; urut menaik; Terlama memakai mtime; dedup path ganda dimatikan; progres tanpa throttle; file hilang membatalkan pencarian; mtime target 0; ambang eksklusif. Mutasi "batal menang di akhir" dibuang **selamat**: pembatalan tetap tertangkap pekerja di tengah jalan, jadi cek akhir hanya sabuk pengaman (tidak bisa dibedakan dari luar).
+  - Test jeda tidak bergantung kecepatan disk: pengait `vertraging_ms` memperlambat tiap potongan (150 ms, kerja total >= 1 detik), dan margin lebar (600 ms untuk mengendap, lalu 500 ms tanpa kemajuan).
+  - Kunci eksklusif file (Windows, `share_mode(0)`) dipakai untuk menguji file terkunci; di non-Windows diganti ekspektasi tanpa kunci.
+- **Batasan:** hardlink kecil (< 1 MiB, `min_size` diturunkan) tidak dikenali (lihat atas). Perlindungan memakai `is_protected` leksikal pada tiap kandidat; penghapusan tetap memeriksa ulang di backend (R-12) lewat operasi hapus.
+
 ## 2026-12-14 — Pindah: putaran perbaikan 1 (Tugas 9)
 - **Apa:**
   1. **Hapus sumber hanya yang terverifikasi.** `sidik_pohon` kini menyimpan manifest sumber (path relatif, ukuran, hash, mtime). `hapus_sumber` mengecek ulang tiap file (`symlink_metadata`: ukuran + mtime sama dengan manifest) sebelum menghapus; folder hanya dengan `remove_dir` dari bawah ke atas. File baru atau berubah dibiarkan dan dilaporkan "Berubah selama disalin"; item tetap dihitung sudah dipindah. Pengait uji `sesudah_verifikasi`.

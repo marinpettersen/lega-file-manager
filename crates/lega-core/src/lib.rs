@@ -2,6 +2,7 @@
 //! riwayat, pratinjau). Tanpa Tauri. Modul ditambahkan per tugas.
 
 pub mod category;
+pub mod drives;
 pub mod journal;
 pub mod protect;
 pub mod scan;

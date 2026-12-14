@@ -2,6 +2,23 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Drive dan info Recycle Bin (Tugas 7)
+- **Apa:** `crates/lega-core/src/drives.rs`: `DriveInfo`, `DriveKind`, `RecycleInfo`, `list_drives()`, `recycle_capacity_ok()`, plus helper murni `recycle_supported`, `drive_kind_from_type`, `recycle_max_bytes`. Fitur `windows` ditambah: `Win32_System_Registry`, `Win32_UI_Shell`. Test di `tests/drives.rs` (5 test).
+- **Kenapa:** pemilih drive (R-1) dan penjaga Tugas 8: hapus yang akan menjadi permanen oleh Windows harus ditolak lalu ditawarkan karantina (R-28a, AC-17a). Nilai tak diketahui selalu memilih jawaban yang menolak.
+- **ID spec:** R-1, R-28a, AC-17a keluar dari `PENDING`.
+  - R-1 hanya sisi backend; pemilih drive di UI dan polling 3 detik diverifikasi di Tugas 15.
+  - R-28a: yang diuji di sini adalah pengecekan kapasitas. Penegakannya di jalur hapus (menolak dan menawarkan karantina) dibangun dan diuji di Tugas 8; AC-17a utuh baru terbukti di sana.
+- **Keputusan (menyimpang dari brief, atas arahan pengendali):**
+  - `supported` = `GetDriveTypeW == DRIVE_FIXED`, bukan filesystem. Flash USB (`DRIVE_REMOVABLE`) tidak punya Recycle Bin apa pun filesystem-nya; harddisk eksternal USB melapor FIXED dan punya. Jaringan, CD-ROM, RAM disk, tak dikenal: tidak didukung.
+  - Kapasitas dari `HKCU\...\BitBucket\Volume\{GUID}` (`MaxCapacity` MB, `NukeOnDelete`), GUID dari `GetVolumeNameForVolumeMountPointW`. Bila key/nilai hilang: taksiran konservatif 5% total volume (default Windows), bukan `None` (yang berarti tanpa batas). `None` hanya untuk test murni.
+  - `recycle_capacity_ok` menolak: tidak didukung, `nuke_on_delete`, `file_size > max_bytes`. Kasus `file_size + info.size > max_bytes` DIIZINKAN: file baru tetap masuk bin dan bisa diurungkan; Windows sendiri menggusur item lama (perilaku standar Recycle Bin). UI Tugas 8 sebaiknya memberi catatan.
+  - Kegagalan `SHQueryRecycleBinW` memberi `size=0, items=0`. Kegagalan `GetVolumeInformationW`: drive tetap ada, `label=""`, `fs="Tidak tersedia"`. Drive dilewati hanya bila `GetDiskFreeSpaceExW` gagal (card reader kosong). Drive tanpa label: `label=""`, UI yang menamainya ("Disk lokal (C:)").
+  - Recycle Bin pengguna hanya dikueri, tidak disentuh.
+- **Verifikasi:**
+  - RED: `tests/drives.rs` ditulis lebih dulu; `cargo test` gagal kompilasi (modul `drives` tidak ada). Lalu uji mutasi (dikembalikan): removable dianggap didukung (gagal `r1_r28a_recycle_hanya_untuk_drive_fixed`); default registry kosong jadi tanpa batas (gagal `r28a_ac17a_batas_default...`); cek `nuke_on_delete` dibuang, `<=` jadi `<`, dan `file_size + info.size <= max` (ketiganya gagal `r28a_ac17a_kapasitas_recycle_bin`).
+  - GREEN: 5 test `drives` lulus, termasuk `r1_daftar_drive_berisi_drive_sistem` pada mesin nyata (C: NTFS, D: NTFS, G: FAT32 terbaca, batas 5% terhitung).
+  - Pemeriksaan UI (R-U8) tidak berlaku: tidak ada UI.
+
 ## 2026-12-14 — Jurnal riwayat: putaran perbaikan 1 (Tugas 6)
 - **Apa:** `Journal::open` kini mengambil kunci eksklusif OS (`File::try_lock`) pada `<dir>/riwayat.lock` dan menahannya selama `Journal` hidup. `open` kedua pada folder yang sama gagal dengan `io::ErrorKind::WouldBlock` (dipilih ketimbang enum error baru; shell memetakannya ke "Lega sudah terbuka di jendela lain"). Drop melepas kunci. Doc comment: single-instance, pemanggil berbagi satu `Arc<Journal>`. Tugas 14 menambah plugin single-instance Tauri.
 - **Kenapa:** dua instance pada folder yang sama memakai id yang sama, sehingga operasi bergabung diam-diam, `finish`/`set_status` hilang, dan operasi yang sedang berjalan salah dilaporkan `TidakSelesai`.

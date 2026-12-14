@@ -359,6 +359,11 @@ pub fn ukuran_lokal(attrs: u32, len: u64) -> u64 {
     if attrs & HANYA_ONLINE != 0 { 0 } else { len }
 }
 
+/// Placeholder cloud yang hanya ada online: membacanya akan mengunduh isinya.
+pub(crate) fn hanya_online(attrs: u32) -> bool {
+    attrs & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE) != 0
+}
+
 /// Kategori dengan byte terbanyak; seri dimenangkan urutan enum; kosong = Lainnya.
 fn dominan(b: &[u64; 6]) -> Category {
     let mut best = Category::Lainnya;
@@ -427,13 +432,13 @@ fn biasa(p: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-fn atribut(md: &Metadata) -> u32 {
+pub(crate) fn atribut(md: &Metadata) -> u32 {
     use std::os::windows::fs::MetadataExt;
     md.file_attributes()
 }
 
 #[cfg(not(windows))]
-fn atribut(_md: &Metadata) -> u32 {
+pub(crate) fn atribut(_md: &Metadata) -> u32 {
     0
 }
 

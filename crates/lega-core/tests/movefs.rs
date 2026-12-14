@@ -9,7 +9,8 @@ mod common;
 
 use common::Fixture;
 use lega_core::ops::delete::{undo, undo_with};
-use lega_core::ops::movefs::{Dest, MoveOpts, move_items, plan_move, space_ok, unique_name};
+use lega_core::ops::delete::quarantine_in;
+use lega_core::ops::movefs::{Dest, MoveOpts, move_items, plan_move, space_ok, unique_name, unique_name_folder};
 use lega_core::ops::{OpError, SkipReason, Target};
 use lega_core::{Journal, OpKind, OpStatus, ProtectCtx};
 use std::cell::{Cell, RefCell};
@@ -28,20 +29,21 @@ fn target(p: &Path) -> Target {
 }
 
 /// Konteks yang menganggap `root` sebagai folder Windows (isinya terlindungi), sementara
-/// sisa folder sementara (di dalam profil pengguna) tetap tidak terlindungi.
+/// sisa folder sementara tetap tidak terlindungi. Profil palsu = folder sementara fixture
+/// (induk `root`), jadi tidak bergantung pada letak TEMP mesin ini.
 fn ctx_sistem(root: &Path) -> ProtectCtx {
-    let komp: Vec<_> = root.components().collect();
-    let drive: PathBuf = komp[..2].iter().map(|c| c.as_os_str()).collect();
-    let profil = drive.join("Users").join(komp[3].as_os_str());
-    assert!(root.starts_with(&profil), "folder sementara diharapkan di dalam profil pengguna: {root:?}");
-    let ctx = ProtectCtx::new(&drive, root, &profil, &drive.join("Users"));
-    assert!(lega_core::is_protected(&root.join("x"), &ctx));
-    assert!(!lega_core::is_protected(&root.parent().unwrap().join("bebas"), &ctx), "bukan area terlindungi");
+    let komp: Vec<_> = root.components().take(2).collect();
+    let drive: PathBuf = komp.iter().map(|c| c.as_os_str()).collect();
+    let profil = root.parent().expect("induk root").to_path_buf();
+    let users = profil.parent().map(Path::to_path_buf).unwrap_or_else(|| drive.clone());
+    let ctx = ProtectCtx::new(&drive, root, &profil, &users);
+    assert!(lega_core::is_protected(&root.join("x"), &ctx), "isi folder sistem harus terlindungi");
+    assert!(!lega_core::is_protected(&profil.join("bebas"), &ctx), "folder sebelahnya tidak boleh terlindungi");
     ctx
 }
 
-const SALIN: MoveOpts = MoveOpts { force_copy: true, rusak_salinan: false };
-const BIASA: MoveOpts = MoveOpts { force_copy: false, rusak_salinan: false };
+const SALIN: MoveOpts = MoveOpts { force_copy: true, rusak_salinan: false, sesudah_verifikasi: None, paksa_ruang: None };
+const BIASA: MoveOpts = MoveOpts { force_copy: false, rusak_salinan: false, sesudah_verifikasi: None, paksa_ruang: None };
 
 struct Uji {
     fx: Fixture,
@@ -156,7 +158,7 @@ fn r24_ac13_verifikasi_gagal_sumber_utuh() {
     let d = u.fx.p("src/d");
     let dest = u.fx.dir("tujuan");
     let j = u.journal();
-    let opts = MoveOpts { force_copy: true, rusak_salinan: true };
+    let opts = MoveOpts { rusak_salinan: true, ..SALIN };
     let r = pindah(vec![target(&a), target(&d)], &Dest::Existing(dest.clone()), &j, opts).unwrap();
     assert!(r.done.is_empty(), "{:?}", r.done);
     assert_eq!(r.skipped.len(), 2);
@@ -208,7 +210,8 @@ fn r25_ac14_dua_sumber_senama_dan_folder() {
     assert_eq!(fs::read(dest.join("a (2).txt")).unwrap(), b"dua");
     assert_eq!(fs::read(dest.join("d/lama.txt")).unwrap(), b"lama");
     assert!(dest.join("d (2)/x.txt").exists() && dest.join("d (3)/y.txt").exists());
-    assert_eq!(unique_name(&dest, "a.txt"), dest.join("a (3).txt"));
+    assert_eq!(unique_name(&dest, "a.txt"), Some(dest.join("a (3).txt")));
+    assert_eq!(unique_name_folder(&dest, "d"), Some(dest.join("d (4)")));
 }
 
 #[test]
@@ -293,7 +296,7 @@ fn r26_plan_menghitung_instan_dan_perkiraan_waktu() {
     let p = plan_move(&[target(&a), target(&b)], &Dest::Existing(dest.clone()), &ctx_bebas());
     assert_eq!(p.dest_dir, dest);
     assert_eq!((p.instant, p.copy, p.copy_bytes, p.est_secs), (2, 0, 0, 0));
-    assert!(p.space_ok && p.blocked.is_none());
+    assert!(p.space_ok == Some(true) && p.blocked.is_none());
     // Folder baru: tidak dibuat oleh rencana.
     let pn = plan_move(&[target(&a)], &Dest::New { parent: dest.clone(), name: "Baru".into() }, &ctx_bebas());
     assert!(pn.blocked.is_none(), "{pn:?}");
@@ -572,22 +575,32 @@ fn r24_batal_di_tengah_salinan_membuang_salinan_sumber_utuh() {
 #[test]
 fn r24_progres_dibatasi_100ms_dan_ada_panggilan_akhir() {
     let u = Uji::new();
-    let t: Vec<Target> = (0..40).map(|i| target(&u.fx.file(&format!("src/f{i}.bin"), 3000))).collect();
+    let n = 150usize;
+    let t: Vec<Target> = (0..n).map(|i| target(&u.fx.file(&format!("src/f{i}.bin"), 3000))).collect();
     let dest = u.fx.dir("tujuan");
     let j = u.journal();
     let panggilan: RefCell<Vec<(Instant, u64, u64)>> = RefCell::new(Vec::new());
-    let cb = |d: u64, t: u64| panggilan.borrow_mut().push((Instant::now(), d, t));
+    // Penerima lambat (15 ms per panggilan): tanpa throttle ada satu panggilan per item
+    // dan jarak antar panggilan ~15 ms; dengan throttle jaraknya >= 100 ms.
+    let cb = |d: u64, t: u64| {
+        panggilan.borrow_mut().push((Instant::now(), d, t));
+        std::thread::sleep(Duration::from_millis(15));
+    };
+    let mulai = Instant::now();
     let r = move_items(t, &Dest::Existing(dest), &ctx_bebas(), &j, SALIN, &cb, &AtomicBool::new(false)).unwrap();
-    assert_eq!(r.done.len(), 40);
+    let lama = mulai.elapsed();
+    assert_eq!(r.done.len(), n);
     let p = panggilan.borrow();
     assert!(p.len() >= 2, "minimal panggilan pertama dan akhir");
-    let (_, d, t) = *p.last().unwrap();
-    assert_eq!((d, t), (120_000, 120_000), "panggilan akhir = selesai");
+    let (_, d, tot) = *p.last().unwrap();
+    assert_eq!((d, tot), (n as u64 * 3000, n as u64 * 3000), "panggilan akhir = selesai");
     assert!(p.windows(2).all(|w| w[1].1 >= w[0].1), "progres tidak mundur");
     for w in p[..p.len() - 1].windows(2) {
-        assert!(w[1].0.duration_since(w[0].0) >= Duration::from_millis(100), "lebih sering dari 100 ms");
+        assert!(w[1].0.duration_since(w[0].0) >= Duration::from_millis(90), "lebih sering dari 100 ms (toleransi 10 ms untuk penjadwalan)");
     }
-    assert!(p.len() < 40, "harus dibatasi, bukan satu panggilan per potongan: {}", p.len());
+    let batas = (lama.as_millis() / 100) as usize + 2;
+    assert!(p.len() <= batas, "{} panggilan dalam {:?}", p.len(), lama);
+    assert!(lama >= Duration::from_millis(150), "uji harus cukup lama agar throttle teruji: {lama:?}");
 }
 
 #[test]
@@ -622,4 +635,250 @@ fn rf_pindah_berubah_sejak_dipindai_dan_seleksi_tumpang_tindih() {
     assert_eq!(alasan(&r.skipped, &a), Some(SkipReason::BerubahSejakDipindai));
     assert_eq!(r.done.len(), 1, "folder dipindah sekali; anaknya dibuang dari seleksi");
     assert!(dest.join("d/x.txt").exists() && a.exists());
+}
+
+// ---------------------------------------------------------------------------------------
+// Putaran perbaikan 1
+// ---------------------------------------------------------------------------------------
+
+fn tambah_di_sumber(p: &Path) {
+    use std::io::Write;
+    let tambah = |f: &Path| {
+        let mut h = fs::OpenOptions::new().append(true).open(f).unwrap();
+        h.write_all(b" DITAMBAH").unwrap();
+    };
+    if p.is_dir() {
+        fs::write(p.join("BARU.txt"), b"baru-isi").unwrap();
+        tambah(&p.join("b.txt"));
+        fs::write(p.join("c.txt"), b"CCCC").unwrap(); // ukuran sama, hanya mtime beda
+        set_mtime(&p.join("c.txt"), 1_000_000_000);
+    } else {
+        tambah(p);
+    }
+}
+
+#[test]
+fn r24_ac13_sumber_berubah_setelah_verifikasi_tidak_dihapus() {
+    let u = Uji::new();
+    tulis(&u.fx.p("src/d/a.txt"), b"aaaa");
+    tulis(&u.fx.p("src/d/b.txt"), b"bbbb");
+    tulis(&u.fx.p("src/d/c.txt"), b"cccc");
+    tulis(&u.fx.p("src/d/sub/z.txt"), b"zzzz");
+    tulis(&u.fx.p("src/f.txt"), b"asli");
+    let (d, f) = (u.fx.p("src/d"), u.fx.p("src/f.txt"));
+    let dest = u.fx.dir("tujuan");
+    let j = u.journal();
+    let opts = MoveOpts { sesudah_verifikasi: Some(tambah_di_sumber), ..SALIN };
+    let r = pindah(vec![target(&d), target(&f)], &Dest::Existing(dest.clone()), &j, opts).unwrap();
+    assert_eq!(r.done.len(), 2, "item tetap dihitung sudah dipindah: {:?}", r.skipped);
+    // Yang tidak berubah sudah terhapus dari sumber.
+    assert!(!u.fx.p("src/d/a.txt").exists() && !u.fx.p("src/d/sub").exists());
+    // Yang baru atau berubah selamat dengan isi barunya.
+    assert_eq!(fs::read(d.join("BARU.txt")).unwrap(), b"baru-isi");
+    assert_eq!(fs::read(d.join("b.txt")).unwrap(), b"bbbb DITAMBAH");
+    assert_eq!(fs::read(d.join("c.txt")).unwrap(), b"CCCC");
+    assert_eq!(fs::read(&f).unwrap(), b"asli DITAMBAH");
+    for p in [d.join("BARU.txt"), d.join("b.txt"), d.join("c.txt"), f.clone()] {
+        assert_eq!(alasan(&r.skipped, &p).unwrap().to_string(), "Berubah selama disalin", "{p:?}");
+    }
+    // Salinan di tujuan = isi saat diverifikasi.
+    assert_eq!(fs::read(dest.join("d/b.txt")).unwrap(), b"bbbb");
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"asli");
+    assert!(!dest.join("d/BARU.txt").exists());
+}
+
+#[test]
+fn r12_tujuan_lewat_junction_ke_area_terlindungi_ditolak() {
+    let u = Uji::new();
+    let a = u.fx.file("src/a.txt", 3);
+    let sys = u.fx.dir("sistem");
+    u.fx.dir("sistem/sub");
+    let l = u.fx.junction("jl", "sistem\\sub");
+    let ctx = ctx_sistem(&sys);
+    let j = u.journal();
+    let t = vec![target(&a)];
+    for d in [Dest::Existing(l.clone()), Dest::New { parent: l.clone(), name: "baru".into() }] {
+        let p = plan_move(&t, &d, &ctx);
+        assert_eq!(p.blocked.as_deref(), Some("Folder tujuan termasuk area terlindungi"), "{d:?}");
+        let e = move_items(t.clone(), &d, &ctx, &j, BIASA, &nop, &AtomicBool::new(false)).unwrap_err();
+        assert!(matches!(e, OpError::TidakBerlaku(_)));
+    }
+    assert!(a.exists());
+    assert!(!u.fx.p("sistem/sub/baru").exists() && !u.fx.p("sistem/sub/a.txt").exists());
+    assert!(j.list().unwrap().is_empty());
+}
+
+#[test]
+fn r23_tujuan_lewat_junction_ke_dalam_item_ditolak() {
+    let u = Uji::new();
+    let folder = u.fx.dir("src/folder");
+    u.fx.dir("src/folder/dalam");
+    let jn = u.fx.junction("jn", "src\\folder\\dalam");
+    let ctx = ctx_bebas();
+    let p = plan_move(&[target(&folder)], &Dest::Existing(jn.clone()), &ctx);
+    assert!(p.blocked.unwrap().contains("di dalam item yang dipindahkan"));
+    let p = plan_move(&[target(&folder)], &Dest::New { parent: jn, name: "x".into() }, &ctx);
+    assert!(p.blocked.is_some());
+}
+
+#[test]
+fn r12_sumber_lewat_junction_ke_area_terlindungi_ditolak() {
+    let u = Uji::new();
+    let sys = u.fx.dir("sistem");
+    let korban = u.fx.file("sistem/a.txt", 3);
+    let l = u.fx.junction("jl", "sistem");
+    let lewat = l.join("a.txt");
+    assert!(lewat.exists());
+    let ctx = ctx_sistem(&sys);
+    let dest = u.fx.dir("tujuan");
+    let j = u.journal();
+    let r = move_items(vec![target(&lewat)], &Dest::Existing(dest.clone()), &ctx, &j, BIASA, &nop, &AtomicBool::new(false)).unwrap();
+    assert_eq!(alasan(&r.skipped, &lewat), Some(SkipReason::Terlindungi));
+    let q = quarantine_in(vec![target(&lewat)], &ctx, &j, 0, u.fx.path()).unwrap();
+    assert_eq!(alasan(&q.skipped, &lewat), Some(SkipReason::Terlindungi));
+    assert!(korban.exists() && fs::read_dir(&dest).unwrap().count() == 0);
+}
+
+#[test]
+fn r34_ac19_item_gagal_tidak_punya_tujuan_urungkan_tidak_salah_pindah() {
+    for opts in [BIASA, SALIN] {
+        let u = Uji::new();
+        let x = u.fx.p("s0/x.txt");
+        let a1 = u.fx.p("s1/a.txt");
+        let a2 = u.fx.p("s2/a.txt");
+        tulis(&x, b"x");
+        tulis(&a1, b"A-milik-s1");
+        tulis(&a2, b"B-milik-s2");
+        let dest = u.fx.dir("tujuan");
+        let j = u.journal();
+        let sudah = Cell::new(false);
+        let cb = |done: u64, _: u64| {
+            if done > 0 && !sudah.replace(true) {
+                fs::remove_file(&a1).unwrap(); // A lenyap sebelum dikerjakan
+            }
+        };
+        let r = move_items(vec![target(&x), target(&a1), target(&a2)], &Dest::Existing(dest.clone()), &ctx_bebas(), &j, opts, &cb, &AtomicBool::new(false)).unwrap();
+        assert_eq!(alasan(&r.skipped, &a1), Some(SkipReason::Hilang));
+        assert_eq!(fs::read(dest.join("a.txt")).unwrap(), b"B-milik-s2", "B menempati nama yang tadinya direncanakan untuk A");
+        let e = j.get(r.op_id).unwrap().unwrap();
+        assert_eq!(e.status, OpStatus::TidakSelesai);
+        assert_eq!(e.items[1].to, None, "item gagal tidak punya tujuan");
+        assert_eq!(e.items[2].to.as_deref(), Some(dest.join("a.txt").as_path()));
+        let un = undo_with(r.op_id, &j, &opts).unwrap();
+        assert_eq!(fs::read(&a2).unwrap(), b"B-milik-s2", "B kembali ke s2");
+        assert!(!a1.exists(), "tidak ada berkas orang lain yang dipindah ke asal A");
+        assert_eq!(fs::read(&x).unwrap(), b"x");
+        assert_eq!(alasan(&un.skipped, &a1).unwrap().to_string(), "Lokasi tujuan tidak tercatat");
+    }
+}
+
+#[test]
+fn r26_ruang_tidak_terbaca_menolak_salinan_tapi_tidak_rename() {
+    let u = Uji::new();
+    let a = u.fx.file("src/a.txt", 100);
+    let dest = u.fx.dir("tujuan");
+    let j = u.journal();
+    let d = Dest::Existing(dest.clone());
+    for (paksa, harus_ditolak) in [(Some(None), true), (Some(Some(0)), true), (Some(Some(1 << 40)), false)] {
+        let opts = MoveOpts { paksa_ruang: paksa, ..SALIN };
+        let hasil = pindah(vec![target(&a)], &d, &j, opts);
+        if harus_ditolak {
+            assert!(matches!(hasil, Err(OpError::TidakBerlaku(_))), "{paksa:?}");
+            assert!(a.exists() && j.list().unwrap().is_empty(), "ditolak sebelum begin, tidak ada yang disentuh");
+        } else {
+            let r = hasil.unwrap();
+            assert_eq!(r.done.len(), 1);
+            fs::rename(dest.join("a.txt"), &a).unwrap();
+        }
+    }
+    // Satu volume: tidak butuh ruang, tak terbaca pun jalan.
+    let opts = MoveOpts { paksa_ruang: Some(None), ..BIASA };
+    let r = pindah(vec![target(&a)], &d, &j, opts).unwrap();
+    assert_eq!(r.done.len(), 1);
+}
+
+#[cfg(windows)]
+fn set_offline(p: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+    use windows::core::PCWSTR;
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(0x1000 | 0x80)) }.unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn r24_placeholder_hanya_online_tidak_dibaca_dan_tetap_di_sumber() {
+    let u = Uji::new();
+    tulis(&u.fx.p("src/d/biasa.txt"), b"biasa");
+    tulis(&u.fx.p("src/d/online.bin"), b"ANGGAP-HANYA-ONLINE");
+    tulis(&u.fx.p("src/solo.bin"), b"solo-online");
+    set_offline(&u.fx.p("src/d/online.bin"));
+    set_offline(&u.fx.p("src/solo.bin"));
+    let (d, solo) = (u.fx.p("src/d"), u.fx.p("src/solo.bin"));
+    let dest = u.fx.dir("tujuan");
+    let j = u.journal();
+    let r = pindah(vec![target(&d), target(&solo)], &Dest::Existing(dest.clone()), &j, SALIN).unwrap();
+    assert_eq!(r.done.len(), 1, "{:?}", r.skipped);
+    assert_eq!(fs::read(dest.join("d/biasa.txt")).unwrap(), b"biasa");
+    assert!(!dest.join("d/online.bin").exists() && !dest.join("solo.bin").exists(), "placeholder tidak disalin (tidak dibaca)");
+    assert_eq!(fs::read(d.join("online.bin")).unwrap(), b"ANGGAP-HANYA-ONLINE", "tetap di sumber");
+    assert!(solo.exists());
+    for p in [d.join("online.bin"), solo.clone()] {
+        assert_eq!(alasan(&r.skipped, &p).unwrap().to_string(), "Hanya tersimpan online", "{p:?}");
+    }
+    // Satu volume: rename tidak membaca isi, jadi placeholder ikut pindah.
+    let r2 = pindah(vec![target(&solo)], &Dest::Existing(dest.clone()), &j, BIASA).unwrap();
+    assert_eq!(r2.done.len(), 1);
+}
+
+#[test]
+fn r25_folder_bertitik_akhiran_di_ujung_dan_tujuan_hilang_dilaporkan() {
+    let u = Uji::new();
+    tulis(&u.fx.p("s/v1.2 release/x.txt"), b"x");
+    let dest = u.fx.dir("tujuan");
+    fs::create_dir(dest.join("v1.2 release")).unwrap();
+    let j = u.journal();
+    let r = pindah(vec![target(&u.fx.p("s/v1.2 release"))], &Dest::Existing(dest.clone()), &j, BIASA).unwrap();
+    assert!(dest.join("v1.2 release (2)/x.txt").exists(), "{:?}", r.skipped);
+
+    // Folder tujuan hilang di tengah jalan: alasan menyebut tujuan, bukan "File sudah tidak ada".
+    for opts in [BIASA, SALIN] {
+        let u = Uji::new();
+        let a = u.fx.file("src/a.txt", 4);
+        let b = u.fx.file("src/b.txt", 4);
+        let dest = u.fx.dir("tujuan");
+        let j = u.journal();
+        let sudah = Cell::new(false);
+        let d2 = dest.clone();
+        let cb = move |done: u64, _: u64| {
+            if done > 0 && !sudah.replace(true) {
+                fs::remove_dir_all(&d2).unwrap();
+            }
+        };
+        let r = move_items(vec![target(&a), target(&b)], &Dest::Existing(dest), &ctx_bebas(), &j, opts, &cb, &AtomicBool::new(false)).unwrap();
+        assert_eq!(alasan(&r.skipped, &b).unwrap().to_string(), "Folder tujuan tidak ditemukan", "{:?}", opts.force_copy);
+        assert!(b.exists());
+    }
+}
+
+#[test]
+fn rf_item_berubah_di_tengah_operasi_dilewati_saat_giliran_tiba() {
+    for opts in [BIASA, SALIN] {
+        let u = Uji::new();
+        let a = u.fx.file("src/a.txt", 4);
+        let b = u.fx.file("src/b.txt", 4);
+        let dest = u.fx.dir("tujuan");
+        let j = u.journal();
+        let sudah = Cell::new(false);
+        let cb = |done: u64, _: u64| {
+            if done > 0 && !sudah.replace(true) {
+                fs::write(&b, b"isi baru yang lebih panjang").unwrap();
+            }
+        };
+        let r = move_items(vec![target(&a), target(&b)], &Dest::Existing(dest.clone()), &ctx_bebas(), &j, opts, &cb, &AtomicBool::new(false)).unwrap();
+        assert_eq!(alasan(&r.skipped, &b), Some(SkipReason::BerubahSejakDipindai));
+        assert_eq!(fs::read(&b).unwrap(), b"isi baru yang lebih panjang");
+        assert!(dest.join("a.txt").exists() && !dest.join("b.txt").exists());
+    }
 }

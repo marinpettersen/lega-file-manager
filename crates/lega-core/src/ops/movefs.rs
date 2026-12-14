@@ -14,25 +14,33 @@
 //!   sumbernya. Hash beda atau salinan gagal: hanya salinan sementara yang dibersihkan,
 //!   sumber tidak disentuh. Ini satu-satunya hapus permanen di luar R-31 yang diizinkan
 //!   (R-24); penghapusannya tidak pernah masuk ke tautan.
-//! - **Tautan** (symlink, junction, reparse point) tidak pernah diikuti. Di dalam folder
+//! - **Tautan** (symlink, junction: reparse point name-surrogate, aturan yang sama dengan
+//!   pemindai) tidak pernah diikuti. File cloud yang sudah terunduh disalin biasa;
+//!   placeholder yang hanya ada online tidak dibaca (akan mengunduh) dan tetap di sumber. Di dalam folder
 //!   yang disalin antar drive, tautan *tidak disalin dan tidak dihapus*: tetap di lokasi
 //!   asal (sehingga folder asal baru terhapus kalau tidak ada tautan) dan dilaporkan
 //!   sebagai item dilewati. Item terpilih yang berupa tautan tidak disalin antar drive.
+//!
+//! Sumber dihapus hanya untuk file yang tercatat saat verifikasi dan belum berubah
+//! (ukuran + waktu ubah); yang baru atau berubah dibiarkan dan dilaporkan.
+//! Aliran data alternatif (ADS), atribut selain read-only, dan waktu pembuatan tidak
+//! dibawa saat menyalin antar volume.
 //!
 //! Tidak ada yang pernah ditimpa: bentrok nama diberi akhiran ` (2)`, ` (3)`, ... (R-25).
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
 use super::delete::{Hitung, catat_pulih, hapus_file, hapus_pohon, idx_relevan, item_rencana, platform, saring, selesaikan};
-use super::{OpError, OpReport, SkipReason, Target, ada, alasan_io, dengan_akhiran, is_reparse, kunci, normalize_selection, rel_under};
+use super::{OpError, OpReport, SkipReason, Target, ada, alasan_io, dengan_akhiran, drive_root, is_dir_attr, kanonik_induk, kunci, normalize_selection, rel_under, restat};
+use crate::scan::{atribut, hanya_online};
 use crate::journal::{Journal, OpEntry, OpKind, OpStatus};
 use crate::protect::{ProtectCtx, is_protected};
 
@@ -80,9 +88,10 @@ pub struct MovePlan {
     pub copy_bytes: u64,
     /// Perkiraan detik menyalin, dengan 60 MB/s.
     pub est_secs: u64,
-    /// Ruang kosong di tujuan cukup untuk `copy_bytes` ditambah margin. Tidak diketahui = `true`
-    /// (salinan yang kehabisan ruang tetap gagal aman: sumber utuh, salinan dibersihkan).
-    pub space_ok: bool,
+    /// Ruang kosong di tujuan cukup untuk `copy_bytes` ditambah margin. `None` = tidak bisa
+    /// dibaca (UI: "Tidak tersedia"); `move_items` menolak pindah antar drive bila `None`.
+    /// Tanpa salinan (semua rename) selalu `Some(true)`.
+    pub space_ok: Option<bool>,
     /// Alasan (Indonesia) tombol Pindahkan harus nonaktif; `None` = boleh.
     pub blocked: Option<String>,
 }
@@ -92,9 +101,18 @@ pub struct MovePlan {
 pub struct MoveOpts {
     /// Uji: selalu salin-verifikasi-hapus, walau satu volume (drive berbeda tidak ada di mesin uji).
     pub force_copy: bool,
-    /// Uji: rusakkan satu byte salinan sebelum verifikasi. Verifikasi harus menolaknya.
+    /// Uji (`test-hooks`): rusakkan satu byte salinan sebelum verifikasi.
+    #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub rusak_salinan: bool,
+    /// Uji (`test-hooks`): dipanggil dengan path sumber setelah verifikasi dan sebelum sumber dihapus.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub sesudah_verifikasi: Option<fn(&Path)>,
+    /// Uji (`test-hooks`): ganti hasil pembacaan ruang kosong tujuan (`Some(None)` = tak terbaca).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub paksa_ruang: Option<Option<u64>>,
 }
 
 /// Cukupkah `free` untuk menyalin `need` byte? Salinan butuh `need` ditambah margin
@@ -104,10 +122,19 @@ pub fn space_ok(free: u64, need: u64) -> bool {
 }
 
 /// `dir\name`, atau `dir\name (2)`, `(3)`, ... bila terisi; akhiran sebelum ekstensi
-/// (`a (2).txt`). Tidak menyentuh apa pun.
-pub fn unique_name(dir: &Path, name: &str) -> PathBuf {
+/// (`a (2).txt`). `None` bila semua 10.000 nama pertama terpakai. Tidak menyentuh apa pun.
+pub fn unique_name(dir: &Path, name: &str) -> Option<PathBuf> {
+    nama_bebas(dir, name, false, &HashSet::new())
+}
+
+/// Seperti `unique_name`, untuk folder: akhiran di ujung (`v1.2 release (2)`).
+pub fn unique_name_folder(dir: &Path, name: &str) -> Option<PathBuf> {
+    nama_bebas(dir, name, true, &HashSet::new())
+}
+
+fn nama_bebas(dir: &Path, name: &str, folder: bool, diambil: &HashSet<Vec<String>>) -> Option<PathBuf> {
     let dasar = dir.join(name);
-    (1..=10_000).map(|n| dengan_akhiran(&dasar, n)).find(|p| !ada(p)).unwrap_or(dasar)
+    (1..=10_000).map(|n| dengan_akhiran(&dasar, n, folder)).find(|p| !ada(p) && !diambil.contains(&kunci(p)))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -137,14 +164,6 @@ fn cek_nama_folder(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Path `p` dengan induk yang sudah ada dikanonikkan (menembus tautan di leluhur); nama
-/// terakhir ditempel apa adanya (tautan item sendiri tidak diikuti).
-fn kanonik_induk(p: &Path) -> Option<PathBuf> {
-    let nama = p.file_name()?;
-    let induk = p.parent()?;
-    fs::canonicalize(induk).ok().map(|c| c.join(nama))
-}
-
 /// Alasan tujuan tidak boleh dipakai, atau `None`. Murni terhadap `norm` (tanpa restat).
 fn blokir(norm: &[Target], dest: &Dest, ctx: &ProtectCtx) -> Option<String> {
     if let Dest::New { name, .. } = dest
@@ -169,8 +188,14 @@ fn blokir(norm: &[Target], dest: &Dest, ctx: &ProtectCtx) -> Option<String> {
     if matches!(dest, Dest::New { .. }) && fs::metadata(&dir).is_ok_and(|m| !m.is_dir()) {
         return Some("Sudah ada berkas dengan nama itu di tujuan".into());
     }
-    let kanon = kanonik_induk(&dir).or_else(|| fs::canonicalize(&dir).ok());
-    let kandidat: Vec<&Path> = std::iter::once(dir.as_path()).chain(kanon.as_deref()).collect();
+    // Bentuk leksikal DAN bentuk nyata (menembus junction/symlink, termasuk tujuan itu sendiri);
+    // canonicalize gagal = hanya leksikal, tidak pernah membuka perlindungan.
+    let mut kandidat: Vec<PathBuf> = vec![dir.clone()];
+    kandidat.extend(match dest {
+        Dest::Existing(p) => fs::canonicalize(p).ok(),
+        Dest::New { parent, name } => fs::canonicalize(parent).ok().map(|c| c.join(name)),
+    });
+    kandidat.extend(fs::canonicalize(&dir).ok());
     if kandidat.iter().any(|d| is_protected(d, ctx)) {
         return Some("Folder tujuan termasuk area terlindungi".into());
     }
@@ -197,19 +222,29 @@ fn sama_volume(a: Option<u32>, b: Option<u32>) -> bool {
     matches!((a, b), (Some(x), Some(y)) if x == y)
 }
 
-/// Hitung instan/salin dan ruang untuk `t` (sudah disaring).
-fn hitung(t: &[Target], dest: &Dest, force_copy: bool) -> (u32, u32, u64, bool) {
+fn ruang_bebas(akar: &Path, _opts: &MoveOpts) -> Option<u64> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(o) = _opts.paksa_ruang {
+        return o;
+    }
+    // Path > 260 karakter tidak diterima API ruang kosong: cadangan = root drive.
+    platform::free_space(akar).or_else(|| drive_root(akar).and_then(|r| platform::free_space(&r)))
+}
+
+/// Hitung instan/salin dan ruang untuk `t` (sudah disaring). Ruang: `Some(true)` bila tak
+/// ada salinan, `None` bila perlu salin tetapi ruang kosong tidak terbaca.
+fn hitung(t: &[Target], dest: &Dest, opts: &MoveOpts) -> (u32, u32, u64, Option<bool>) {
     let dest_vol = volume_serial(dest.akar(), true);
     let (mut instant, mut copy, mut bytes) = (0u32, 0u32, 0u64);
     for x in t {
-        if !force_copy && sama_volume(volume_serial(&x.path, false), dest_vol) {
+        if !opts.force_copy && sama_volume(volume_serial(&x.path, false), dest_vol) {
             instant += 1;
         } else {
             copy += 1;
             bytes = bytes.saturating_add(x.size);
         }
     }
-    let ok = platform::free_space(dest.akar()).is_none_or(|free| space_ok(free, bytes));
+    let ok = if copy == 0 { Some(true) } else { ruang_bebas(dest.akar(), opts).map(|free| space_ok(free, bytes)) };
     (instant, copy, bytes, ok)
 }
 
@@ -220,7 +255,7 @@ pub fn plan_move(t: &[Target], dest: &Dest, ctx: &ProtectCtx) -> MovePlan {
     let dir = dest.dir();
     let blocked = blokir(&norm, dest, ctx);
     let ada_item: Vec<Target> = norm.into_iter().filter(|x| !sudah_di_tujuan(x, &dir)).collect();
-    let (instant, copy, copy_bytes, space) = if blocked.is_some() { (0, 0, 0, true) } else { hitung(&ada_item, dest, false) };
+    let (instant, copy, copy_bytes, space) = if blocked.is_some() { (0, 0, 0, None) } else { hitung(&ada_item, dest, &MoveOpts::default()) };
     MovePlan { dest_dir: dir, instant, copy, copy_bytes, est_secs: copy_bytes.div_ceil(BYTE_PER_DETIK), space_ok: space, blocked }
 }
 
@@ -304,16 +339,55 @@ fn is_batal(r: &SkipReason) -> bool {
     matches!(r, SkipReason::Gagal(s) if s == BATAL)
 }
 
+/// Kegagalan satu item, beserta hal yang tersisa (mis. salinan sementara yang tak terhapus).
+struct Kegagalan {
+    alasan: SkipReason,
+    catatan: Vec<(PathBuf, SkipReason)>,
+}
+
+impl From<SkipReason> for Kegagalan {
+    fn from(alasan: SkipReason) -> Self {
+        Kegagalan { alasan, catatan: vec![] }
+    }
+}
+
+/// Error di sisi tujuan: path yang hilang berarti folder tujuan, bukan sumber.
+fn alasan_tujuan(e: &io::Error) -> SkipReason {
+    match e.raw_os_error() {
+        Some(2) | Some(3) => SkipReason::Gagal("Folder tujuan tidak ditemukan".into()),
+        _ => alasan_io(e),
+    }
+}
+
+/// Tautan sungguhan (name-surrogate: symlink, junction), aturan yang sama dengan pemindai.
+/// Reparse point lain (placeholder cloud, dedup) bukan tautan.
+fn tautan(md: &Metadata) -> bool {
+    md.file_type().is_symlink()
+}
+
+/// Item yang tidak ikut disalin: tautan, atau file yang hanya ada online (membacanya akan
+/// mengunduh). Alasannya sekaligus teks laporan.
+fn dilewati(md: &Metadata) -> Option<SkipReason> {
+    if tautan(md) {
+        Some(SkipReason::Gagal("Tautan tidak ikut dipindahkan, tetap di lokasi asal".into()))
+    } else if !md.is_dir() && hanya_online(atribut(md)) {
+        Some(SkipReason::Gagal("Hanya tersimpan online".into()))
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Salin, hash, hapus sumber
 // ---------------------------------------------------------------------------------------
 
-/// Atur waktu ubah salinan sama dengan sumber (`set_modified`), lalu atribut read-only.
+/// Salin satu file (potongan 1 MiB); mtime disamakan (`set_modified`), lalu atribut read-only.
 fn salin_file(src: &Path, dst: &Path, k: &mut Kerja<'_>) -> Result<(), SkipReason> {
     let io = |e: io::Error| alasan_io(&e);
+    let tuj = |e: io::Error| alasan_tujuan(&e);
     let md = fs::symlink_metadata(src).map_err(io)?;
     let mut r = File::open(src).map_err(io)?;
-    let mut w = fs::OpenOptions::new().write(true).create_new(true).open(dst).map_err(io)?;
+    let mut w = fs::OpenOptions::new().write(true).create_new(true).open(dst).map_err(tuj)?;
     loop {
         if k.batal() {
             return Err(gagal_batal());
@@ -322,16 +396,16 @@ fn salin_file(src: &Path, dst: &Path, k: &mut Kerja<'_>) -> Result<(), SkipReaso
         if n == 0 {
             break;
         }
-        w.write_all(&k.buf[..n]).map_err(io)?;
+        w.write_all(&k.buf[..n]).map_err(tuj)?;
         k.prog.tambah(n as u64);
     }
     if let Ok(m) = md.modified() {
-        w.set_modified(m).map_err(io)?;
+        w.set_modified(m).map_err(tuj)?;
     }
-    w.sync_all().map_err(io)?;
+    w.sync_all().map_err(tuj)?;
     drop(w);
     if md.permissions().readonly() {
-        fs::set_permissions(dst, md.permissions()).map_err(io)?;
+        fs::set_permissions(dst, md.permissions()).map_err(tuj)?;
     }
     Ok(())
 }
@@ -353,23 +427,23 @@ fn samakan_waktu_folder(src: &Path, dst: &Path) {
     }
 }
 
-/// Salin pohon `src` ke `dst` (belum ada). Tautan di dalam tidak diikuti, tidak disalin,
-/// dan dicatat di `tautan`.
-fn salin_pohon(src: &Path, dst: &Path, k: &mut Kerja<'_>, tautan: &mut Vec<PathBuf>) -> Result<(), SkipReason> {
+/// Salin pohon `src` ke `dst` (belum ada). Tautan dan placeholder hanya-online di dalam
+/// tidak diikuti, tidak dibaca, tidak disalin; dicatat di `lewat`.
+fn salin_pohon(src: &Path, dst: &Path, k: &mut Kerja<'_>, lewat: &mut Vec<(PathBuf, SkipReason)>) -> Result<(), SkipReason> {
     if k.batal() {
         return Err(gagal_batal());
     }
     let md = fs::symlink_metadata(src).map_err(|e| alasan_io(&e))?;
-    if is_reparse(&md) {
-        tautan.push(src.to_path_buf());
+    if let Some(r) = dilewati(&md) {
+        lewat.push((src.to_path_buf(), r));
         return Ok(());
     }
     if md.is_dir() {
-        fs::create_dir(dst).map_err(|e| alasan_io(&e))?;
+        fs::create_dir(dst).map_err(|e| alasan_tujuan(&e))?;
         let mut anak: Vec<_> = fs::read_dir(src).map_err(|e| alasan_io(&e))?.collect::<Result<_, _>>().map_err(|e| alasan_io(&e))?;
         anak.sort_by_key(|e| e.file_name());
         for e in anak {
-            salin_pohon(&e.path(), &dst.join(e.file_name()), k, tautan)?;
+            salin_pohon(&e.path(), &dst.join(e.file_name()), k, lewat)?;
         }
         samakan_waktu_folder(src, dst);
         Ok(())
@@ -378,10 +452,17 @@ fn salin_pohon(src: &Path, dst: &Path, k: &mut Kerja<'_>, tautan: &mut Vec<PathB
     }
 }
 
-/// (folder?, ukuran, hash blake3). Folder: ukuran 0, hash nol.
-type Sidik = (bool, u64, [u8; 32]);
+/// Satu entri manifest. Folder: ukuran 0, hash nol. `mtime` hanya untuk sumber (dasar
+/// keputusan hapus: file yang berubah sesudah diverifikasi tidak dihapus).
+#[derive(Clone)]
+struct Sidik {
+    dir: bool,
+    len: u64,
+    hash: [u8; 32],
+    mtime: Option<SystemTime>,
+}
 
-fn hash_file(p: &Path, k: &mut Kerja<'_>) -> Result<Sidik, SkipReason> {
+fn hash_file(p: &Path, k: &mut Kerja<'_>) -> Result<(u64, [u8; 32]), SkipReason> {
     let io = |e: io::Error| alasan_io(&e);
     let mut f = File::open(p).map_err(io)?;
     let mut h = blake3::Hasher::new();
@@ -397,58 +478,92 @@ fn hash_file(p: &Path, k: &mut Kerja<'_>) -> Result<Sidik, SkipReason> {
         h.update(&k.buf[..n]);
         len += n as u64;
     }
-    Ok((false, len, *h.finalize().as_bytes()))
+    Ok((len, *h.finalize().as_bytes()))
 }
 
-/// Sidik seluruh pohon menurut path relatif; tautan dilewati (tidak pernah disalin).
+/// Manifest seluruh pohon menurut path relatif; tautan dan placeholder online dilewati
+/// (tidak pernah disalin).
 fn sidik_pohon(root: &Path, rel: &str, out: &mut BTreeMap<String, Sidik>, k: &mut Kerja<'_>) -> Result<(), SkipReason> {
     let md = fs::symlink_metadata(root).map_err(|e| alasan_io(&e))?;
-    if is_reparse(&md) {
+    if dilewati(&md).is_some() {
         return Ok(());
     }
     if md.is_dir() {
-        out.insert(rel.to_string(), (true, 0, [0; 32]));
+        out.insert(rel.to_string(), Sidik { dir: true, len: 0, hash: [0; 32], mtime: None });
         for e in fs::read_dir(root).map_err(|e| alasan_io(&e))? {
             let e = e.map_err(|e| alasan_io(&e))?;
             let r = format!("{rel}/{}", e.file_name().to_string_lossy());
             sidik_pohon(&e.path(), &r, out, k)?;
         }
     } else {
-        out.insert(rel.to_string(), hash_file(root, k)?);
+        let (len, hash) = hash_file(root, k)?;
+        out.insert(rel.to_string(), Sidik { dir: false, len, hash, mtime: md.modified().ok() });
     }
     Ok(())
 }
 
-/// Sumber dan salinan harus identik (struktur, ukuran, hash blake3).
-fn sama_isi(src: &Path, salinan: &Path, k: &mut Kerja<'_>) -> Result<bool, SkipReason> {
+/// Sumber dan salinan harus identik (struktur, ukuran, hash blake3). Identik: manifest sumber.
+fn sama_isi(src: &Path, salinan: &Path, k: &mut Kerja<'_>) -> Result<Option<BTreeMap<String, Sidik>>, SkipReason> {
     let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
     sidik_pohon(src, "", &mut a, k)?;
     sidik_pohon(salinan, "", &mut b, k)?;
-    Ok(a == b)
+    let kunci_sidik = |m: &BTreeMap<String, Sidik>| m.iter().map(|(p, s)| (p.clone(), (s.dir, s.len, s.hash))).collect::<Vec<_>>();
+    Ok((kunci_sidik(&a) == kunci_sidik(&b)).then_some(a))
 }
 
-/// Hapus pohon sumber setelah verifikasi, tanpa masuk ke tautan. Tautan tidak dihapus
-/// (tidak ikut tersalin); folder yang masih memuatnya tetap ada. `true` = ada yang tersisa.
-fn hapus_sumber(p: &Path) -> io::Result<bool> {
-    let md = fs::symlink_metadata(p)?;
-    if is_reparse(&md) {
-        return Ok(true);
-    }
-    if md.is_dir() {
-        let mut sisa = false;
-        for e in fs::read_dir(p)? {
-            sisa |= hapus_sumber(&e?.path())?;
+/// Hapus sumber hanya sebatas manifest terverifikasi: file dihapus bila ukuran dan waktu
+/// ubahnya masih sama; folder hanya dengan `remove_dir` (gagal bila masih berisi), dari
+/// bawah ke atas. Yang baru, berubah, tautan, atau placeholder online dibiarkan. `true` =
+/// ada yang tersisa. Hal yang tersisa karena berubah atau gagal dicatat di `cat`.
+fn hapus_sumber(p: &Path, rel: &str, man: &BTreeMap<String, Sidik>, cat: &mut Vec<(PathBuf, SkipReason)>) -> bool {
+    let md = match fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(e) => {
+            cat.push((p.to_path_buf(), alasan_io(&e)));
+            return true;
         }
-        if !sisa {
-            fs::remove_dir(p)?;
-        }
-        return Ok(sisa);
+    };
+    if dilewati(&md).is_some() {
+        return true; // sudah dilaporkan saat menyalin
     }
-    hapus_file(p)?;
-    Ok(false)
+    match man.get(rel) {
+        Some(s) if s.dir && md.is_dir() => {
+            let mut sisa = false;
+            match fs::read_dir(p) {
+                Ok(rd) => {
+                    for e in rd.flatten() {
+                        let r = format!("{rel}/{}", e.file_name().to_string_lossy());
+                        sisa |= hapus_sumber(&e.path(), &r, man, cat);
+                    }
+                }
+                Err(e) => {
+                    cat.push((p.to_path_buf(), alasan_io(&e)));
+                    return true;
+                }
+            }
+            if !sisa && let Err(e) = fs::remove_dir(p) {
+                cat.push((p.to_path_buf(), SkipReason::Gagal(format!("Folder sumber tidak terhapus (kode {})", e.raw_os_error().unwrap_or(0)))));
+                return true;
+            }
+            sisa
+        }
+        Some(s) if !s.dir && !md.is_dir() && s.mtime.is_some() && s.len == md.len() && s.mtime == md.modified().ok() => match hapus_file(p) {
+            Ok(()) => false,
+            Err(e) => {
+                cat.push((p.to_path_buf(), SkipReason::Gagal(format!("Sumber tidak terhapus (kode {})", e.raw_os_error().unwrap_or(0)))));
+                true
+            }
+        },
+        _ => {
+            cat.push((p.to_path_buf(), SkipReason::Gagal("Berubah selama disalin".into())));
+            true
+        }
+    }
 }
 
-/// Rusakkan satu byte file pertama di `p` (khusus uji verifikasi).
+/// Rusakkan satu byte file pertama di `p` (khusus uji verifikasi, `test-hooks`).
+#[cfg(feature = "test-hooks")]
 fn rusakkan(p: &Path) {
     fn pertama(p: &Path) -> Option<PathBuf> {
         let md = fs::symlink_metadata(p).ok()?;
@@ -464,8 +579,9 @@ fn rusakkan(p: &Path) {
     }
     if let Some(f) = pertama(p)
         && let Ok(mut b) = fs::read(&f)
+        && let Some(x) = b.first_mut()
     {
-        b[0] ^= 0xFF;
+        *x ^= 0xFF;
         let readonly = fs::metadata(&f).map(|m| m.permissions().readonly()).unwrap_or(false);
         if readonly && let Ok(m) = fs::metadata(&f) {
             let mut perm = m.permissions();
@@ -483,28 +599,41 @@ fn rusakkan(p: &Path) {
 
 struct Selesai {
     to: PathBuf,
-    /// Hal yang tidak ikut pindah atau tersisa di sumber (tautan, file sumber tak terhapus).
+    /// Hal yang tidak ikut pindah atau tersisa di sumber (tautan, online, berubah, gagal hapus).
     catatan: Vec<(PathBuf, SkipReason)>,
 }
 
+/// `.nama.lega-sementara`, `.nama (2).lega-sementara`, ... (akhiran tetap `.lega-sementara`).
 fn nama_sementara(dir: &Path, name: &OsStr) -> PathBuf {
-    let dasar = format!(".{}.lega-sementara", name.to_string_lossy());
+    let nm = name.to_string_lossy();
     (1..=10_000u32)
-        .map(|n| if n == 1 { dir.join(&dasar) } else { dir.join(format!("{dasar} ({n})")) })
+        .map(|n| if n == 1 { dir.join(format!(".{nm}.lega-sementara")) } else { dir.join(format!(".{nm} ({n}).lega-sementara")) })
         .find(|p| !ada(p))
-        .unwrap_or_else(|| dir.join(dasar))
+        .unwrap_or_else(|| dir.join(format!(".{nm}.lega-sementara")))
 }
 
-fn bersihkan(tmp: &Path) {
-    let _ = hapus_pohon(tmp, &mut 0);
+/// Buang salinan sementara; gagal dilaporkan (jangan ditelan diam-diam).
+fn bersihkan(tmp: &Path) -> Option<(PathBuf, SkipReason)> {
+    match hapus_pohon(tmp, &mut 0) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Some((
+            tmp.to_path_buf(),
+            SkipReason::Gagal(format!("Salinan sementara tidak bisa dibersihkan, hapus manual (kode {})", e.raw_os_error().unwrap_or(0))),
+        )),
+        _ => None,
+    }
+}
+
+fn gagal_bersih(tmp: &Path, alasan: SkipReason) -> Kegagalan {
+    Kegagalan { alasan, catatan: bersihkan(tmp).into_iter().collect() }
 }
 
 /// Pindahkan `src` ke `dir\name` (atau nama berakhiran bila terisi). Dipakai pindah dan urungkan.
-fn pindahkan_item(src: &Path, dir: &Path, name: &OsStr, opts: &MoveOpts, k: &mut Kerja<'_>) -> Result<Selesai, SkipReason> {
+fn pindahkan_item(src: &Path, dir: &Path, name: &OsStr, opts: &MoveOpts, k: &mut Kerja<'_>) -> Result<Selesai, Kegagalan> {
     let dasar = dir.join(name);
+    let folder = fs::symlink_metadata(src).is_ok_and(|m| is_dir_attr(&m));
     if !opts.force_copy && sama_volume(volume_serial(src, false), volume_serial(dir, true)) {
         for n in 1..=10_000u32 {
-            let dest = dengan_akhiran(&dasar, n);
+            let dest = dengan_akhiran(&dasar, n, folder);
             if ada(&dest) {
                 continue;
             }
@@ -512,43 +641,43 @@ fn pindahkan_item(src: &Path, dir: &Path, name: &OsStr, opts: &MoveOpts, k: &mut
                 Ok(()) => return Ok(Selesai { to: dest, catatan: vec![] }),
                 Err(e) if e.raw_os_error() == Some(17) => break, // beda perangkat: salin
                 Err(e) if matches!(e.raw_os_error(), Some(80) | Some(183)) => continue,
-                Err(e) => return Err(alasan_io(&e)),
+                Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => {
+                    return Err(if ada(src) { alasan_tujuan(&e) } else { SkipReason::Hilang }.into());
+                }
+                Err(e) => return Err(alasan_io(&e).into()),
             }
         }
     }
-    salin_verifikasi_hapus(src, dir, name, opts, k)
+    salin_verifikasi_hapus(src, dir, name, folder, opts, k)
 }
 
-fn salin_verifikasi_hapus(src: &Path, dir: &Path, name: &OsStr, opts: &MoveOpts, k: &mut Kerja<'_>) -> Result<Selesai, SkipReason> {
+fn salin_verifikasi_hapus(src: &Path, dir: &Path, name: &OsStr, folder: bool, opts: &MoveOpts, k: &mut Kerja<'_>) -> Result<Selesai, Kegagalan> {
     let md = fs::symlink_metadata(src).map_err(|e| alasan_io(&e))?;
-    if is_reparse(&md) {
-        return Err(SkipReason::Gagal("Tautan (symlink atau junction) tidak disalin antar drive".into()));
+    if tautan(&md) {
+        return Err(SkipReason::Gagal("Tautan (symlink atau junction) tidak disalin antar drive".into()).into());
+    }
+    if let Some(r) = dilewati(&md) {
+        return Err(r.into()); // placeholder hanya-online: tidak dibaca
     }
     let tmp = nama_sementara(dir, name);
-    let mut tautan = Vec::new();
-    if let Err(e) = salin_pohon(src, &tmp, k, &mut tautan) {
-        bersihkan(&tmp);
-        return Err(e);
+    let mut lewat = Vec::new();
+    if let Err(e) = salin_pohon(src, &tmp, k, &mut lewat) {
+        return Err(gagal_bersih(&tmp, e));
     }
+    #[cfg(feature = "test-hooks")]
     if opts.rusak_salinan {
         rusakkan(&tmp);
     }
-    match sama_isi(src, &tmp, k) {
-        Ok(true) => {}
-        Ok(false) => {
-            bersihkan(&tmp);
-            return Err(SkipReason::Gagal("Verifikasi salinan gagal, sumber tidak disentuh".into()));
-        }
-        Err(e) => {
-            bersihkan(&tmp);
-            return Err(e);
-        }
-    }
+    let manifest = match sama_isi(src, &tmp, k) {
+        Ok(Some(m)) => m,
+        Ok(None) => return Err(gagal_bersih(&tmp, SkipReason::Gagal("Verifikasi salinan gagal, sumber tidak disentuh".into()))),
+        Err(e) => return Err(gagal_bersih(&tmp, e)),
+    };
     // Nama akhir tanpa menimpa; balapan "sudah ada" dicoba nama berikutnya.
     let dasar = dir.join(name);
     let mut akhir = None;
     for n in 1..=10_000u32 {
-        let dest = dengan_akhiran(&dasar, n);
+        let dest = dengan_akhiran(&dasar, n, folder);
         if ada(&dest) {
             continue;
         }
@@ -558,24 +687,20 @@ fn salin_verifikasi_hapus(src: &Path, dir: &Path, name: &OsStr, opts: &MoveOpts,
                 break;
             }
             Err(e) if matches!(e.raw_os_error(), Some(80) | Some(183)) => continue,
-            Err(e) => {
-                bersihkan(&tmp);
-                return Err(alasan_io(&e));
-            }
+            Err(e) => return Err(gagal_bersih(&tmp, alasan_tujuan(&e))),
         }
     }
     let Some(to) = akhir else {
-        bersihkan(&tmp);
-        return Err(SkipReason::Gagal("Semua nama pengganti di tujuan sudah terpakai".into()));
+        return Err(gagal_bersih(&tmp, SkipReason::Gagal("Semua nama pengganti di tujuan sudah terpakai".into())));
     };
-    // Terverifikasi dan sudah bernama akhir: sekarang sumber boleh dihapus (R-24).
-    let mut catatan: Vec<(PathBuf, SkipReason)> = tautan
-        .into_iter()
-        .map(|p| (p, SkipReason::Gagal("Tautan tidak ikut dipindahkan, tetap di lokasi asal".into())))
-        .collect();
-    if let Err(e) = hapus_sumber(src) {
-        catatan.push((src.to_path_buf(), SkipReason::Gagal(format!("Salinan selesai, tetapi sumber tidak seluruhnya terhapus (kode {})", e.raw_os_error().unwrap_or(0)))));
+    #[cfg(feature = "test-hooks")]
+    if let Some(h) = opts.sesudah_verifikasi {
+        h(src);
     }
+    let _ = opts;
+    // Terverifikasi dan sudah bernama akhir: hapus hanya yang tercatat dan belum berubah (R-24).
+    let mut catatan = lewat;
+    hapus_sumber(src, "", &manifest, &mut catatan);
     Ok(Selesai { to, catatan })
 }
 
@@ -584,12 +709,11 @@ fn salin_verifikasi_hapus(src: &Path, dir: &Path, name: &OsStr, opts: &MoveOpts,
 // ---------------------------------------------------------------------------------------
 
 /// Nama tujuan rencana (untuk riwayat sebelum mulai): akhiran yang menghindari yang sudah
-/// ada dan nama yang sudah dijatah ke item lain operasi ini.
-fn nama_rencana(dir: &Path, name: &OsStr, diambil: &mut HashSet<Vec<String>>) -> PathBuf {
-    let dasar = dir.join(name);
-    let pilih = (1..=10_000u32).map(|n| dengan_akhiran(&dasar, n)).find(|c| !ada(c) && !diambil.contains(&kunci(c))).unwrap_or(dasar);
+/// ada dan nama yang sudah dijatah ke item lain operasi ini. `None` = semua nama terpakai.
+fn nama_rencana(dir: &Path, name: &OsStr, folder: bool, diambil: &mut HashSet<Vec<String>>) -> Option<PathBuf> {
+    let pilih = nama_bebas(dir, &name.to_string_lossy(), folder, diambil)?;
     diambil.insert(kunci(&pilih));
-    pilih
+    Some(pilih)
 }
 
 /// Pindahkan `t` ke `dest` (R-23 sampai R-27). `on_progress(selesai, total)` paling sering
@@ -630,16 +754,30 @@ pub fn move_items(
     if lolos.is_empty() {
         return Ok(rep);
     }
-    let (_, _, _, space) = hitung(&lolos, dest, opts.force_copy);
-    if !space {
-        return Err(OpError::TidakBerlaku("Ruang kosong di tujuan tidak cukup untuk menyalin item yang dipilih".into()));
+    match hitung(&lolos, dest, &opts).3 {
+        Some(true) => {}
+        Some(false) => return Err(OpError::TidakBerlaku("Ruang kosong di tujuan tidak cukup untuk menyalin item yang dipilih".into())),
+        None => return Err(OpError::TidakBerlaku("Ruang kosong di tujuan tidak bisa diperiksa, pindah antar drive tidak dimulai".into())),
     }
 
     let mut diambil = HashSet::new();
-    let mut items: Vec<_> = lolos
-        .iter()
-        .map(|x| item_rencana(x, x.path.file_name().map(|n| nama_rencana(&dir, n, &mut diambil))))
-        .collect();
+    let mut lolos2 = Vec::with_capacity(lolos.len());
+    let mut items = Vec::with_capacity(lolos.len());
+    for x in lolos {
+        let folder = fs::symlink_metadata(&x.path).is_ok_and(|m| is_dir_attr(&m));
+        let nama = x.path.file_name().and_then(|n| nama_rencana(&dir, n, folder, &mut diambil));
+        match nama {
+            Some(to) => {
+                items.push(item_rencana(&x, Some(to)));
+                lolos2.push(x);
+            }
+            None => rep.skipped.push((x.path, SkipReason::Gagal("Tidak ada nama bebas di folder tujuan".into()))),
+        }
+    }
+    let lolos = lolos2;
+    if lolos.is_empty() {
+        return Ok(rep);
+    }
     rep.op_id = j.begin(OpKind::Move { dest: dir.clone() }, &items).map_err(OpError::Jurnal)?;
 
     let total: u64 = lolos.iter().map(|x| x.size).sum();
@@ -677,26 +815,38 @@ pub fn move_items(
             continue;
         };
         let sebelum = k.prog.done;
-        let r = pindahkan_item(&x.path, &dir, name, &opts, &mut k);
+        // Cek ulang tepat sebelum item ini (bisa berubah atau hilang sejak cek awal).
+        let r = match restat(x) {
+            Err(s) => Err(Kegagalan::from(s)),
+            Ok(()) => pindahkan_item(&x.path, &dir, name, &opts, &mut k),
+        };
         match r {
             Ok(sel) => {
                 it.to = Some(sel.to);
                 catatan.extend(sel.catatan);
                 hasil.push(Ok(()));
             }
-            Err(s) => {
-                if is_batal(&s) {
+            Err(g) => {
+                catatan.extend(g.catatan);
+                if is_batal(&g.alasan) {
                     rep.dibatalkan = true;
-                } else if s == SkipReason::Hilang {
+                } else if g.alasan == SkipReason::Hilang {
                     terputus = true;
                 }
-                hasil.push(Err(s));
+                hasil.push(Err(g.alasan));
             }
         }
         // Item yang selesai instan atau gagal: majukan progres sebesar ukurannya (yang
         // sudah dihitung per potongan saat menyalin tidak dihitung dua kali).
         let sudah = k.prog.done - sebelum;
         k.prog.tambah(x.size.saturating_sub(sudah));
+    }
+    // Item yang tidak berhasil tidak punya lokasi tujuan: nama rencananya bisa saja dipakai
+    // item lain, dan urungkan tidak boleh memindahkan berkas orang lain.
+    for (it, r) in items.iter_mut().zip(&hasil) {
+        if r.is_err() {
+            it.to = None;
+        }
     }
 
     let status = if rep.dibatalkan || terputus { OpStatus::TidakSelesai } else { OpStatus::Selesai };
@@ -761,11 +911,12 @@ pub(super) fn undo_move(e: &OpEntry, opts: &MoveOpts, rep: &mut OpReport, h: &mu
                 rep.skipped.extend(sel.catatan);
                 catat_pulih(rep, h, i, it, to, sel.to);
             }
-            Err(s) => {
-                if s != SkipReason::Hilang {
+            Err(g) => {
+                rep.skipped.extend(g.catatan);
+                if g.alasan != SkipReason::Hilang {
                     h.bisa_diulang += 1;
                 }
-                rep.skipped.push((asal, s));
+                rep.skipped.push((asal, g.alasan));
             }
         }
     }
@@ -778,13 +929,15 @@ mod tests {
     #[test]
     fn r25_unique_name_sebelum_ekstensi() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(unique_name(d.path(), "a.txt"), d.path().join("a.txt"));
+        assert_eq!(unique_name(d.path(), "a.txt"), Some(d.path().join("a.txt")));
         fs::write(d.path().join("a.txt"), b"1").unwrap();
-        assert_eq!(unique_name(d.path(), "a.txt"), d.path().join("a (2).txt"));
+        assert_eq!(unique_name(d.path(), "a.txt"), Some(d.path().join("a (2).txt")));
         fs::write(d.path().join("a (2).txt"), b"2").unwrap();
-        assert_eq!(unique_name(d.path(), "a.txt"), d.path().join("a (3).txt"));
+        assert_eq!(unique_name(d.path(), "a.txt"), Some(d.path().join("a (3).txt")));
         fs::create_dir(d.path().join("folder")).unwrap();
-        assert_eq!(unique_name(d.path(), "folder"), d.path().join("folder (2)"));
+        assert_eq!(unique_name_folder(d.path(), "folder"), Some(d.path().join("folder (2)")));
+        fs::create_dir(d.path().join("v1.2 release")).unwrap();
+        assert_eq!(unique_name_folder(d.path(), "v1.2 release"), Some(d.path().join("v1.2 release (2)")));
     }
 
     #[test]
@@ -795,5 +948,32 @@ mod tests {
         for baik in ["Arsip 2024", "café", "folder.baru", "COM10", "con2", "日本語", "😀"] {
             assert!(cek_nama_folder(baik).is_ok(), "{baik:?} seharusnya sah");
         }
+    }
+
+    #[test]
+    fn r24_nama_sementara_tetap_berakhiran_lega_sementara() {
+        let d = tempfile::tempdir().unwrap();
+        let n1 = nama_sementara(d.path(), OsStr::new("a.txt"));
+        assert_eq!(n1, d.path().join(".a.txt.lega-sementara"));
+        fs::write(&n1, b"x").unwrap();
+        let n2 = nama_sementara(d.path(), OsStr::new("a.txt"));
+        assert_eq!(n2, d.path().join(".a.txt (2).lega-sementara"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn r24_gagal_membersihkan_salinan_sementara_dilaporkan() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let tmp = d.path().join(".x.lega-sementara");
+        fs::create_dir(&tmp).unwrap();
+        fs::write(tmp.join("terkunci.bin"), b"x").unwrap();
+        let kunci = fs::OpenOptions::new().read(true).share_mode(0).open(tmp.join("terkunci.bin")).unwrap();
+        let (p, r) = bersihkan(&tmp).expect("gagal bersih harus dilaporkan");
+        assert_eq!(p, tmp);
+        assert!(r.to_string().starts_with("Salinan sementara tidak bisa dibersihkan"));
+        drop(kunci);
+        assert!(bersihkan(&tmp).is_none());
+        assert!(!tmp.exists());
     }
 }

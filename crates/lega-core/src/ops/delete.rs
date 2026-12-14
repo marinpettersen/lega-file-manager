@@ -58,7 +58,7 @@ fn di_karantina(p: &Path) -> bool {
 pub(super) fn saring(t: Vec<Target>, ctx: &ProtectCtx, skipped: &mut Vec<(PathBuf, SkipReason)>) -> Vec<Target> {
     let mut out = Vec::new();
     for x in normalize_selection(t) {
-        if is_protected(&x.path, ctx) {
+        if super::terlindungi_nyata(&x.path, ctx) {
             skipped.push((x.path, SkipReason::Terlindungi));
         } else if let Err(r) = restat(&x) {
             skipped.push((x.path, r));
@@ -639,8 +639,9 @@ fn pulihkan_rename(dari: &Path, asal: &Path) -> io::Result<PathBuf> {
     if let Some(p) = asal.parent() {
         fs::create_dir_all(p)?;
     }
+    let folder = fs::symlink_metadata(dari).is_ok_and(|m| is_dir_attr(&m));
     for n in 1..=10_000 {
-        let dest = dengan_akhiran(asal, n);
+        let dest = dengan_akhiran(asal, n, folder);
         if ada(&dest) {
             continue;
         }
@@ -738,7 +739,7 @@ fn undo_recycle(e: &OpEntry, rep: &mut OpReport, h: &mut Hitung) -> Result<(), O
         dipakai.insert(entries[pos].id.clone());
         let mut bin_item = isi_bin[pos].clone();
         let dest = match asal.parent().map_or(Ok(()), fs::create_dir_all) {
-            Ok(()) => (1..=10_000).map(|n| dengan_akhiran(&asal, n)).find(|d| !ada(d)),
+            Ok(()) => (1..=10_000).map(|n| dengan_akhiran(&asal, n, false)).find(|d| !ada(d)),
             Err(err) => {
                 h.bisa_diulang += 1;
                 rep.skipped.push((asal, alasan_io(&err)));

@@ -85,18 +85,34 @@ pub(crate) fn is_dir_attr(md: &Metadata) -> bool {
     }
 }
 
-/// `a.txt` -> `a (n).txt`; n = 1 berarti nama asli (aturan R-25). Satu-satunya
-/// implementasi akhiran nama (dipakai `movefs::unique_name`, karantina, urungkan).
-pub(crate) fn dengan_akhiran(p: &Path, n: u32) -> PathBuf {
+/// `a.txt` -> `a (n).txt` (file; akhiran sebelum ekstensi); folder: `v1.2 release (2)`
+/// (akhiran di ujung, titik di nama folder bukan ekstensi). n = 1 berarti nama asli (R-25).
+/// Satu-satunya implementasi akhiran nama (pindah, karantina, urungkan).
+pub(crate) fn dengan_akhiran(p: &Path, n: u32, folder: bool) -> PathBuf {
     if n <= 1 {
         return p.to_path_buf();
     }
+    let polos = || format!("{} ({n})", p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let nama = match p.extension() {
-        Some(ext) if !stem.is_empty() => format!("{stem} ({n}).{}", ext.to_string_lossy()),
-        _ => format!("{} ({n})", p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+        Some(ext) if !folder && !stem.is_empty() => format!("{stem} ({n}).{}", ext.to_string_lossy()),
+        _ => polos(),
     };
     p.with_file_name(nama)
+}
+
+/// Path dengan induk yang sudah ada dikanonikkan (menembus symlink/junction di leluhur);
+/// nama terakhir ditempel apa adanya (tautan item itu sendiri tidak diikuti).
+pub(crate) fn kanonik_induk(p: &Path) -> Option<PathBuf> {
+    let nama = p.file_name()?;
+    fs::canonicalize(p.parent()?).ok().map(|c| c.join(nama))
+}
+
+/// `is_protected` pada path apa adanya DAN pada bentuk kanonik induknya (leluhur tautan
+/// tidak bisa dipakai menyelundupkan item ke area terlindungi, R-12). Gagal
+/// mengkanonikkan = hanya cek leksikal; tidak pernah membuka perlindungan.
+pub(crate) fn terlindungi_nyata(p: &Path, ctx: &crate::protect::ProtectCtx) -> bool {
+    crate::protect::is_protected(p, ctx) || kanonik_induk(p).is_some_and(|c| crate::protect::is_protected(&c, ctx))
 }
 
 /// Ada sesuatu di `p` (tautan tidak diikuti)?

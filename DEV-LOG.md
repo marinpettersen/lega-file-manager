@@ -2,6 +2,20 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Kueri pohon: anak, Lainnya, File Besar (Tugas 4)
+- **Apa:** `tree.rs`: `Tree::view_children(id, SortKey, desc) -> Vec<ChildView>`, `top_files(trees, n, min_size, kind, protect) -> Vec<BigFile>`, `Tree::apply_removed(&[NodeId])`, `Tree::is_removed`. Diekspor dari `lib.rs`. Test di `tests/tree.rs` (6 test).
+- **Kenapa:** data untuk treemap, tabel Peta Disk, dan File Besar; semuanya dihitung di `lega-core`, UI hanya menampilkan potongan.
+- **ID spec:** R-7, R-9, R-10, R-11, AC-4, AC-5, AC-6 keluar dari `PENDING`. AC-4 diliput sisi datanya (nama test `r7_ac4_...`); **separuh UI-nya (drill-down dan Backspace, R-8) diverifikasi di Tugas 16**; R-8 tetap di `PENDING`. AC-5 sudah dipenuhi pemindai (kategori dominan menurut byte dihitung di `scan.rs`); test `r9_ac5_...` membuktikannya lewat pohon hasil pindai tempdir, termasuk subfolder bertingkat.
+- **Keputusan:**
+  - "Lainnya": hanya anak dengan ukuran/total < 0,5% (aritmetika bilangan bulat, tepat 0,5% tidak digabung); selalu terakhir apa pun urutannya; `share` = ukuran gabungan / total; muncul hanya bila ada yang digabung; total 0 berarti share 0 dan tidak ada penggabungan. `mtime` Lainnya = waktu terbaru yang diketahui.
+  - Urutan: seri selalu menurut nama (tanpa beda huruf besar/kecil), baik menaik maupun menurun; waktu tidak diketahui (`i64::MIN`) paling awal saat menaik.
+  - `removed` disimpan di `Tree` (`Vec<bool>`), bukan di `Node`, supaya `Node` dan pemindai tidak berubah. `apply_removed` menandai seluruh isi folder dan hanya mengurangi `size`/`files` leluhur sekali (id ganda dan anak dari folder yang ikut dihapus diabaikan). Kategori folder tidak dihitung ulang.
+  - `top_files`: min-heap berukuran n; seri ukuran diurut menurut path (juga di batas n); `protected` hanya untuk n hasil. Path hanya disusun untuk file yang bisa masuk heap. `BigFile.tree_idx` ditambahkan (di luar signature plan) supaya hasil banyak pohon tahu asalnya.
+- **Verifikasi:**
+  - RED: sebelum implementasi, `cargo test -p lega-core --test tree` gagal kompilasi (14 error: `view_children`, `top_files`, `SortKey`, `apply_removed` belum ada).
+  - GREEN: 6 test `tree` lulus; seluruh `cargo test -p lega-core` lulus; clippy bersih.
+  - Uji mutasi (dikembalikan sesudahnya), tiap satu gagal: ambang 0,5% jadi 5% atau 0,4% (`r7_ac4`), "Lainnya" dimatikan (`r7_ac4`), filter `removed` di `top_files` dilepas dan pengurangan ukuran leluhur dimatikan (`apply_removed...`), tiebreak path dibalik (`r11_top_files_banyak_pohon...`), pemindai memilih kategori tetap (`r9_ac5`). Satu test awal (`r7_ac4`) ternyata lolos pada ambang 5%; diperbaiki dengan kasus 2% sebelum mutasi diulang.
+
 ## 2026-12-14 — Area terlindungi: putaran perbaikan 1 (Tugas 5)
 - **Apa:** perbaikan hasil tinjauan `protect.rs`, lima butir. ID spec: R-12, AC-7.
   1. Konteks dinormalkan sekali di `ProtectCtx::new(system_drive, system_root, profil, users_dir)`; field privat. Konteks tidak terurai (drive sistem bukan root drive, `SystemRoot` tidak di drive itu) membuat `is_protected` menolak semua path. `from_env` memakai `C:\`, `C:\Windows`, `C:\Users` untuk nilai yang tidak terurai. Struct literal tidak dipakai lagi; konsumen memakai `new` atau `from_env`.

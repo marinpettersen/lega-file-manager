@@ -5,11 +5,14 @@
 //! Anak setiap node disimpan bersebelahan sehingga [`Tree::children`] bisa
 //! mengembalikan irisan tanpa alokasi.
 
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::category::Category;
+use crate::category::{Category, FileKind, file_kind_of};
+use crate::protect::{ProtectCtx, is_protected};
 
 /// Penanda waktu yang tidak diketahui pada [`Node::mtime`] dan [`Node::created`].
 /// UI wajib menampilkannya sebagai "Tidak tersedia", bukan tanggal (R-U5).
@@ -75,6 +78,128 @@ pub struct Tree {
     kids: Vec<NodeId>,
     /// (awal, panjang) di `kids` untuk setiap node.
     kid_range: Vec<(u32, u32)>,
+    /// Node yang sudah dihapus dari tampilan lewat [`Tree::apply_removed`].
+    removed: Vec<bool>,
+}
+
+/// Kolom pengurutan tabel Peta Disk (R-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortKey {
+    Size,
+    Name,
+    Files,
+    Mtime,
+}
+
+/// Satu baris anak untuk treemap dan tabel (R-7, R-10).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChildView {
+    /// `None` untuk petak "Lainnya" hasil gabungan.
+    pub id: Option<NodeId>,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub files: u64,
+    /// [`WAKTU_TIDAK_DIKETAHUI`] bila tidak diketahui. "Lainnya": waktu terbaru yang diketahui.
+    pub mtime: i64,
+    pub category: Category,
+    /// Ukuran dibagi total folder (0 bila total 0).
+    pub share: f32,
+    /// Jumlah anak yang digabung; 0 untuk baris biasa.
+    pub other_count: u32,
+}
+
+/// Satu baris File Besar (R-11).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BigFile {
+    pub id: NodeId,
+    /// Indeks pohon asal di daftar yang diberikan ke [`top_files`] (penambahan di luar plan,
+    /// perlu karena hasilnya menggabung banyak pohon).
+    pub tree_idx: usize,
+    pub path: PathBuf,
+    pub size: u64,
+    pub kind: FileKind,
+    pub mtime: i64,
+    /// Area terlindungi (R-12): UI tidak boleh menawarkan hapus/pindah.
+    pub protected: bool,
+}
+
+/// Anak di bawah 0,5% total folder digabung jadi "Lainnya" (R-7).
+const AMBANG_PERMIL: u128 = 5;
+
+struct Entri {
+    size: u64,
+    path: PathBuf,
+    tree_idx: usize,
+    id: NodeId,
+}
+
+// Urutan menaik = paling buruk dulu: ukuran kecil, lalu path besar. Min-heap `BinaryHeap<Reverse<_>>`
+// akan membuang yang paling buruk.
+impl Ord for Entri {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.size
+            .cmp(&o.size)
+            .then_with(|| o.path.cmp(&self.path))
+            .then_with(|| o.tree_idx.cmp(&self.tree_idx))
+            .then_with(|| o.id.cmp(&self.id))
+    }
+}
+impl PartialOrd for Entri {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for Entri {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+impl Eq for Entri {}
+
+/// Maksimal `n` file terbesar dari semua pohon (R-11), menurun menurut ukuran, seri menurut path.
+/// File yang sudah dihapus, tautan, dan folder dilewati. `protected` hanya dihitung untuk hasil akhir.
+pub fn top_files(trees: &[&Tree], n: usize, min_size: u64, kind: Option<FileKind>, protect: &ProtectCtx) -> Vec<BigFile> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut heap: BinaryHeap<Reverse<Entri>> = BinaryHeap::with_capacity(n + 1);
+    for (ti, t) in trees.iter().enumerate() {
+        for (i, node) in t.nodes.iter().enumerate() {
+            if node.is_dir || node.link || t.removed[i] || node.size < min_size {
+                continue;
+            }
+            if kind.is_some_and(|k| file_kind_of(&node.name) != k) {
+                continue;
+            }
+            // Path baru disusun bila file ini bisa masuk (ukuran >= terkecil di heap penuh).
+            if heap.len() >= n && heap.peek().is_some_and(|m| node.size < m.0.size) {
+                continue;
+            }
+            let id = NodeId(i as u32);
+            heap.push(Reverse(Entri { size: node.size, path: t.path_of(id), tree_idx: ti, id }));
+            if heap.len() > n {
+                heap.pop();
+            }
+        }
+    }
+    let mut v: Vec<Entri> = heap.into_iter().map(|r| r.0).collect();
+    v.sort_by(|a, b| b.cmp(a));
+    v.into_iter()
+        .map(|e| {
+            let node = trees[e.tree_idx].node(e.id);
+            BigFile {
+                id: e.id,
+                tree_idx: e.tree_idx,
+                size: e.size,
+                kind: file_kind_of(&node.name),
+                mtime: node.mtime,
+                protected: is_protected(&e.path, protect),
+                path: e.path,
+            }
+        })
+        .collect()
 }
 
 impl Tree {
@@ -112,7 +237,8 @@ impl Tree {
                 *slot += 1;
             }
         }
-        Tree { nodes, root, root_path, unreadable, kids, kid_range }
+        let removed = vec![false; n];
+        Tree { nodes, root, root_path, unreadable, kids, kid_range, removed }
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -141,5 +267,102 @@ impl Tree {
             path.push(&*self.nodes[id.idx()].name);
         }
         path
+    }
+
+    /// Apakah node sudah dihapus dari tampilan ([`Tree::apply_removed`]).
+    pub fn is_removed(&self, id: NodeId) -> bool {
+        self.removed[id.idx()]
+    }
+
+    /// Anak yang masih ada, siap ditampilkan (R-7, R-10). Anak di bawah 0,5% dari total folder
+    /// digabung jadi satu baris "Lainnya" yang selalu terakhir, apa pun urutannya. Seri diurut
+    /// menurut nama (tanpa membedakan huruf besar/kecil), lalu urutan pindai.
+    pub fn view_children(&self, id: NodeId, sort: SortKey, desc: bool) -> Vec<ChildView> {
+        let total = self.node(id).size;
+        let share = |s: u64| if total == 0 { 0.0 } else { (s as f64 / total as f64) as f32 };
+        let mut tampil: Vec<NodeId> = Vec::new();
+        let (mut m_size, mut m_files, mut m_count, mut m_mtime) = (0u64, 0u64, 0u32, WAKTU_TIDAK_DIKETAHUI);
+        for &c in self.children(id) {
+            if self.removed[c.idx()] {
+                continue;
+            }
+            let n = self.node(c);
+            if total > 0 && (n.size as u128) * 1000 < (total as u128) * AMBANG_PERMIL {
+                m_size += n.size;
+                m_files += n.files;
+                m_count += 1;
+                m_mtime = m_mtime.max(n.mtime);
+            } else {
+                tampil.push(c);
+            }
+        }
+        let kunci = |c: &NodeId| self.node(*c).name.to_lowercase();
+        tampil.sort_by(|a, b| {
+            let (x, y) = (self.node(*a), self.node(*b));
+            let utama = match sort {
+                SortKey::Size => x.size.cmp(&y.size),
+                SortKey::Name => kunci(a).cmp(&kunci(b)),
+                SortKey::Files => x.files.cmp(&y.files),
+                SortKey::Mtime => x.mtime.cmp(&y.mtime),
+            };
+            (if desc { utama.reverse() } else { utama }).then_with(|| kunci(a).cmp(&kunci(b)))
+        });
+        let mut out: Vec<ChildView> = tampil
+            .into_iter()
+            .map(|c| {
+                let n = self.node(c);
+                ChildView {
+                    id: Some(c),
+                    name: n.name.to_string(),
+                    is_dir: n.is_dir,
+                    size: n.size,
+                    files: n.files,
+                    mtime: n.mtime,
+                    category: n.category,
+                    share: share(n.size),
+                    other_count: 0,
+                }
+            })
+            .collect();
+        if m_count > 0 {
+            out.push(ChildView {
+                id: None,
+                name: "Lainnya".to_string(),
+                is_dir: false,
+                size: m_size,
+                files: m_files,
+                mtime: m_mtime,
+                category: Category::Lainnya,
+                share: share(m_size),
+                other_count: m_count,
+            });
+        }
+        out
+    }
+
+    /// Tandai node (dan seluruh isinya) sebagai terhapus dan kurangi `size` dan `files` seluruh
+    /// leluhurnya. Id ganda, node yang sudah terhapus, dan akar diabaikan.
+    pub fn apply_removed(&mut self, ids: &[NodeId]) {
+        for &id in ids {
+            if self.removed[id.idx()] {
+                continue;
+            }
+            let Some(mut p) = self.nodes[id.idx()].parent else { continue };
+            let (size, files) = (self.nodes[id.idx()].size, self.nodes[id.idx()].files);
+            loop {
+                let n = &mut self.nodes[p.idx()];
+                n.size = n.size.saturating_sub(size);
+                n.files = n.files.saturating_sub(files);
+                match n.parent {
+                    Some(pp) => p = pp,
+                    None => break,
+                }
+            }
+            let mut tumpukan = vec![id];
+            while let Some(x) = tumpukan.pop() {
+                self.removed[x.idx()] = true;
+                tumpukan.extend_from_slice(self.children(x));
+            }
+        }
     }
 }

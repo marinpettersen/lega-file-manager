@@ -32,7 +32,6 @@ const INTERVAL_PROGRES: Duration = Duration::from_millis(100);
 /// lihat DEV-LOG): hardlink yang lebih kecil dihitung per tautan.
 const HARDLINK_MIN: u64 = 1024 * 1024;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 /// Pembatalan juga dicek di tengah folder besar setiap sekian entri.
 const CEK_BATAL_TIAP: usize = 1024;
 
@@ -238,7 +237,12 @@ fn telusuri<'s>(
                 let (mtime, created) = waktu(&md);
                 let attrs = atribut(&md);
                 let mut m = Mentah { name, jenis: Jenis::File, size: 0, mtime, created, file_id: None };
-                if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 || md.file_type().is_symlink() {
+                // Di Windows `is_symlink()` hanya benar untuk tag reparse name surrogate
+                // (symlink, junction, mount point, bit 0x20000000), dibaca dari
+                // `dwReserved0` data FindNextFileW tanpa membuka handle. Reparse point
+                // lain (placeholder cloud OneDrive, dedup, WCI, AppExecLink) bukan
+                // tautan: file dihitung ukuran logisnya, folder ditelusuri.
+                if md.file_type().is_symlink() {
                     // R-2: tautan tidak diikuti, dicatat berukuran 0.
                     let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0 || md.is_dir();
                     m.jenis = Jenis::Link { is_dir };

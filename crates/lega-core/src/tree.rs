@@ -33,7 +33,7 @@ pub struct Node {
     pub parent: Option<NodeId>,
     pub is_dir: bool,
     /// Ukuran logis dalam byte (R-3). Folder: jumlah ukuran anaknya.
-    /// Tautan (symlink/junction/reparse point): 0 (R-2). Hardlink kedua dan
+    /// Tautan (symlink/junction/mount point): 0 (R-2). Hardlink kedua dan
     /// seterusnya ke file yang sama (file >= 1 MiB): 0, karena sudah dihitung
     /// pada tautan pertama.
     pub size: u64,
@@ -45,7 +45,9 @@ pub struct Node {
     pub created: i64,
     /// File: kategori ekstensi. Folder: kategori dominan menurut byte (R-9).
     pub category: Category,
-    /// Symlink, junction, atau reparse point lain. Tidak pernah ditelusuri (R-2).
+    /// Symlink, junction, mount point, atau reparse point name surrogate lain.
+    /// Tidak pernah ditelusuri (R-2). Reparse point non-surrogate (placeholder
+    /// cloud, dedup) bukan tautan.
     pub link: bool,
     /// Folder yang isinya tidak (seluruhnya) bisa dibaca (R-4). Ukurannya hanya
     /// mencakup bagian yang terbaca, jadi jangan ditampilkan sebagai 0 B.

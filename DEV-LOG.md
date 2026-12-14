@@ -8,7 +8,7 @@ Entri terbaru di atas.
 - **ID spec:** R-2, R-3, R-4, R-5, AC-1, AC-2, AC-3 dikeluarkan dari `PENDING`. R-6 tetap `PENDING` (status aplikasi di `AppState`, Tugas 14). Sisi UI R-4/R-5 (ringkasan di kepala Peta Disk, tombol Batalkan/Esc, bilah progres) dibangun di tugas UI.
 - **Keputusan:**
   - Penelusuran memakai `std::fs::read_dir` per folder di pool `rayon`, bukan `jwalk`: metadata `jwalk` diambil lewat `symlink_metadata`, yang di Windows membuka handle per file, sedangkan `DirEntry::metadata` di std memakai data `FindNextFileW` tanpa membuka file (P-1). Path dibaca dalam bentuk verbatim `\\?\`; `root_path`, `Unreadable.path`, dan `ScanProgress.current` disimpan dalam bentuk biasa.
-  - Semua reparse point (`FILE_ATTRIBUTE_REPARSE_POINT`) dan symlink menjadi node `link = true`, ukuran 0, tidak ditelusuri.
+  - Hanya reparse point *name surrogate* (symlink, junction, mount point, tag dengan bit `0x20000000`) yang menjadi node `link = true`, ukuran 0, dan tidak ditelusuri. Deteksinya lewat `DirEntry::file_type().is_symlink()` std, yang membaca tag dari data FindNextFileW tanpa membuka handle. Reparse point lain (placeholder cloud OneDrive, dedup, WCI, AppExecLink) dipindai biasa: file dihitung ukuran logisnya, folder ditelusuri. Alasannya: R-2 melarang *mengikuti* tautan, sedangkan file cloud atau dedup bukan tautan ke tempat lain, dan menghitungnya 0 B akan salah melaporkan pemakaian disk (keputusan koordinator).
   - **Deviasi yang perlu persetujuan pemilik (usul catatan SPEC §13):** dedup hardlink (R-3) hanya untuk file ≥ 1 MiB; hardlink yang lebih kecil dihitung per tautan. Alasannya: membaca file ID butuh membuka handle per file. Tautan kedua dan seterusnya mendapat `size = 0`.
   - Waktu (`mtime`, `created`) dalam detik Unix; `i64::MIN` (`WAKTU_TIDAK_DIKETAHUI`) berarti tidak diketahui dan harus tampil "Tidak tersedia".
   - Folder tak terbaca: node tetap ada dengan `unreadable = true` (ukuran = bagian yang terbaca), dan masuk `tree.unreadable` dengan alasan "Akses ditolak", "Sedang dipakai", atau teks galat OS.
@@ -16,7 +16,8 @@ Entri terbaru di atas.
   - Progres dipanggil dari thread pemanggil: sekali di awal, paling sering tiap 100 ms, dan sekali di akhir. Pembatalan dicek per folder dan tiap 1.024 entri dalam folder besar.
 - **Verifikasi:**
   - RED: dengan `scan` stub (selalu `Err(Cancelled)`), `cargo test -p lega-core --test scan` gagal 6 dari 7 test.
-  - GREEN: 7 test `scan` lulus; `cargo test -p lega-core` lulus semua (category 3, scan 7, spec_trace 4). Test icacls benar-benar memblokir `read_dir` di mesin ini (tidak masuk cabang "LEWATI").
+  - GREEN: 8 test `scan` lulus; `cargo test -p lega-core` lulus semua (category 3, scan 8, spec_trace 4). Test icacls benar-benar memblokir `read_dir` di mesin ini (tidak masuk cabang "LEWATI").
+  - `r2_reparse_bukan_tautan_tetap_dihitung` memasang reparse point pihak ketiga (tag `0x00000123`, bukan name surrogate) lewat `FSCTL_SET_REPARSE_POINT`, tanpa hak Administrator. Dengan cek lama (`FILE_ATTRIBUTE_REPARSE_POINT`) test ini gagal ("reparse point bukan name surrogate tidak boleh dianggap tautan"); setelah beralih ke `is_symlink()`, test lulus. Cek `is_symlink()` dimatikan membuat `r2_ac1_junction_tidak_diikuti` gagal.
   - Uji mutasi (masing-masing dikembalikan sesudahnya): tanpa dedup hardlink → `r3_ac1_hardlink_dihitung_sekali` gagal; tanpa membaca file ID → test yang sama gagal; cek reparse point dimatikan → `r2_ac1_junction_tidak_diikuti` gagal; tanda `unreadable` dihapus → `r4_ac2_folder_tak_terbaca_dicatat` gagal; pembatalan diabaikan → `r5_ac3_batal` gagal.
   - Ukur kasar (build release, tidak di-commit): memindai `C:\Windows` (325.646 node) selesai 16,7 detik, 146 panggilan progres (sekitar tiap 114 ms).
   - Tidak ada UI.

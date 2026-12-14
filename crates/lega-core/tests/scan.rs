@@ -207,3 +207,78 @@ fn rf_path_panjang_dan_unicode() {
     assert_eq!(tree.node(tree.root).size, 1234);
     assert!(tree.unreadable.is_empty(), "{:?}", tree.unreadable);
 }
+
+/// Pasang reparse point pihak ketiga (bukan name surrogate, tag 0x00000123) pada
+/// file biasa lewat `FSCTL_SET_REPARSE_POINT`. Tidak butuh hak Administrator.
+#[cfg(windows)]
+fn pasang_reparse_bukan_tautan(path: &Path) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DeviceIoControl(
+            h: *mut core::ffi::c_void,
+            code: u32,
+            inbuf: *const u8,
+            insize: u32,
+            outbuf: *mut u8,
+            outsize: u32,
+            returned: *mut u32,
+            overlapped: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const TAG: u32 = 0x0000_0123; // bit Microsoft (31) dan name surrogate (29) mati
+
+    let data = [7u8; 8];
+    // REPARSE_GUID_DATA_BUFFER: tag u32, panjang data u16, cadangan u16, GUID 16 byte, data.
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&TAG.to_le_bytes());
+    buf.extend_from_slice(&(data.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&[0x4c, 0x65, 0x67, 0x61, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    buf.extend_from_slice(&data);
+
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .expect("buka file");
+    let mut ret = 0u32;
+    // SAFETY: handle valid selama `f` hidup; buffer masukan milik kita.
+    let ok = unsafe {
+        DeviceIoControl(
+            f.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            buf.as_ptr(),
+            buf.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut ret,
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(ok != 0, "FSCTL_SET_REPARSE_POINT gagal: {}", std::io::Error::last_os_error());
+}
+
+#[cfg(windows)]
+#[test]
+fn r2_reparse_bukan_tautan_tetap_dihitung() {
+    use std::os::windows::fs::MetadataExt;
+    let fx = Fixture::new();
+    let f = fx.file("awan/placeholder.docx", 4321);
+    fx.file("awan/biasa.txt", 9);
+    pasang_reparse_bukan_tautan(&f);
+    let attrs = std::fs::symlink_metadata(&f).unwrap().file_attributes();
+    assert!(attrs & 0x400 != 0, "file harus punya atribut reparse point");
+
+    let tree = scan_ok(fx.path());
+    let n = tree.node(find(&tree, "awan/placeholder.docx"));
+    assert!(!n.link, "reparse point bukan name surrogate tidak boleh dianggap tautan");
+    assert_eq!(n.size, 4321);
+    assert_eq!(n.files, 1);
+    assert_eq!(tree.node(tree.root).size, 4321 + 9);
+}

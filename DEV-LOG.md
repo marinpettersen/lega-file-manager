@@ -2,6 +2,21 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Drive dan Recycle Bin: putaran perbaikan 1 (Tugas 7)
+- **Apa:**
+  - `recycle_batch_ok(total, info)`: tolak bila tidak didukung, nuke, atau `total + info.size > max_bytes` (saturating). `recycle_capacity_ok(f, info)` kini alias-nya.
+  - Registry digabung lewat helper murni `combine_recycle_registry` dengan `RegVal::{Missing, Value, Error}`; dibaca juga `Policies\Explorer` (`NoRecycleFiles` => nuke; `RecycleBinSize` persen => batas = yang lebih kecil) di HKCU dan HKLM.
+  - Gagal tertutup: hanya `ERROR_FILE_NOT_FOUND` berarti default; error lain atau GUID volume gagal (drive subst) => `nuke_on_delete = true` / `max_bytes = Some(0)`.
+  - `bitbucket_key_from_volume_name` (murni, divalidasi) menggantikan parsing GUID inline. Doc comment lama yang menyebut penggusuran "aman" diganti.
+- **Kenapa:** Windows menghapus permanen item tertua saat bin melewati kapasitas, termasuk item batch sendiri atau item lama yang masih bisa diurungkan (R-34). Itu melanggar AC-17a. Keputusan putaran 1 yang mengizinkan `file_size + info.size > max` dicabut. Satu test brief berubah karena bentrok: `recycle_capacity_ok(60, size 80, max 100)` kini `false` (dulu `true`); semua kasus brief lain tetap.
+- **ID spec:** R-28a, AC-17a (R-1 tetap seperti putaran 1).
+- **Asumsi yang harus dicatat:** default 5% saat registry kosong hanya aman bila default Windows sebenarnya >= 5%. Itu asumsi, belum dibuktikan.
+- **Checklist Tugas 8:**
+  - panggil `recycle_batch_ok` SEKALI per drive dengan total batch;
+  - tambah test `r28a_`/`ac17a_` untuk tolak + tawarkan karantina atau "Kosongkan Recycle Bin dulu";
+  - jangan pernah memanggil gerbang per file (`recycle_capacity_ok`) dalam loop.
+- **Verifikasi:** 10 test `drives` lulus, `cargo test -p lega-core` dan clippy bersih. Mutasi (dikembalikan), masing-masing menggagalkan test: `batch` tanpa `info.size`; `MaxCapacity` error jadi default; error policy diabaikan; persen policy diabaikan; `NukeOnDelete` error jadi false; GUID gagal tidak menolak; validasi hex GUID dibuang.
+
 ## 2026-12-14 — Drive dan info Recycle Bin (Tugas 7)
 - **Apa:** `crates/lega-core/src/drives.rs`: `DriveInfo`, `DriveKind`, `RecycleInfo`, `list_drives()`, `recycle_capacity_ok()`, plus helper murni `recycle_supported`, `drive_kind_from_type`, `recycle_max_bytes`. Fitur `windows` ditambah: `Win32_System_Registry`, `Win32_UI_Shell`. Test di `tests/drives.rs` (5 test).
 - **Kenapa:** pemilih drive (R-1) dan penjaga Tugas 8: hapus yang akan menjadi permanen oleh Windows harus ditolak lalu ditawarkan karantina (R-28a, AC-17a). Nilai tak diketahui selalu memilih jawaban yang menolak.

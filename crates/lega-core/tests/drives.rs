@@ -1,4 +1,5 @@
 use lega_core::drives::{
+    RecycleRegistry, RegVal, bitbucket_key_from_volume_name, combine_recycle_registry, recycle_batch_ok,
     DriveKind, RecycleInfo, recycle_capacity_ok, recycle_max_bytes, recycle_supported,
 };
 
@@ -18,9 +19,10 @@ fn r28a_ac17a_kapasitas_recycle_bin() {
     assert!(recycle_capacity_ok(100, &info(true, 0, Some(100), false)));
     // Tanpa batas (hanya kasus uji murni).
     assert!(recycle_capacity_ok(u64::MAX, &info(true, 0, None, false)));
-    // Bin sudah berisi: file sendiri masih muat, Windows hanya menggusur item lama.
-    assert!(recycle_capacity_ok(60, &info(true, 80, Some(100), false)));
-    // Tetap ditolak bila file sendiri melebihi batas, berapa pun isi bin.
+    // Bin sudah berisi: 60 + 80 > 100 akan menggusur item lama secara permanen. Ditolak
+    // (berubah dari putaran 1, yang mengizinkannya).
+    assert!(!recycle_capacity_ok(60, &info(true, 80, Some(100), false)));
+    assert!(recycle_capacity_ok(20, &info(true, 80, Some(100), false)));
     assert!(!recycle_capacity_ok(101, &info(true, 80, Some(100), false)));
 }
 
@@ -74,4 +76,93 @@ fn r1_daftar_drive_berisi_drive_sistem() {
     assert!(d.recycle.max_bytes.is_some());
     // Serialisasi tidak panik.
     let _ = serde_json::to_string(d).unwrap();
+}
+
+#[test]
+fn r28a_ac17a_batch_tidak_boleh_memicu_penggusuran() {
+    let i = info(true, 30, Some(100), false);
+    // Tiap file muat sendiri, tetapi totalnya (40+40+... ) melewati sisa 70.
+    assert!(recycle_batch_ok(70, &i));
+    assert!(!recycle_batch_ok(71, &i));
+    // Total batch di atas kapasitas penuh.
+    assert!(!recycle_batch_ok(101, &info(true, 0, Some(100), false)));
+    // Tidak overflow.
+    assert!(!recycle_batch_ok(u64::MAX, &i));
+    assert!(!recycle_batch_ok(1, &info(true, u64::MAX, Some(100), false)));
+    assert!(!recycle_batch_ok(1, &info(false, 0, Some(100), false)));
+    assert!(!recycle_batch_ok(1, &info(true, 0, Some(100), true)));
+}
+
+fn reg() -> RecycleRegistry {
+    RecycleRegistry {
+        guid_ok: true,
+        max_capacity_mb: RegVal::Missing,
+        nuke_on_delete: RegVal::Missing,
+        policy_no_recycle: [RegVal::Missing; 2],
+        policy_size_pct: [RegVal::Missing; 2],
+    }
+}
+
+#[test]
+fn r28a_ac17a_registry_default_dan_nilai_normal() {
+    let mb = 1024 * 1024u64;
+    assert_eq!(combine_recycle_registry(1000 * mb, &reg()), (Some(50 * mb), false));
+    let r = RecycleRegistry { max_capacity_mb: RegVal::Value(300), nuke_on_delete: RegVal::Value(0), ..reg() };
+    assert_eq!(combine_recycle_registry(1000 * mb, &r), (Some(300 * mb), false));
+    let r = RecycleRegistry { nuke_on_delete: RegVal::Value(1), ..reg() };
+    assert!(combine_recycle_registry(1000 * mb, &r).1);
+}
+
+#[test]
+fn r28a_ac17a_registry_gagal_tertutup() {
+    let mb = 1024 * 1024u64;
+    let t = 1000 * mb;
+    // GUID tidak didapat (drive subst): tolak.
+    assert_eq!(combine_recycle_registry(t, &RecycleRegistry { guid_ok: false, ..reg() }), (Some(0), true));
+    // Error baca (bukan "tidak ada"): tolak.
+    assert_eq!(combine_recycle_registry(t, &RecycleRegistry { max_capacity_mb: RegVal::Error, ..reg() }).0, Some(0));
+    assert!(combine_recycle_registry(t, &RecycleRegistry { nuke_on_delete: RegVal::Error, ..reg() }).1);
+    assert!(combine_recycle_registry(t, &RecycleRegistry { policy_no_recycle: [RegVal::Missing, RegVal::Error], ..reg() }).1);
+    assert_eq!(
+        combine_recycle_registry(t, &RecycleRegistry { policy_size_pct: [RegVal::Error, RegVal::Missing], ..reg() }).0,
+        Some(0)
+    );
+}
+
+#[test]
+fn r28a_ac17a_kebijakan_grup_policies_explorer() {
+    let mb = 1024 * 1024u64;
+    let t = 1000 * mb;
+    // NoRecycleFiles != 0 di HKCU atau HKLM: nuke.
+    for idx in 0..2 {
+        let mut p = [RegVal::Missing; 2];
+        p[idx] = RegVal::Value(1);
+        assert!(combine_recycle_registry(t, &RecycleRegistry { policy_no_recycle: p, ..reg() }).1);
+        p[idx] = RegVal::Value(0);
+        assert!(!combine_recycle_registry(t, &RecycleRegistry { policy_no_recycle: p, ..reg() }).1);
+    }
+    // RecycleBinSize 2% membatasi batas 300 MB menjadi 20 MB; yang lebih kecil menang.
+    let r = RecycleRegistry {
+        max_capacity_mb: RegVal::Value(300),
+        policy_size_pct: [RegVal::Value(2), RegVal::Missing],
+        ..reg()
+    };
+    assert_eq!(combine_recycle_registry(t, &r).0, Some(20 * mb));
+    // Persen lebih besar dari batas registry: batas registry tetap.
+    let r = RecycleRegistry { max_capacity_mb: RegVal::Value(30), policy_size_pct: [RegVal::Missing, RegVal::Value(50)], ..reg() };
+    assert_eq!(combine_recycle_registry(t, &r).0, Some(30 * mb));
+}
+
+#[test]
+fn r28a_ac17a_kunci_registry_dari_nama_volume() {
+    let pre = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\";
+    let g = "{0a1b2c3d-1111-2222-3333-444455556666}";
+    assert_eq!(
+        bitbucket_key_from_volume_name(&format!("\\\\?\\Volume{g}\\")),
+        Some(format!("{pre}{g}"))
+    );
+    assert_eq!(bitbucket_key_from_volume_name(&format!("\\\\?\\Volume{g}")), Some(format!("{pre}{g}")));
+    for bad in ["", "C:\\", "\\\\?\\Volume{}\\", "\\\\?\\Volume{zz}\\", "\\\\?\\Volume0a1b\\", "\\\\?\\Volume{abc\\", "Volume{abc}"] {
+        assert_eq!(bitbucket_key_from_volume_name(bad), None, "{bad}");
+    }
 }

@@ -79,22 +79,101 @@ pub fn recycle_max_bytes(total: u64, max_mb: Option<u32>) -> u64 {
     }
 }
 
-/// Apakah file `file_size` byte aman dikirim ke Recycle Bin (tidak berakhir permanen)?
+/// Apakah satu batch berukuran total `total` byte aman dikirim ke Recycle Bin?
 ///
-/// Ditolak bila drive tidak didukung, hapus-langsung aktif, atau file lebih besar dari
-/// kapasitas. Bila `file_size + info.size > max_bytes` tetapi file itu sendiri muat,
-/// diizinkan: Windows menggusur item tertua di bin untuk memberi tempat, dan file baru
-/// ini tetap masuk bin serta bisa diurungkan (R-34). Konsekuensinya: item lama di bin
-/// bisa hilang oleh Windows sendiri, itu perilaku standar Recycle Bin dan bukan
-/// penghapusan file yang sedang dihapus Lega. UI sebaiknya memberi tahu hal ini.
-pub fn recycle_capacity_ok(file_size: u64, info: &RecycleInfo) -> bool {
+/// Ditolak bila drive tidak didukung, hapus-langsung aktif, atau
+/// `total + info.size > max_bytes`. Alasannya: saat bin melewati kapasitas, Windows
+/// menghapus PERMANEN item tertua. Itu bisa berupa item batch ini sendiri atau item yang
+/// dihapus lebih awal dan masih bisa diurungkan (R-34), jadi tidak ada penghapusan
+/// diam-diam yang boleh terjadi (R-28a, AC-17a). Penolakan ditawari karantina atau
+/// "Kosongkan Recycle Bin dulu". Panggil SEKALI per drive dengan total batch, jangan
+/// per file dalam loop (itu mengabaikan penjumlahan antar file).
+pub fn recycle_batch_ok(total: u64, info: &RecycleInfo) -> bool {
     if !info.supported || info.nuke_on_delete {
         return false;
     }
     match info.max_bytes {
-        Some(max) => file_size <= max,
+        Some(max) => total.saturating_add(info.size) <= max,
         None => true,
     }
+}
+
+/// Satu file saja; alias `recycle_batch_ok(file_size, info)`.
+pub fn recycle_capacity_ok(file_size: u64, info: &RecycleInfo) -> bool {
+    recycle_batch_ok(file_size, info)
+}
+
+/// Hasil membaca satu nilai DWORD registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegVal {
+    /// Nilai/key tidak ada (`ERROR_FILE_NOT_FOUND`): pakai default.
+    Missing,
+    Value(u32),
+    /// Error lain (akses ditolak, tipe salah, ...): gagal tertutup.
+    Error,
+}
+
+/// Masukan registry untuk satu volume.
+#[derive(Debug, Clone, Copy)]
+pub struct RecycleRegistry {
+    /// GUID volume berhasil didapat (false untuk drive subst dan sejenisnya).
+    pub guid_ok: bool,
+    pub max_capacity_mb: RegVal,
+    pub nuke_on_delete: RegVal,
+    /// `Policies\Explorer\NoRecycleFiles` di HKCU dan HKLM.
+    pub policy_no_recycle: [RegVal; 2],
+    /// `Policies\Explorer\RecycleBinSize` (persen) di HKCU dan HKLM.
+    pub policy_size_pct: [RegVal; 2],
+}
+
+/// Gabungkan masukan registry menjadi `(max_bytes, nuke_on_delete)`. Gagal tertutup:
+/// hanya `Missing` yang berarti default; error apa pun menolak (nuke atau batas 0).
+pub fn combine_recycle_registry(total: u64, r: &RecycleRegistry) -> (Option<u64>, bool) {
+    if !r.guid_ok {
+        return (Some(0), true);
+    }
+    let mut nuke = match r.nuke_on_delete {
+        RegVal::Missing => false,
+        RegVal::Value(v) => v != 0,
+        RegVal::Error => true,
+    };
+    let mut max = match r.max_capacity_mb {
+        RegVal::Missing => recycle_max_bytes(total, None),
+        RegVal::Value(mb) => recycle_max_bytes(total, Some(mb)),
+        RegVal::Error => 0,
+    };
+    for v in r.policy_no_recycle {
+        match v {
+            RegVal::Missing => {}
+            RegVal::Value(0) => {}
+            RegVal::Value(_) | RegVal::Error => nuke = true,
+        }
+    }
+    for v in r.policy_size_pct {
+        match v {
+            RegVal::Missing => {}
+            RegVal::Value(pct) => {
+                let cap = (total as u128 * pct as u128 / 100).min(u64::MAX as u128) as u64;
+                max = max.min(cap);
+            }
+            RegVal::Error => max = 0,
+        }
+    }
+    (Some(max), nuke)
+}
+
+/// `\\?\Volume{guid}\` menjadi subkey `...\BitBucket\Volume\{guid}`. `None` bila
+/// bentuknya bukan nama volume GUID (mis. drive subst).
+pub fn bitbucket_key_from_volume_name(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("\\\\?\\Volume")?;
+    let guid = rest.strip_suffix('\\').unwrap_or(rest);
+    let inner = guid.strip_prefix('{')?.strip_suffix('}')?;
+    if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return None;
+    }
+    Some(format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{guid}"
+    ))
 }
 
 /// Daftar drive logis. Drive yang `GetDiskFreeSpaceExW`-nya gagal (misalnya card reader
@@ -116,7 +195,10 @@ mod win {
         GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
         GetVolumeNameForVolumeMountPointW,
     };
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    };
     use windows::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
     use windows::core::PCWSTR;
 
@@ -195,16 +277,35 @@ mod win {
             Err(_) => (0, 0),
         };
 
-        let (max_mb, nuke) = match volume_guid_key(root_w) {
-            Some(key) => (read_dword(&key, "MaxCapacity"), read_dword(&key, "NukeOnDelete")),
-            None => (None, None),
+        const POL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
+        let key = volume_guid_key(root_w);
+        let (max_mb, nuke) = match &key {
+            Some(k) => (
+                read_dword(HKEY_CURRENT_USER, k, "MaxCapacity"),
+                read_dword(HKEY_CURRENT_USER, k, "NukeOnDelete"),
+            ),
+            None => (RegVal::Missing, RegVal::Missing),
         };
+        let reg = RecycleRegistry {
+            guid_ok: key.is_some(),
+            max_capacity_mb: max_mb,
+            nuke_on_delete: nuke,
+            policy_no_recycle: [
+                read_dword(HKEY_CURRENT_USER, POL, "NoRecycleFiles"),
+                read_dword(HKEY_LOCAL_MACHINE, POL, "NoRecycleFiles"),
+            ],
+            policy_size_pct: [
+                read_dword(HKEY_CURRENT_USER, POL, "RecycleBinSize"),
+                read_dword(HKEY_LOCAL_MACHINE, POL, "RecycleBinSize"),
+            ],
+        };
+        let (max_bytes, nuke_on_delete) = combine_recycle_registry(total, &reg);
         RecycleInfo {
             supported: true,
             size,
             items,
-            max_bytes: Some(recycle_max_bytes(total, max_mb)),
-            nuke_on_delete: nuke.unwrap_or(0) != 0,
+            max_bytes,
+            nuke_on_delete,
         }
     }
 
@@ -213,16 +314,10 @@ mod win {
         let mut name = [0u16; 64];
         // SAFETY: root_w nul-terminated; name cukup untuk `\\?\Volume{guid}\`.
         unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root_w.as_ptr()), &mut name) }.ok()?;
-        let s = from_wide(&name);
-        let start = s.find('{')?;
-        let end = s.find('}')?;
-        Some(format!(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{}",
-            &s[start..=end]
-        ))
+        bitbucket_key_from_volume_name(&from_wide(&name))
     }
 
-    fn read_dword(subkey: &str, value: &str) -> Option<u32> {
+    fn read_dword(hive: HKEY, subkey: &str, value: &str) -> RegVal {
         let k = wide(subkey);
         let v = wide(value);
         let mut data = 0u32;
@@ -230,7 +325,7 @@ mod win {
         // SAFETY: semua pointer valid selama pemanggilan; hanya membaca.
         let r = unsafe {
             RegGetValueW(
-                HKEY_CURRENT_USER,
+                hive,
                 PCWSTR(k.as_ptr()),
                 PCWSTR(v.as_ptr()),
                 RRF_RT_REG_DWORD,
@@ -239,6 +334,12 @@ mod win {
                 Some(&mut cb),
             )
         };
-        if r.is_ok() { Some(data) } else { None }
+        if r == ERROR_SUCCESS {
+            RegVal::Value(data)
+        } else if r == ERROR_FILE_NOT_FOUND {
+            RegVal::Missing
+        } else {
+            RegVal::Error
+        }
     }
 }

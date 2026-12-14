@@ -282,3 +282,57 @@ fn r2_reparse_bukan_tautan_tetap_dihitung() {
     assert_eq!(n.files, 1);
     assert_eq!(tree.node(tree.root).size, 4321 + 9);
 }
+
+#[test]
+fn r5_ac3_batal_sebelum_mulai_penelusur_berhenti() {
+    // Deterministik: flag sudah menyala sebelum pindai, jadi penelusur sendiri
+    // (cek per folder) harus berhenti sebelum membaca isi folder mana pun.
+    let fx = Fixture::new();
+    for f in 0..10 {
+        fx.file(&format!("f{f}.txt"), 3);
+        fx.file(&format!("sub/g{f}.txt"), 3);
+    }
+    let cancel = AtomicBool::new(true);
+    let last = RefCell::new(None::<ScanProgress>);
+    let res = scan(fx.path(), &|p| *last.borrow_mut() = Some(p.clone()), &cancel);
+    assert!(matches!(res, Err(ScanError::Cancelled)));
+    let last = last.borrow().clone().expect("ada progres akhir");
+    assert_eq!(last.files, 0, "penelusur tetap membaca folder setelah dibatalkan");
+    assert_eq!(last.bytes, 0);
+}
+
+#[test]
+fn r4_alasan_berbahasa_indonesia() {
+    use lega_core::scan::alasan_tak_terbaca as alasan;
+    use std::io::{Error, ErrorKind};
+    assert_eq!(alasan(&Error::from_raw_os_error(5)), "Akses ditolak");
+    assert_eq!(alasan(&Error::from_raw_os_error(32)), "Sedang dipakai");
+    assert_eq!(alasan(&Error::from_raw_os_error(33)), "Sedang dipakai");
+    assert_eq!(alasan(&Error::from_raw_os_error(2)), "Tidak ditemukan");
+    assert_eq!(alasan(&Error::from_raw_os_error(3)), "Tidak ditemukan");
+    // Kode lain tidak boleh membocorkan teks OS (bisa berbahasa Inggris).
+    assert_eq!(alasan(&Error::from_raw_os_error(1117)), "Tidak bisa dibaca (kode 1117)");
+    assert_eq!(alasan(&Error::new(ErrorKind::PermissionDenied, "denied")), "Akses ditolak");
+    assert_eq!(alasan(&Error::other("some english text")), "Tidak bisa dibaca");
+    let e = ScanError::RootUnreadable(Error::from_raw_os_error(1117));
+    assert_eq!(e.to_string(), "Folder tidak bisa dibaca: Tidak bisa dibaca (kode 1117)");
+}
+
+#[test]
+fn r3_placeholder_cloud_dihitung_nol() {
+    use lega_core::scan::ukuran_lokal;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    const RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const OFFLINE: u32 = 0x1000;
+    const ARCHIVE: u32 = 0x20;
+    const REPARSE: u32 = 0x400;
+    const PINNED: u32 = 0x0008_0000;
+    // Hanya-online: tidak memakai ruang lokal.
+    assert_eq!(ukuran_lokal(ARCHIVE | REPARSE | RECALL_ON_DATA_ACCESS, 5000), 0);
+    assert_eq!(ukuran_lokal(RECALL_ON_OPEN, 5000), 0);
+    assert_eq!(ukuran_lokal(OFFLINE | ARCHIVE, 5000), 0);
+    // Sudah terunduh (OneDrive, reparse tanpa bit recall): ukuran logis.
+    assert_eq!(ukuran_lokal(ARCHIVE | REPARSE | PINNED, 5000), 5000);
+    assert_eq!(ukuran_lokal(ARCHIVE, 5000), 5000);
+    assert_eq!(ukuran_lokal(0, 0), 0);
+}

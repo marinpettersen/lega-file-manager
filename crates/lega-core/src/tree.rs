@@ -35,7 +35,8 @@ pub struct Node {
     /// Ukuran logis dalam byte (R-3). Folder: jumlah ukuran anaknya.
     /// Tautan (symlink/junction/mount point): 0 (R-2). Hardlink kedua dan
     /// seterusnya ke file yang sama (file >= 1 MiB): 0, karena sudah dihitung
-    /// pada tautan pertama.
+    /// pada tautan pertama. Placeholder cloud hanya-online: 0 (tidak memakai
+    /// ruang lokal, lihat `scan::ukuran_lokal`).
     pub size: u64,
     /// Jumlah file di bawahnya (file: 1, tautan: 0).
     pub files: u64,

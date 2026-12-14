@@ -10,15 +10,24 @@ Entri terbaru di atas.
   - Penelusuran memakai `std::fs::read_dir` per folder di pool `rayon`, bukan `jwalk`: metadata `jwalk` diambil lewat `symlink_metadata`, yang di Windows membuka handle per file, sedangkan `DirEntry::metadata` di std memakai data `FindNextFileW` tanpa membuka file (P-1). Path dibaca dalam bentuk verbatim `\\?\`; `root_path`, `Unreadable.path`, dan `ScanProgress.current` disimpan dalam bentuk biasa.
   - Hanya reparse point *name surrogate* (symlink, junction, mount point, tag dengan bit `0x20000000`) yang menjadi node `link = true`, ukuran 0, dan tidak ditelusuri. Deteksinya lewat `DirEntry::file_type().is_symlink()` std, yang membaca tag dari data FindNextFileW tanpa membuka handle. Reparse point lain (placeholder cloud OneDrive, dedup, WCI, AppExecLink) dipindai biasa: file dihitung ukuran logisnya, folder ditelusuri. Alasannya: R-2 melarang *mengikuti* tautan, sedangkan file cloud atau dedup bukan tautan ke tempat lain, dan menghitungnya 0 B akan salah melaporkan pemakaian disk (keputusan koordinator).
   - **Deviasi yang perlu persetujuan pemilik (usul catatan SPEC §13):** dedup hardlink (R-3) hanya untuk file ≥ 1 MiB; hardlink yang lebih kecil dihitung per tautan. Alasannya: membaca file ID butuh membuka handle per file. Tautan kedua dan seterusnya mendapat `size = 0`.
+  - **Deviasi kedua yang perlu persetujuan pemilik (usul catatan SPEC §13, bersama ambang hardlink):** placeholder cloud yang hanya ada online (atribut `RECALL_ON_DATA_ACCESS` 0x400000, `RECALL_ON_OPEN` 0x40000, atau `OFFLINE` 0x1000) dihitung 0 B karena tidak memakai ruang lokal. File ini tetap masuk hitungan `files` dan bukan tautan, dan foldernya tetap ditelusuri (listing tidak mengunduh isi). File OneDrive yang sudah terunduh tidak punya bit itu, jadi tetap dihitung ukuran logisnya. Logikanya ada di fungsi murni `scan::ukuran_lokal(attrs, len)`, memakai atribut dari listing tanpa membuka handle (keputusan koordinator, bagian dari R-3).
+  - Alasan "Tidak bisa dibaca" selalu berbahasa Indonesia (`scan::alasan_tak_terbaca`): teks galat OS tidak pernah dipakai, kode yang tidak dikenal menjadi "Tidak bisa dibaca (kode N)", atau "Tidak bisa dibaca" bila tanpa kode.
   - Waktu (`mtime`, `created`) dalam detik Unix; `i64::MIN` (`WAKTU_TIDAK_DIKETAHUI`) berarti tidak diketahui dan harus tampil "Tidak tersedia".
   - Folder tak terbaca: node tetap ada dengan `unreadable = true` (ukuran = bagian yang terbaca), dan masuk `tree.unreadable` dengan alasan "Akses ditolak", "Sedang dipakai", atau teks galat OS.
   - Kategori folder = kategori dengan byte terbanyak (`[u64; 6]` per folder saat agregasi); seri dimenangkan urutan enum, folder kosong = Lainnya.
   - Progres dipanggil dari thread pemanggil: sekali di awal, paling sering tiap 100 ms, dan sekali di akhir. Pembatalan dicek per folder dan tiap 1.024 entri dalam folder besar.
 - **Verifikasi:**
   - RED: dengan `scan` stub (selalu `Err(Cancelled)`), `cargo test -p lega-core --test scan` gagal 6 dari 7 test.
-  - GREEN: 8 test `scan` lulus; `cargo test -p lega-core` lulus semua (category 3, scan 8, spec_trace 4). Test icacls benar-benar memblokir `read_dir` di mesin ini (tidak masuk cabang "LEWATI").
+  - GREEN: 11 test `scan` lulus; `cargo test -p lega-core` lulus semua (category 3, scan 11, spec_trace 4). Test icacls benar-benar memblokir `read_dir` di mesin ini (tidak masuk cabang "LEWATI").
   - `r2_reparse_bukan_tautan_tetap_dihitung` memasang reparse point pihak ketiga (tag `0x00000123`, bukan name surrogate) lewat `FSCTL_SET_REPARSE_POINT`, tanpa hak Administrator. Dengan cek lama (`FILE_ATTRIBUTE_REPARSE_POINT`) test ini gagal ("reparse point bukan name surrogate tidak boleh dianggap tautan"); setelah beralih ke `is_symlink()`, test lulus. Cek `is_symlink()` dimatikan membuat `r2_ac1_junction_tidak_diikuti` gagal.
   - Uji mutasi (masing-masing dikembalikan sesudahnya): tanpa dedup hardlink → `r3_ac1_hardlink_dihitung_sekali` gagal; tanpa membaca file ID → test yang sama gagal; cek reparse point dimatikan → `r2_ac1_junction_tidak_diikuti` gagal; tanda `unreadable` dihapus → `r4_ac2_folder_tak_terbaca_dicatat` gagal; pembatalan diabaikan → `r5_ac3_batal` gagal.
+  - Putaran perbaikan 1:
+    - `r5_ac3_batal_sebelum_mulai_penelusur_berhenti` menyalakan flag batal sebelum `scan` dan memastikan hasilnya `Err(Cancelled)` dengan progres akhir `files == 0`.
+      - Uji mutasi: cek batal per folder di `telusuri` dihapus → test gagal (left: 20, right: 0). Test `r5_ac3_batal` yang lama tetap lulus dengan mutasi itu, karena itu test baru ini ditambahkan. Kode dikembalikan, lalu lulus.
+    - `r4_alasan_berbahasa_indonesia` dan `r3_placeholder_cloud_dihitung_nol` RED dengan stub:
+      - kode 1117 membocorkan teks Inggris "The request could not be performed because of an I/O device error. (os error 1117)";
+      - `ukuran_lokal` mengembalikan 5000, bukan 0.
+      - Setelah implementasi, keduanya GREEN.
   - Ukur kasar (build release, tidak di-commit): memindai `C:\Windows` (325.646 node) selesai 16,7 detik, 146 panggilan progres (sekitar tiap 114 ms).
   - Tidak ada UI.
 

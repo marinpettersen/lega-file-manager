@@ -32,6 +32,9 @@ const INTERVAL_PROGRES: Duration = Duration::from_millis(100);
 /// lihat DEV-LOG): hardlink yang lebih kecil dihitung per tautan.
 const HARDLINK_MIN: u64 = 1024 * 1024;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 /// Pembatalan juga dicek di tengah folder besar setiap sekian entri.
 const CEK_BATAL_TIAP: usize = 1024;
 
@@ -68,7 +71,7 @@ impl std::fmt::Display for ScanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ScanError::Cancelled => write!(f, "Pemindaian dibatalkan"),
-            ScanError::RootUnreadable(e) => write!(f, "Folder tidak bisa dibaca: {}", alasan(e)),
+            ScanError::RootUnreadable(e) => write!(f, "Folder tidak bisa dibaca: {}", alasan_tak_terbaca(e)),
         }
     }
 }
@@ -241,7 +244,7 @@ fn telusuri<'s>(
                 // (symlink, junction, mount point, bit 0x20000000), dibaca dari
                 // `dwReserved0` data FindNextFileW tanpa membuka handle. Reparse point
                 // lain (placeholder cloud OneDrive, dedup, WCI, AppExecLink) bukan
-                // tautan: file dihitung ukuran logisnya, folder ditelusuri.
+                // tautan: file dihitung lewat `ukuran_lokal`, folder ditelusuri.
                 if md.file_type().is_symlink() {
                     // R-2: tautan tidak diikuti, dicatat berukuran 0.
                     let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0 || md.is_dir();
@@ -252,7 +255,7 @@ fn telusuri<'s>(
                     let cpath = ent.path();
                     s.spawn(move |s| telusuri(s, b, tx, cid, cpath, None));
                 } else {
-                    m.size = md.len();
+                    m.size = ukuran_lokal(attrs, md.len());
                     if m.size >= HARDLINK_MIN {
                         m.file_id = id_hardlink(&ent.path());
                     }
@@ -344,6 +347,18 @@ fn bangun(akar: Node, mut daftar: Vec<Option<Daftar>>) -> (Vec<Node>, Vec<Unread
     (nodes, unreadable)
 }
 
+/// Ukuran yang dihitung untuk sebuah file dari atribut listing-nya (R-3).
+///
+/// Placeholder cloud yang hanya ada online (`RECALL_ON_DATA_ACCESS`,
+/// `RECALL_ON_OPEN`, atau `OFFLINE`) tidak memakai ruang lokal, jadi 0. File
+/// yang sudah terunduh tidak punya bit itu dan tetap dihitung ukuran logisnya.
+/// Folder hanya-online tetap ditelusuri (listing tidak mengunduh isinya).
+pub fn ukuran_lokal(attrs: u32, len: u64) -> u64 {
+    const HANYA_ONLINE: u32 =
+        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE;
+    if attrs & HANYA_ONLINE != 0 { 0 } else { len }
+}
+
 /// Kategori dengan byte terbanyak; seri dimenangkan urutan enum; kosong = Lainnya.
 fn dominan(b: &[u64; 6]) -> Category {
     let mut best = Category::Lainnya;
@@ -358,20 +373,23 @@ fn dominan(b: &[u64; 6]) -> Category {
 }
 
 fn tak_terbaca(path: &Path, e: &io::Error) -> Unreadable {
-    Unreadable { path: biasa(path), reason: alasan(e) }
+    Unreadable { path: biasa(path), reason: alasan_tak_terbaca(e) }
 }
 
 /// Alasan dalam Bahasa Indonesia untuk daftar "Tidak bisa dibaca" (R-4).
-fn alasan(e: &io::Error) -> String {
+/// Teks galat OS tidak pernah dipakai (bisa berbahasa Inggris): kode yang tidak
+/// dikenal menjadi "Tidak bisa dibaca (kode N)".
+pub fn alasan_tak_terbaca(e: &io::Error) -> String {
     match e.raw_os_error() {
         Some(5) => return "Akses ditolak".into(),           // ERROR_ACCESS_DENIED
         Some(32) | Some(33) => return "Sedang dipakai".into(), // sharing / lock violation
         _ => {}
     }
-    match e.kind() {
-        io::ErrorKind::PermissionDenied => "Akses ditolak".into(),
-        io::ErrorKind::NotFound => "Tidak ditemukan".into(),
-        _ => e.to_string(),
+    match (e.kind(), e.raw_os_error()) {
+        (io::ErrorKind::PermissionDenied, _) => "Akses ditolak".into(),
+        (io::ErrorKind::NotFound, _) => "Tidak ditemukan".into(),
+        (_, Some(kode)) => format!("Tidak bisa dibaca (kode {kode})"),
+        (_, None) => "Tidak bisa dibaca".into(),
     }
 }
 
@@ -473,3 +491,4 @@ fn id_hardlink(path: &Path) -> Option<(u32, u64)> {
     let md = fs::symlink_metadata(path).ok()?;
     (md.nlink() > 1).then(|| (md.dev() as u32, md.ino()))
 }
+

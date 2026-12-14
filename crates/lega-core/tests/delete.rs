@@ -217,7 +217,7 @@ fn r31_kosongkan_karantina_menolak_path_di_luar_karantina() {
     let korban = u.fx.file("penting.txt", 8);
     let j = u.journal();
     let root = u.karantina().join(TS);
-    let item = OpItem { from: u.fx.p("x.txt"), to: Some(korban.clone()), size: 8, ok: true, error: None };
+    let item = OpItem { from: u.fx.p("x.txt"), to: Some(korban.clone()), size: 8, ok: true, error: None, dipulihkan: None };
     let id = j.begin(OpKind::Karantina { root }, std::slice::from_ref(&item)).unwrap();
     j.finish(id, vec![item], OpStatus::Selesai).unwrap();
     let hasil = empty_quarantine(id, &ctx_bebas(), &j);
@@ -368,7 +368,7 @@ fn r33_begin_gagal_tidak_menyentuh_apa_pun() {
 fn r31a_tandai_entri_recycle_drive_itu_tidak_bisa_diurungkan() {
     let u = Uji::new();
     let j = u.journal();
-    let it = |p: &str| OpItem { from: PathBuf::from(p), to: None, size: 1, ok: true, error: None };
+    let it = |p: &str| OpItem { from: PathBuf::from(p), to: None, size: 1, ok: true, error: None, dipulihkan: None };
     let c = j.begin(OpKind::Recycle, &[it("C:\\data\\a.txt")]).unwrap();
     j.finish(c, vec![it("C:\\data\\a.txt")], OpStatus::Selesai).unwrap();
     let d = j.begin(OpKind::Recycle, &[it("D:\\data\\b.txt")]).unwrap();
@@ -415,7 +415,9 @@ fn r28_r34_ac16_recycle_dan_pulihkan() {
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     assert_eq!(r.done.len(), 1);
     assert!(!a.exists(), "file masuk Recycle Bin");
-    assert_eq!(j.get(r.op_id).unwrap().unwrap().kind, OpKind::Recycle);
+    let e = j.get(r.op_id).unwrap().unwrap();
+    assert_eq!(e.kind, OpKind::Recycle);
+    assert!(e.items[0].to.is_some(), "id Recycle Bin tercatat: {:?}", e.items[0]);
 
     let un = undo(r.op_id, &j).unwrap();
     assert!(un.skipped.is_empty(), "{:?}", un.skipped);
@@ -444,4 +446,186 @@ fn r31a_kosongkan_recycle_bin() {
     let _freed = lega_core::ops::delete::empty_recycle_bin(&akar_drive(u.fx.path()), &j).unwrap();
     assert!(matches!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::TidakBisaDiurungkan { .. }));
     assert!(matches!(undo(r.op_id, &j), Err(OpError::TidakBisaDiurungkan(_))));
+}
+
+#[test]
+fn r31_kosongkan_karantina_abaikan_item_gagal_yang_menunjuk_folder_operasi_lain() {
+    // Operasi B mengkarantina b.txt. Entri A (gagal, ok=false) kebetulan merencanakan tujuan
+    // yang sama (folder waktu bentrok). Mengosongkan A tidak boleh menghapus milik B.
+    let u = Uji::new();
+    let b = u.fx.file("b.txt", 9);
+    let j = u.journal();
+    let rb = quarantine_in(vec![target(&b)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    let eb = j.get(rb.op_id).unwrap().unwrap();
+    let items_a: Vec<OpItem> =
+        eb.items.iter().map(|i| OpItem { ok: false, error: Some("Folder karantina tidak bisa dibuat".into()), ..i.clone() }).collect();
+    let a = j.begin(eb.kind.clone(), &items_a).unwrap();
+    j.finish(a, items_a, OpStatus::Selesai).unwrap();
+
+    let milik_b = u.karantina().join(TS).join("b.txt");
+    let un = undo(a, &j).unwrap();
+    assert!(un.done.is_empty(), "urungkan A tidak memulihkan milik B");
+    assert!(milik_b.exists());
+    j.set_status(a, OpStatus::Selesai).unwrap();
+    assert_eq!(empty_quarantine(a, &ctx_bebas(), &j).unwrap(), 0);
+    assert_eq!(fs::read(&milik_b).unwrap().len(), 9, "isi karantina operasi lain utuh");
+}
+
+#[cfg(windows)]
+#[test]
+fn r31_kosongkan_karantina_menolak_junction_di_folder_waktu() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 4);
+    let korban = u.fx.file("luar/a.txt", 11);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert_eq!(r.done.len(), 1);
+    // Folder waktu diganti junction ke `luar`: `<ts>\a.txt` kini menunjuk ke korban.
+    fs::rename(u.karantina().join(TS), u.fx.p("asli-ts")).unwrap();
+    u.fx.junction(&format!(".lega-karantina\\{TS}"), "luar");
+    assert!(u.karantina().join(TS).join("a.txt").exists());
+
+    match empty_quarantine(r.op_id, &ctx_bebas(), &j) {
+        Err(OpError::SebagianGagal { bytes, gagal }) => {
+            assert_eq!(bytes, 0);
+            assert_eq!(gagal.len(), 1);
+        }
+        lain => panic!("harus ditolak: {lain:?}"),
+    }
+    assert_eq!(fs::read(&korban).unwrap().len(), 11, "file di balik junction harus selamat");
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::Selesai, "status tidak berubah");
+    let un = undo(r.op_id, &j).unwrap();
+    assert!(un.done.is_empty(), "urungkan juga tidak lewat junction");
+    assert!(korban.exists());
+}
+
+#[test]
+fn r12_ac7_kosongkan_karantina_menolak_terlindungi() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 4);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    let hasil = empty_quarantine(r.op_id, &ctx_terlindungi(u.fx.path()), &j);
+    assert!(matches!(hasil, Err(OpError::SebagianGagal { bytes: 0, .. })), "{hasil:?}");
+    assert!(u.karantina().join(TS).join("a.txt").exists());
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::Selesai);
+}
+
+#[test]
+fn r12_ac7_folder_karantina_terlindungi_ditolak() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 4);
+    let j = u.journal();
+    // `.lega-karantina` di root ini dianggap folder Windows; target sendiri tidak terlindungi.
+    let drive = akar_drive(u.fx.path());
+    // Profil = profil yang memuat folder sementara (bila di bawah `Users`), supaya target
+    // sendiri tidak ikut terlindungi sebagai profil pengguna lain.
+    let normal: Vec<_> = u.fx.path().strip_prefix(&drive).unwrap().components().collect();
+    let profil = match normal.as_slice() {
+        [users, nama, ..] if users.as_os_str().eq_ignore_ascii_case("users") => drive.join("Users").join(nama.as_os_str()),
+        _ => drive.join("Users").join("uji"),
+    };
+    let ctx = ProtectCtx::new(&drive, &u.karantina(), &profil, &drive.join("Users"));
+    assert!(lega_core::is_protected(&u.karantina(), &ctx) && !lega_core::is_protected(&a, &ctx));
+    let r = quarantine_in(vec![target(&a)], &ctx, &j, SEKARANG, u.fx.path()).unwrap();
+    assert_eq!(alasan(&r.skipped, &a), Some(SkipReason::Terlindungi));
+    assert!(a.exists() && !u.karantina().exists());
+}
+
+#[test]
+fn r28_hapus_menolak_isi_karantina() {
+    let u = Uji::new();
+    let x = u.fx.file(".lega-karantina/20000101-000000/x.txt", 3);
+    let j = u.journal();
+    let drives = [drive_uji(u.fx.path(), Some(u64::MAX / 4))];
+    let r = delete_to_recycle(vec![target(&x)], &drives, &ctx_bebas(), &j).unwrap();
+    let s = alasan(&r.skipped, &x).expect("ditolak");
+    assert_eq!(s.to_string(), "Item karantina dikosongkan lewat Riwayat");
+    assert!(x.exists());
+    assert_eq!(r.op_id, 0);
+}
+
+#[test]
+fn r34_urungkan_sebagian_lalu_ulang_tidak_melaporkan_yang_sudah_pulih() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 2);
+    let b = u.fx.file("sub2/b.txt", 3);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a), target(&b)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert_eq!(r.done.len(), 2);
+    // Induk b tidak bisa dibuat (ada file bernama `sub2`): b gagal, bisa diulang.
+    fs::remove_dir(u.fx.p("sub2")).unwrap();
+    fs::write(u.fx.p("sub2"), b"penghalang").unwrap();
+    let un1 = undo(r.op_id, &j).unwrap();
+    assert_eq!(un1.done.len(), 1);
+    assert_eq!(un1.skipped.len(), 1);
+    assert!(a.exists());
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::Selesai, "sebagian: masih bisa diulang");
+    assert!(j.get(r.op_id).unwrap().unwrap().items.iter().any(|i| i.from == a && i.dipulihkan.as_deref() == Some(a.as_path())));
+
+    fs::remove_file(u.fx.p("sub2")).unwrap();
+    let un2 = undo(r.op_id, &j).unwrap();
+    assert!(un2.skipped.is_empty(), "a yang sudah pulih tidak dilaporkan lagi: {:?}", un2.skipped);
+    assert_eq!(un2.done.len(), 1);
+    assert_eq!(fs::read(&b).unwrap().len(), 3);
+    assert_eq!(fs::read(&a).unwrap().len(), 2);
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::Diurungkan);
+}
+
+/// Entri karantina yang terputus: `a` sempat dipindah, `b` belum. Dibuat manual seperti
+/// keadaan setelah crash, lalu jurnal dibuka ulang (status terbaca `TidakSelesai`).
+fn entri_terputus(u: &Uji) -> (u64, PathBuf, PathBuf, PathBuf) {
+    let a = u.fx.file("a.txt", 5);
+    let b = u.fx.file("b.txt", 6);
+    let ts = u.karantina().join(TS);
+    let item = |p: &Path, n: &str, size| OpItem { from: p.to_path_buf(), to: Some(ts.join(n)), size, ok: false, error: None, dipulihkan: None };
+    let id = {
+        let j = u.journal();
+        j.begin(OpKind::Karantina { root: ts.clone() }, &[item(&a, "a.txt", 5), item(&b, "b.txt", 6)]).unwrap()
+    };
+    fs::create_dir_all(&ts).unwrap();
+    fs::rename(&a, ts.join("a.txt")).unwrap();
+    (id, a, b, ts)
+}
+
+#[test]
+fn r33_r34_urungkan_entri_tidak_selesai() {
+    let u = Uji::new();
+    let (id, a, b, _) = entri_terputus(&u);
+    let j = u.journal();
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::TidakSelesai);
+    let un = undo(id, &j).unwrap();
+    assert_eq!(un.done.len(), 1);
+    assert_eq!(fs::read(&a).unwrap().len(), 5);
+    assert_eq!(fs::read(&b).unwrap().len(), 6, "b tidak pernah dipindah, tetap utuh");
+    assert_eq!(alasan(&un.skipped, &b).map(|s| s.to_string()).as_deref(), Some("Tidak pernah dipindahkan ke karantina"));
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::Diurungkan);
+}
+
+#[test]
+fn r31_kosongkan_entri_tidak_selesai() {
+    let u = Uji::new();
+    let (id, a, b, ts) = entri_terputus(&u);
+    let j = u.journal();
+    assert_eq!(empty_quarantine(id, &ctx_bebas(), &j).unwrap(), 5);
+    assert!(!ts.exists() && !a.exists());
+    assert_eq!(fs::read(&b).unwrap().len(), 6, "b di tempat asal tidak disentuh");
+}
+
+#[test]
+fn r32_r34_karantina_unicode_dan_path_panjang() {
+    let u = Uji::new();
+    let seg = "Fötö 😀 ñame dengan spasi";
+    let rel: String = (0..8).map(|_| seg).collect::<Vec<_>>().join("/") + "/berkas é 😀.txt";
+    let a = u.fx.file(&rel, 21);
+    assert!(a.as_os_str().len() > 260, "path harus > 260 karakter: {}", a.as_os_str().len());
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert!(!a.exists());
+    assert!(u.karantina().join(TS).join(&rel).exists());
+    let un = undo(r.op_id, &j).unwrap();
+    assert!(un.skipped.is_empty(), "{:?}", un.skipped);
+    assert_eq!(fs::read(&a).unwrap().len(), 21);
+    assert!(!u.karantina().exists());
 }

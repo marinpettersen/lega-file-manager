@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn item(n: &str, size: u64) -> OpItem {
-    OpItem { from: PathBuf::from(format!("C:\\data\\{n}")), to: None, size, ok: false, error: None }
+    OpItem { from: PathBuf::from(format!("C:\\data\\{n}")), to: None, size, ok: false, error: None, dipulihkan: None }
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn r33_path_unicode_dan_panjang_bolak_balik() {
     let d = tempfile::tempdir().unwrap();
     let j = Journal::open(d.path()).unwrap();
     let panjang = format!("C:\\{}\\café 😀 \"kutip\" \\n.txt", "a".repeat(300));
-    let it = OpItem { from: PathBuf::from(&panjang), to: Some(PathBuf::from("D:\\é")), size: 1, ok: true, error: Some("baris\nbaru".into()) };
+    let it = OpItem { from: PathBuf::from(&panjang), to: Some(PathBuf::from("D:\\é")), size: 1, ok: true, error: Some("baris\nbaru".into()), dipulihkan: None };
     let id = j.begin(OpKind::Recycle, std::slice::from_ref(&it)).unwrap();
     assert_eq!(j.get(id).unwrap().unwrap().items[0], it);
 }
@@ -187,8 +187,23 @@ fn r33_path_bukan_utf8_ditolak_invalid_data() {
     let d = tempfile::tempdir().unwrap();
     let j = Journal::open(d.path()).unwrap();
     let buruk = OsString::from_wide(&[0x43, 0x3A, 0x5C, 0xD800, 0x61]); // surrogate tak berpasangan
-    let it = OpItem { from: PathBuf::from(buruk), to: None, size: 1, ok: false, error: None };
+    let it = OpItem { from: PathBuf::from(buruk), to: None, size: 1, ok: false, error: None, dipulihkan: None };
     let e = j.begin(OpKind::Recycle, &[it]).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
     assert!(j.list().unwrap().is_empty());
+}
+
+#[test]
+fn r33_baris_lama_tanpa_field_dipulihkan_tetap_terbaca() {
+    let d = tempfile::tempdir().unwrap();
+    let lama = r#"{"id":7,"time":100,"kind":{"jenis":"Recycle"},"items":[{"from":"C:\\data\\a.txt","to":null,"size":3,"ok":true,"error":null}],"size":3,"status":{"status":"Selesai"}}"#;
+    fs::write(d.path().join("riwayat.jsonl"), format!("{lama}\n")).unwrap();
+    let j = Journal::open(d.path()).unwrap();
+    let e = j.get(7).unwrap().expect("baris lama terbaca");
+    assert_eq!(e.items[0].dipulihkan, None);
+    // Field kosong tidak ditulis: format baris tetap sama dengan versi lama.
+    let id = j.begin(OpKind::Recycle, &[item("b", 1)]).unwrap();
+    let teks = fs::read_to_string(d.path().join("riwayat.jsonl")).unwrap();
+    assert!(!teks.contains("dipulihkan"), "{teks}");
+    assert_eq!(id, 8);
 }

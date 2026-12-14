@@ -179,7 +179,7 @@ pub enum OpError {
 impl fmt::Display for OpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OpError::Jurnal(e) => write!(f, "Riwayat tidak bisa ditulis, operasi tidak dimulai ({e})"),
+            OpError::Jurnal(e) => write!(f, "Riwayat tidak bisa ditulis, operasi tidak dimulai ({})", kode_io(e)),
             OpError::EntriTidakAda(id) => write!(f, "Entri riwayat {id} tidak ditemukan"),
             OpError::TidakBisaDiurungkan(a) => write!(f, "Tidak bisa diurungkan: {a}"),
             OpError::TidakBerlaku(a) => f.write_str(a),
@@ -190,6 +190,14 @@ impl fmt::Display for OpError {
 }
 
 impl std::error::Error for OpError {}
+
+/// "kode N" dari error IO, tanpa teks OS (yang mengikuti bahasa Windows, bukan Indonesia).
+pub(crate) fn kode_io(e: &io::Error) -> String {
+    match e.raw_os_error() {
+        Some(c) => format!("kode {c}"),
+        None => "kode tidak diketahui".into(),
+    }
+}
 
 /// Kunci perbandingan path: komponen huruf kecil, `\\?\` dan `C:` disamakan, separator
 /// diabaikan. Hanya leksikal (tanpa menyentuh disk), seperti NTFS yang tidak membedakan

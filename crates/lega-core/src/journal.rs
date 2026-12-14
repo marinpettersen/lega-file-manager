@@ -44,6 +44,10 @@ pub struct OpItem {
     pub size: u64,
     pub ok: bool,
     pub error: Option<String>,
+    /// Path tempat item dipulihkan oleh urungkan sebelumnya (urungkan sebagian). `None` =
+    /// belum dipulihkan. Opsional di JSON: baris lama tanpa field ini tetap terbaca.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dipulihkan: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

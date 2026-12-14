@@ -6,7 +6,7 @@ Entri terbaru di atas.
 - **Apa:** workspace Cargo (`crates/lega-core`, `src-tauri`), aplikasi Tauri 2 + React 19 + Vite + Tailwind v4, `src/styles/tokens.css` (token terang dan gelap, R-U1) yang dipetakan ke tema Tailwind, font IBM Plex Sans/Mono, `README.md`, `.gitignore`, dan `crates/lega-core/tests/spec_trace.rs`.
 - **Kenapa:** dasar untuk tugas berikutnya; `spec_trace` menegakkan alur spec-driven (CLAUDE.md butir 3).
 - **ID spec:** R-U1 (token warna; bukti test menyusul), semua ID lain masih di `PENDING` dengan alasan "belum dibangun".
-- **Catatan:** profil dev memakai `debug = "line-tables-only"` dan `opt-level = 1` untuk dependensi (disk tipis). Token `--side` terang belum ditentukan spec, dipakai `#FFFFFF`; `--accent-ink` dan `--warn` dipilih agar terbaca di kedua tema.
+- **Catatan:** profil dev memakai `debug = "line-tables-only"` dan `opt-level = 1` untuk dependensi (disk tipis). Token `--side` terang belum ditentukan spec, dipakai `#FFFFFF`; `--accent-ink` terang (`#1D4ED8`), `--warn` terang (`#B45309`) dan `--warn` gelap (`#F2B24C`) berasal dari SPEC/Figma; hanya `--accent-ink` gelap (`#93C5FD`) pilihan sendiri agar terbaca di tema gelap.
 - **Verifikasi:**
   - RED: `spec_trace` dengan `PENDING` kosong gagal dan mendaftar 72 ID tanpa test; setelah semua ID masuk `PENDING`, 4 test lulus.
   - Uji mutasi: file test sementara berisi `fn r12_contoh` membuat `spec_trace_pending_tidak_basi` gagal dengan "R-12 sudah punya test", sedangkan R-1 tidak ikut tertandai (batas kata benar). File sementara dihapus.

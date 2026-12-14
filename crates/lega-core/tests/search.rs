@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use lega_core::category::Category;
-use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts, name_score, normalize, search_names};
+use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts, name_score, normalize, search_names, tokenize};
 use lega_core::tree::{Node, NodeId, Tree, WAKTU_TIDAK_DIKETAHUI};
 
 fn node(name: &str, parent: Option<u32>, is_dir: bool, size: u64) -> Node {
@@ -229,6 +229,88 @@ fn r19_nama_unicode_dan_emoji_tidak_panik() {
 }
 
 #[test]
+fn r20_camelcase_dipecah_jadi_token() {
+    assert_eq!(tokenize("HTMLParser"), vec!["html", "parser"]);
+    assert_eq!(tokenize("myDashbord2Go.v1"), vec!["my", "dashbord2", "go", "v1"]);
+    assert_eq!(tokenize("ze-ta_rekap"), vec!["ze", "ta", "rekap"]);
+    assert_eq!(tokenize("ÉcoleZéta"), vec!["ecole", "zeta"]);
+    // Tanpa pemecahan camelCase "mydashbord" (10) terlalu jauh dari "dashboard".
+    let (g, s) = name_score("myDashbord.txt", "dashboard").unwrap();
+    assert_eq!(g, MatchGroup::Mirip);
+    assert!((0.85..1.0).contains(&s), "skor = {s}");
+    let (g, s) = name_score("reportMyDashbord.txt", "dashboard").unwrap();
+    assert_eq!(g, MatchGroup::Mirip);
+    assert!(s >= 0.85);
+    // Tanpa batas camelCase satu token panjang (16) terlalu jauh dari kata kunci (9).
+    assert_eq!(name_score("reportmydashbord.txt", "dashboard"), None);
+}
+
+#[test]
+fn r20_skor_adalah_maks_a_dan_b() {
+    // (a) cocok ("ze-ta" -> zeta, 0,95) tetapi token "zetta" lebih mirip (~0,96): (b) menang.
+    let (g, s) = name_score("ze-ta zetta.txt", "zeta").unwrap();
+    assert_eq!(g, MatchGroup::Mirip);
+    assert!(s > 0.95 && s < 1.0, "skor = {s}");
+    // (a) menang bila (b) lebih rendah.
+    assert_eq!(name_score("ze-ta_rekap.xlsx", "zeta"), Some((MatchGroup::Mirip, 0.95)));
+}
+
+#[test]
+fn r19_unicode_tidak_terlalu_dilipat() {
+    use MatchGroup::*;
+    // Hangul: NFD memecah suku kata; NFC menyusunnya kembali.
+    assert_eq!(name_score("학교.txt", "하"), None);
+    assert_eq!(name_score("학교.txt", "학"), Some((Nama, 1.0)));
+    // Kana: dakuten tidak dibuang.
+    assert_eq!(name_score("か.txt", "が"), None);
+    assert_eq!(name_score("が.txt", "か"), None);
+    assert_eq!(name_score("が.txt", "が"), Some((Nama, 1.0)));
+    // Aksen Latin tetap dilipat; juga Sirilik dan Yunani.
+    assert_eq!(name_score("Zéta.txt", "zeta"), Some((Nama, 1.0)));
+    assert_eq!(normalize("Й"), "и");
+    assert_eq!(normalize("Άλφα"), "αλφα");
+    // CJK cocok dengan dirinya sendiri.
+    assert_eq!(name_score("日本語メモ.txt", "日本語"), Some((Nama, 1.0)));
+}
+
+#[test]
+fn r19_huruf_lebar_penuh_dan_turki() {
+    use MatchGroup::*;
+    // Tanpa NFKD: huruf lebar penuh tidak sama dengan ASCII (didokumentasikan).
+    assert_eq!(name_score("ＺＥＴＡ.txt", "zeta"), None);
+    assert_eq!(name_score("ＺＥＴＡ.txt", "ＺＥＴＡ"), Some((Nama, 1.0)));
+    // "İ" menjadi "i"; "ı" (tanpa titik) tetap berbeda dari "i".
+    assert_eq!(name_score("İstanbul.txt", "istanbul"), Some((Nama, 1.0)));
+    assert_eq!(name_score("ısı.txt", "isi"), None);
+    assert_eq!(name_score("ısı.txt", "ısı"), Some((Nama, 1.0)));
+}
+
+#[test]
+fn r19_kata_kunci_bertitik_cocok_dengan_nama_lengkap() {
+    use MatchGroup::*;
+    assert_eq!(name_score("notulen.docx", "notulen.docx"), Some((Nama, 1.0)));
+    assert_eq!(name_score("Laporan.PDF", ".pdf"), Some((Nama, 1.0)));
+    assert_eq!(name_score("laporan.pdf", "n.pdf"), Some((Nama, 1.0)));
+    // Tanpa titik, ekstensi tetap tidak dinilai.
+    assert_eq!(name_score("laporan.pdf", "pdf"), None);
+    assert_eq!(name_score("laporan.pdf", ".docx"), None);
+    // Lewat search_names.
+    let t = pohon_zeta();
+    let hits = search_names(&[&t], "laporan.pdf", &opts());
+    assert_eq!(nama_hit(&hits), vec!["laporan.pdf"]);
+}
+
+#[test]
+fn r19_filter_drive_tanpa_beda_huruf() {
+    let t = pohon_zeta(); // C:\zz
+    let o = |d: &str| SearchOpts { drives: Some(vec![PathBuf::from(d)]), ..opts() };
+    assert_eq!(search_names(&[&t], "zeta", &o("c:\\")).len(), 5);
+    assert_eq!(search_names(&[&t], "zeta", &o("C:\\ZZ")).len(), 5);
+    assert!(search_names(&[&t], "zeta", &o("D:\\")).is_empty());
+    assert!(search_names(&[&t], "zeta", &o("C:\\zzz")).is_empty());
+}
+
+#[test]
 #[ignore = "P-4: jalankan di release: cargo test --release -p lega-core --test search -- --ignored p4"]
 fn p4_cari_sejuta_nama_di_bawah_1_detik() {
     const N: usize = 1_000_000;
@@ -246,19 +328,22 @@ fn p4_cari_sejuta_nama_di_bawah_1_detik() {
             i,
             ekst[i % ekst.len()]
         );
+        // ~5% nama beraksen/CJK; tepat 5.000 ZETA polos + 5.000 "Zéta" beraksen (10.000 hit).
+        let nama = match i % 200 {
+            7 => format!("ZETA_{nama}"),
+            43 => format!("Zéta_{nama}"),
+            m if m % 20 == 3 => format!("{}_{nama}", if i % 40 == 3 { "Résumé" } else { "日本語メモ" }),
+            _ => nama,
+        };
         let is_dir = i % 50 == 0 && i > 0;
         nodes.push(node(&nama, Some(parent), is_dir, 1));
     }
-    // Sisipkan beberapa target yang harus ditemukan.
-    nodes.push(node("ZETA_notulen.docx", Some(0), false, 1));
-    nodes.push(node("ze-ta_rekap.xlsx", Some(0), false, 1));
-    nodes.push(node("zetta.pdf", Some(0), false, 1));
     let t = Tree::from_nodes(PathBuf::from("C:\\sintetis"), nodes, vec![]);
     let o = opts();
     let mulai = Instant::now();
     let hits = search_names(&[&t], "zeta", &o);
     let dt = mulai.elapsed();
     eprintln!("P-4: {} nama, {} hit, {:?}", t.nodes.len(), hits.len(), dt);
-    assert_eq!(hits.len(), 3);
+    assert_eq!(hits.len(), 10_000);
     assert!(dt.as_secs_f64() <= 1.0, "terlalu lambat: {dt:?}");
 }

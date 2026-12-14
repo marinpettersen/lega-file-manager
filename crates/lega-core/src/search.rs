@@ -3,18 +3,22 @@
 //! Hanya membaca nama di memori; tidak menyentuh disk. Pencarian isi arsip (kelompok
 //! `Arsip`, R-21) ditambahkan di modul `archive` (Tugas 12): di sini `archive_hits` selalu 0.
 //!
-//! Penilaian (R-20), setelah [`normalize`] (NFD, tanda gabung dibuang, huruf kecil):
+//! Penilaian (R-20), setelah [`normalize`] (lihat di sana untuk aturan aksen dan huruf kecil):
 //! 1. nama mengandung kata kunci: `Nama`, skor 1,0;
-//! 2. (a) nama tanpa pemisah mengandung kata kunci tanpa pemisah: `Mirip`, skor 0,95;
+//! 2. (a) nama tanpa pemisah mengandung kata kunci tanpa pemisah: skor 0,95;
 //! 3. (b) Jaro-Winkler tertinggi antara kata kunci dan tiap token atau gabungan dua token
-//!    bersebelahan; `Mirip` bila >= 0,85 (skor dijepit < 1,0).
+//!    bersebelahan, dihitung bila >= 0,85.
 //!
-//! Pemisah = karakter non-alfanumerik setelah normalisasi. Untuk file, ekstensi terakhir
+//! Hasil `Mirip` memakai nilai tertinggi dari (a) dan (b), dijepit < 1,0.
+//!
+//! Pemisah = karakter non-alfanumerik setelah normalisasi. Token (b) juga dipecah di batas
+//! camelCase pada teks yang huruf besar-kecilnya masih utuh: huruf kecil/angka diikuti huruf
+//! besar, dan huruf besar yang diikuti huruf besar+kecil (`HTMLParser` = `html`, `parser`). Untuk file, ekstensi terakhir
 //! dibuang dulu agar ".pdf" tidak memengaruhi skor. Kata kunci < 3 karakter hanya
 //! memakai kecocokan `Nama` (tanpa fuzzy, mencegah derau). Pada (b) hanya token yang
 //! panjangnya dalam +-max(2, panjang_kata_kunci / 3) yang dibandingkan.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use serde::Serialize;
@@ -75,22 +79,94 @@ const SKOR_PEMISAH_DIBUANG: f32 = 0.95;
 const SKOR_MIRIP_MAKS: f32 = 0.999;
 const PANJANG_MIN_FUZZY: usize = 3;
 
-/// NFD, buang tanda gabung (aksen), huruf kecil.
+/// Normalisasi untuk pencocokan: NFD, buang tanda gabung (aksen) hanya bila huruf dasarnya
+/// Latin, Yunani, atau Sirilik, huruf kecil, lalu NFC.
+///
+/// Alasan: membuang semua tanda gabung membuat `が` sama dengan `か` (dakuten dibuang) dan
+/// NFD memecah suku kata Hangul jadi jamo sehingga `하` cocok dengan `학`. Dengan aturan ini
+/// tanda pada aksara lain tetap, dan NFC menyusun kembali Hangul. Catatan yang diketahui:
+/// huruf lebar penuh (`ＺＥＴＡ`) tidak disamakan dengan ASCII (tanpa NFKD); `ı` (i tanpa titik)
+/// tidak sama dengan `i`, sedangkan `İ` menjadi `i`.
 pub fn normalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    normalize_into(s, &mut out);
+    fold_into(s, &mut out, true);
     out
 }
 
-fn normalize_into(s: &str, out: &mut String) {
+fn aksara_beraksen(c: char) -> bool {
+    matches!(c,
+        'A'..='Z' | 'a'..='z'
+        | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}'
+        | '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}'
+        | '\u{0400}'..='\u{052F}')
+}
+
+/// Seperti [`normalize`], dengan `lower = false` huruf besar-kecil dipertahankan (untuk camelCase).
+fn fold_into(s: &str, out: &mut String, lower: bool) {
     out.clear();
     if s.is_ascii() {
-        out.extend(s.bytes().map(|b| b.to_ascii_lowercase() as char));
-    } else {
-        for c in s.nfd().filter(|c| !is_combining_mark(*c)) {
-            out.extend(c.to_lowercase());
+        if lower {
+            out.extend(s.bytes().map(|b| b.to_ascii_lowercase() as char));
+        } else {
+            out.push_str(s);
+        }
+        return;
+    }
+    let mut tmp = String::with_capacity(s.len());
+    let mut buang = false; // tanda gabung dibuang bila huruf dasar sebelumnya beraksen
+    for c in s.nfd() {
+        if is_combining_mark(c) {
+            if !buang {
+                tmp.push(c);
+            }
+        } else {
+            buang = aksara_beraksen(c);
+            if lower {
+                tmp.extend(c.to_lowercase());
+            } else {
+                tmp.push(c);
+            }
         }
     }
+    out.extend(tmp.nfc());
+}
+
+/// Pecah di non-alfanumerik dan batas camelCase; `f` menerima potongan dengan huruf asli.
+fn camel_tokens(s: &str, mut f: impl FnMut(&str)) {
+    let mut start: Option<usize> = None;
+    let mut prev = ' ';
+    let mut it = s.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        if !c.is_alphanumeric() {
+            if let Some(st) = start.take() {
+                f(&s[st..i]);
+            }
+            continue;
+        }
+        match start {
+            None => start = Some(i),
+            Some(st) => {
+                let next_lower = it.peek().is_some_and(|&(_, n)| n.is_lowercase());
+                if c.is_uppercase() && (prev.is_lowercase() || prev.is_numeric() || (prev.is_uppercase() && next_lower)) {
+                    f(&s[st..i]);
+                    start = Some(i);
+                }
+            }
+        }
+        prev = c;
+    }
+    if let Some(st) = start {
+        f(&s[st..]);
+    }
+}
+
+/// Token nama (camelCase dan pemisah dipecah, huruf kecil), seperti yang dipakai (b).
+pub fn tokenize(s: &str) -> Vec<String> {
+    let mut cased = String::new();
+    fold_into(s, &mut cased, false);
+    let mut v = Vec::new();
+    camel_tokens(&cased, |t| v.push(t.chars().flat_map(char::to_lowercase).collect()));
+    v
 }
 
 /// Kata kunci yang sudah dinormalisasi sekali.
@@ -101,6 +177,8 @@ struct Kw {
     /// Jumlah karakter `norm` (kata kunci kurang dari 3 karakter tidak di-fuzzy).
     nchars: usize,
     nstripped: usize,
+    /// Mengandung titik: dicocokkan juga terhadap nama lengkap beserta ekstensinya.
+    titik: bool,
 }
 
 impl Kw {
@@ -110,7 +188,7 @@ impl Kw {
             return None;
         }
         let stripped: String = norm.chars().filter(|c| c.is_alphanumeric()).collect();
-        Some(Kw { nchars: norm.chars().count(), nstripped: stripped.chars().count(), norm, stripped })
+        Some(Kw { nchars: norm.chars().count(), nstripped: stripped.chars().count(), titik: norm.contains('.'), norm, stripped })
     }
 
     fn fuzzy_ok(&self) -> bool {
@@ -133,14 +211,25 @@ fn dasar(name: &str, is_dir: bool) -> &str {
 #[derive(Default)]
 struct Buf {
     norm: String,
+    cased: String,
     strip: String,
     join: String,
+    tok: String,
+    prev: String,
 }
 
 fn score(name: &str, is_dir: bool, kw: &Kw, fuzzy: bool, b: &mut Buf) -> Option<(MatchGroup, f32)> {
-    normalize_into(dasar(name, is_dir), &mut b.norm);
+    let stem = dasar(name, is_dir);
+    fold_into(stem, &mut b.norm, true);
     if b.norm.contains(kw.norm.as_str()) {
         return Some((MatchGroup::Nama, 1.0));
+    }
+    // Kata kunci bertitik (mis. "notulen.docx", ".pdf"): cocokkan juga dengan nama lengkap.
+    if kw.titik && stem.len() != name.len() {
+        fold_into(name, &mut b.strip, true);
+        if b.strip.contains(kw.norm.as_str()) {
+            return Some((MatchGroup::Nama, 1.0));
+        }
     }
     if !fuzzy || !kw.fuzzy_ok() {
         return None;
@@ -148,35 +237,40 @@ fn score(name: &str, is_dir: bool, kw: &Kw, fuzzy: bool, b: &mut Buf) -> Option<
     // (a) pemisah dibuang.
     b.strip.clear();
     b.strip.extend(b.norm.chars().filter(|c| c.is_alphanumeric()));
-    if b.strip.contains(kw.stripped.as_str()) {
-        return Some((MatchGroup::Mirip, SKOR_PEMISAH_DIBUANG));
-    }
-    // (b) Jaro-Winkler atas token dan gabungan dua token bersebelahan.
+    let skor_a = if b.strip.contains(kw.stripped.as_str()) { SKOR_PEMISAH_DIBUANG } else { 0.0 };
+    // (b) Jaro-Winkler atas token (camelCase dipecah) dan gabungan dua token bersebelahan.
+    fold_into(stem, &mut b.cased, false);
+    let Buf { cased, join, tok, prev, .. } = b;
     let toleransi = 2.max(kw.nstripped / 3);
     let dekat = |n: usize| n.abs_diff(kw.nstripped) <= toleransi;
+    // Gabungan token yang persis sama dengan kata kunci = kecocokan (a): 0,95, bukan 1,0.
+    let nilai = |j: f64| if j >= 1.0 { f64::from(SKOR_PEMISAH_DIBUANG) } else { j };
     let mut terbaik = 0.0f64;
-    let mut prev: Option<&str> = None;
     let mut prev_len = 0usize;
-    for tok in b.norm.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
+    let mut ada_prev = false;
+    camel_tokens(cased, |t| {
+        tok.clear();
+        tok.extend(t.chars().flat_map(char::to_lowercase));
         let len = if tok.is_ascii() { tok.len() } else { tok.chars().count() };
         if dekat(len) {
-            terbaik = terbaik.max(strsim::jaro_winkler(tok, &kw.stripped));
+            terbaik = terbaik.max(nilai(strsim::jaro_winkler(tok, &kw.stripped)));
         }
-        if let Some(p) = prev
-            && dekat(prev_len + len)
-        {
-            b.join.clear();
-            b.join.push_str(p);
-            b.join.push_str(tok);
-            terbaik = terbaik.max(strsim::jaro_winkler(&b.join, &kw.stripped));
+        if ada_prev && dekat(prev_len + len) {
+            join.clear();
+            join.push_str(prev);
+            join.push_str(tok);
+            terbaik = terbaik.max(nilai(strsim::jaro_winkler(join, &kw.stripped)));
         }
-        prev = Some(tok);
+        std::mem::swap(prev, tok);
         prev_len = len;
+        ada_prev = true;
+    });
+    let skor_b = if terbaik >= AMBANG_MIRIP { terbaik as f32 } else { 0.0 };
+    let skor = skor_a.max(skor_b);
+    if skor == 0.0 {
+        return None;
     }
-    if terbaik >= AMBANG_MIRIP {
-        return Some((MatchGroup::Mirip, (terbaik as f32).min(SKOR_MIRIP_MAKS)));
-    }
-    None
+    Some((MatchGroup::Mirip, skor.min(SKOR_MIRIP_MAKS)))
 }
 
 /// Nilai nama (diperlakukan sebagai file: ekstensi terakhir diabaikan) terhadap kata kunci.
@@ -200,7 +294,7 @@ pub fn search_names(trees: &[&Tree], kw: &str, o: &SearchOpts) -> Vec<Hit> {
     let mut mentah: Vec<(usize, NodeId, MatchGroup, f32)> = Vec::new();
     for (ti, t) in trees.iter().enumerate() {
         if let Some(drives) = &o.drives
-            && !drives.iter().any(|d| t.root_path.starts_with(d))
+            && !drives.iter().any(|d| mulai_dengan(&t.root_path, d))
         {
             continue;
         }
@@ -253,4 +347,12 @@ pub fn search_names(trees: &[&Tree], kw: &str, o: &SearchOpts) -> Vec<Hit> {
             .then_with(|| a.path.cmp(&b.path))
     });
     hits
+}
+
+/// `path` diawali `awal`, per komponen dan tanpa membedakan huruf besar-kecil (drive `d:\\` = `D:\\`).
+fn mulai_dengan(path: &Path, awal: &Path) -> bool {
+    let mut p = path.components();
+    awal.components().all(|a| {
+        p.next().is_some_and(|c| c.as_os_str().to_string_lossy().to_lowercase() == a.as_os_str().to_string_lossy().to_lowercase())
+    })
 }

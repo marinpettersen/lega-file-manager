@@ -10,9 +10,15 @@ Entri terbaru di atas.
   - `normalize`: NFD, buang tanda gabung, huruf kecil (jalur cepat ASCII). Pemisah = karakter non-alfanumerik setelah normalisasi. File: ekstensi terakhir dibuang sebelum dinilai (".gitignore" tetap utuh); folder tidak.
   - Skor: substring = Nama 1,0; (a) pemisah dibuang = Mirip 0,95; (b) Jaro-Winkler maks atas token dan gabungan dua token bersebelahan, >= 0,85, dijepit 0,999. Kata kunci kosong = tanpa hasil; < 3 karakter = hanya Nama.
   - Pagar derau pada (b): hanya token/gabungan dengan panjang dalam +-max(2, panjang_kata_kunci/3). Contoh: "lap" tidak cocok dengan "laporan".
-  - Batas yang diketahui: token dipecah dari teks yang sudah huruf kecil, jadi batas camelCase (R-20 b) belum dipakai ("zetaDashboard" tetap Nama lewat substring, tetapi "reKapitulasi" tidak terpecah). Mengikuti keputusan pengendali: definisi normalize yang sama untuk tokenisasi.
   - `search_names`: akar, node terhapus, dan tautan dilewati; filter jenis dan drive (`root_path.starts_with`); rayon `map_init` dengan buffer per thread (tanpa alokasi per node); `path_of` hanya untuk yang cocok; urut kelompok, skor menurun, path. Folder yang cocok tidak diperluas. `Hit.tree_idx` ditambahkan (NodeId hanya unik per pohon).
-- **Verifikasi:** `cargo test -p lega-core` lulus semua, clippy bersih. P-4 (release, 1.000.004 nama, fuzzy menyala): 217 ms (batas 1 detik). Bukti gagal: test ditulis sebelum modul ada (kompilasi gagal: `lega_core::search` tidak ditemukan). Mutasi (dikembalikan), tiap-tiapnya menggagalkan test: skor (a) 1,0; pagar derau dimatikan; `relevant` selalu true; ekstensi ikut dinilai; node terhapus tidak dilewati; tautan tidak dilewati; aksen tidak dibuang. Menghapus jalur cepat ASCII tidak mengubah hasil (hanya kecepatan).
+- **Verifikasi (putaran awal):** `cargo test -p lega-core` lulus semua, clippy bersih. P-4 (release, 1.000.004 nama, fuzzy menyala): 217 ms (batas 1 detik). Bukti gagal: test ditulis sebelum modul ada (kompilasi gagal: `lega_core::search` tidak ditemukan). Mutasi (dikembalikan), tiap-tiapnya menggagalkan test: skor (a) 1,0; pagar derau dimatikan; `relevant` selalu true; ekstensi ikut dinilai; node terhapus tidak dilewati; tautan tidak dilewati; aksen tidak dibuang. Menghapus jalur cepat ASCII tidak mengubah hasil (hanya kecepatan).
+- **Putaran perbaikan 1 (SPEC menang atas keputusan awal):**
+  1. R-20(b): token dipecah di batas camelCase (huruf kecil/angka lalu huruf besar; `HTMLParser` = `html`, `parser`) pada teks berhuruf asli, hanya di jalur fuzzy; `tokenize` diekspor untuk uji.
+  2. R-20: skor Mirip = maks((a) 0,95, (b) JW), dijepit 0,999. Gabungan token yang persis sama dengan kata kunci dihitung 0,95 (sama dengan (a)), bukan 1,0, agar `ze-ta_rekap` tetap 95%.
+  3. Pelipatan Unicode: tanda gabung dibuang hanya bila huruf dasarnya Latin/Yunani/Sirilik, lalu NFC. `하` tidak lagi cocok `학`, `が` tidak cocok `か`; `Zéta` tetap cocok `zeta`. Lebar penuh tidak disamakan dengan ASCII (tanpa NFKD); `İ` menjadi `i`, `ı` tetap berbeda.
+  4. Kata kunci bertitik juga dicocokkan dengan nama lengkap (`.pdf`, `notulen.docx`).
+  5. Drive dibandingkan per komponen tanpa membedakan huruf besar-kecil. P-4 diperkuat: ~5% nama beraksen/CJK, 10.000 hit tepat.
+  - **Verifikasi:** mutasi (dikembalikan) menggagalkan test: camelCase mati, aturan huruf-besar-beruntun mati, (a)-lalu-berhenti, buang semua tanda gabung, tanpa NFC, kata kunci bertitik mati, drive sensitif huruf. P-4 release: lihat laporan.
 
 ## 2026-12-14 — Duplikat: putaran perbaikan 1 (Tugas 10)
 - **Apa:**

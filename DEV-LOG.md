@@ -2,6 +2,14 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Drive dan Recycle Bin: putaran perbaikan 2 (Tugas 7)
+- **Apa:**
+  - `SHQueryRecycleBinW` gagal tidak lagi jadi `(0, 0)` ("bin kosong"). Helper murni `bin_usage` mengembalikan `(size, items, query_failed)`; `RecycleInfo.query_failed` (Serialize) baru, `recycle_batch_ok` menolak bila true. Dipilih flag, bukan sentinel `u64::MAX`, supaya UI tidak menampilkan angka palsu: Tugas 15/18 menampilkan "Tidak tersedia" bila `query_failed` (R-U5).
+  - `recycle_batch_ok` dengan `max_bytes: None` kini menolak (gagal tertutup). Konflik dengan brief: kasus `max_bytes None -> true` diubah jadi `false`.
+  - `recycle_capacity_ok` ditandai `#[deprecated]` (pakai `recycle_batch_ok` per drive); test memakai `#![allow(deprecated)]`.
+- **ID spec:** R-28a, AC-17a.
+- **Verifikasi:** 11 test `drives` lulus, `cargo test -p lega-core` dan clippy bersih. Mutasi (dikembalikan), tiap satu menggagalkan test: `bin_usage` error jadi `query_failed=false`; flag `query_failed` diabaikan; `None` jadi true.
+
 ## 2026-12-14 — Drive dan Recycle Bin: putaran perbaikan 1 (Tugas 7)
 - **Apa:**
   - `recycle_batch_ok(total, info)`: tolak bila tidak didukung, nuke, atau `total + info.size > max_bytes` (saturating). `recycle_capacity_ok(f, info)` kini alias-nya.

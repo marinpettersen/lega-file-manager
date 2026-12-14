@@ -29,6 +29,10 @@ pub struct RecycleInfo {
     pub max_bytes: Option<u64>,
     /// "Jangan pindahkan file ke Recycle Bin" aktif: Windows menghapus permanen.
     pub nuke_on_delete: bool,
+    /// Kueri `SHQueryRecycleBinW` gagal: isi bin tidak diketahui, jadi `size`/`items`
+    /// (0) TIDAK boleh dipercaya. `recycle_batch_ok` menolak. UI menampilkan
+    /// "Tidak tersedia" (R-U5).
+    pub query_failed: bool,
 }
 
 /// Satu drive untuk pemilih drive (R-1).
@@ -89,16 +93,28 @@ pub fn recycle_max_bytes(total: u64, max_mb: Option<u32>) -> u64 {
 /// "Kosongkan Recycle Bin dulu". Panggil SEKALI per drive dengan total batch, jangan
 /// per file dalam loop (itu mengabaikan penjumlahan antar file).
 pub fn recycle_batch_ok(total: u64, info: &RecycleInfo) -> bool {
-    if !info.supported || info.nuke_on_delete {
+    if !info.supported || info.nuke_on_delete || info.query_failed {
         return false;
     }
     match info.max_bytes {
         Some(max) => total.saturating_add(info.size) <= max,
-        None => true,
+        // Tidak diketahui: gagal tertutup (produksi tidak pernah menghasilkan None).
+        None => false,
     }
 }
 
-/// Satu file saja; alias `recycle_batch_ok(file_size, info)`.
+/// Ubah hasil `SHQueryRecycleBinW` menjadi `(size, items, query_failed)`. Gagal tertutup:
+/// error ditandai `query_failed` (bukan 0/0 yang terbaca "bin kosong"); size/items tetap
+/// 0 supaya UI tidak menampilkan sentinel.
+pub fn bin_usage(r: Result<(i64, i64), ()>) -> (u64, u64, bool) {
+    match r {
+        Ok((size, items)) => (size.max(0) as u64, items.max(0) as u64, false),
+        Err(()) => (0, 0, true),
+    }
+}
+
+/// Satu file saja; alias `recycle_batch_ok(file_size, info)`. Jangan dipakai dalam loop.
+#[deprecated(note = "pakai recycle_batch_ok per drive")]
 pub fn recycle_capacity_ok(file_size: u64, info: &RecycleInfo) -> bool {
     recycle_batch_ok(file_size, info)
 }
@@ -255,7 +271,7 @@ mod win {
         let recycle = if supported {
             recycle_info(&w, total)
         } else {
-            RecycleInfo { supported: false, size: 0, items: 0, max_bytes: None, nuke_on_delete: false }
+            RecycleInfo { supported: false, size: 0, items: 0, max_bytes: None, nuke_on_delete: false, query_failed: false }
         };
 
         Some(DriveInfo {
@@ -272,10 +288,11 @@ mod win {
     fn recycle_info(root_w: &[u16], total: u64) -> RecycleInfo {
         let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
         // SAFETY: root_w nul-terminated; q.cbSize terisi. Hanya membaca.
-        let (size, items) = match unsafe { SHQueryRecycleBinW(PCWSTR(root_w.as_ptr()), &mut q) } {
-            Ok(()) => (q.i64Size.max(0) as u64, q.i64NumItems.max(0) as u64),
-            Err(_) => (0, 0),
-        };
+        let (size, items, query_failed) =
+            bin_usage(match unsafe { SHQueryRecycleBinW(PCWSTR(root_w.as_ptr()), &mut q) } {
+                Ok(()) => Ok((q.i64Size, q.i64NumItems)),
+                Err(_) => Err(()),
+            });
 
         const POL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer";
         let key = volume_guid_key(root_w);
@@ -306,6 +323,7 @@ mod win {
             items,
             max_bytes,
             nuke_on_delete,
+            query_failed,
         }
     }
 

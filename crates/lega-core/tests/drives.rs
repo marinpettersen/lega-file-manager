@@ -1,10 +1,11 @@
+#![allow(deprecated)]
 use lega_core::drives::{
-    RecycleRegistry, RegVal, bitbucket_key_from_volume_name, combine_recycle_registry, recycle_batch_ok,
+    RecycleRegistry, RegVal, bitbucket_key_from_volume_name, combine_recycle_registry, recycle_batch_ok, bin_usage,
     DriveKind, RecycleInfo, recycle_capacity_ok, recycle_max_bytes, recycle_supported,
 };
 
 fn info(supported: bool, size: u64, max: Option<u64>, nuke: bool) -> RecycleInfo {
-    RecycleInfo { supported, size, items: 0, max_bytes: max, nuke_on_delete: nuke }
+    RecycleInfo { supported, size, items: 0, max_bytes: max, nuke_on_delete: nuke, query_failed: false }
 }
 
 #[test]
@@ -17,8 +18,8 @@ fn r28a_ac17a_kapasitas_recycle_bin() {
     // Batas kapasitas.
     assert!(!recycle_capacity_ok(101, &info(true, 0, Some(100), false)));
     assert!(recycle_capacity_ok(100, &info(true, 0, Some(100), false)));
-    // Tanpa batas (hanya kasus uji murni).
-    assert!(recycle_capacity_ok(u64::MAX, &info(true, 0, None, false)));
+    // Batas tidak diketahui (None): gagal tertutup. Berubah dari brief (dulu true).
+    assert!(!recycle_capacity_ok(1, &info(true, 0, None, false)));
     // Bin sudah berisi: 60 + 80 > 100 akan menggusur item lama secara permanen. Ditolak
     // (berubah dari putaran 1, yang mengizinkannya).
     assert!(!recycle_capacity_ok(60, &info(true, 80, Some(100), false)));
@@ -165,4 +166,17 @@ fn r28a_ac17a_kunci_registry_dari_nama_volume() {
     for bad in ["", "C:\\", "\\\\?\\Volume{}\\", "\\\\?\\Volume{zz}\\", "\\\\?\\Volume0a1b\\", "\\\\?\\Volume{abc\\", "Volume{abc}"] {
         assert_eq!(bitbucket_key_from_volume_name(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn r28a_ac17a_kueri_bin_gagal_tertutup() {
+    assert_eq!(bin_usage(Ok((500, 3))), (500, 3, false));
+    assert_eq!(bin_usage(Ok((-1, -1))), (0, 0, false));
+    // Gagal: ditandai, bukan "bin kosong" yang diam-diam lolos.
+    assert_eq!(bin_usage(Err(())), (0, 0, true));
+    let mut i = info(true, 0, Some(100), false);
+    assert!(recycle_batch_ok(10, &i));
+    i.query_failed = true;
+    assert!(!recycle_batch_ok(10, &i));
+    assert!(!recycle_batch_ok(0, &i));
 }

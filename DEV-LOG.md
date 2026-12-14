@@ -2,6 +2,21 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Area terlindungi (Tugas 5)
+- **Apa:** `crates/lega-core/src/protect.rs`: `ProtectCtx` (`from_env`) dan `is_protected(path, ctx)`, diekspor dari `lib.rs`. Test di `tests/protect.rs` (9 test, semua bernama `r12_ac7_*`).
+- **Kenapa:** penjaga backend R-12. Tugas hapus, pindah, dan File Besar memanggilnya dan menolak apa pun yang ditandai.
+- **ID spec:** R-12 dan AC-7 dikeluarkan dari `PENDING` karena nama test memuat `ac7`. Catatan: sisi AC-7 "command hapus dan pindah menolak" baru terbukti saat Tugas 8 dan 9; di sana test command wajib memanggil `is_protected` dan memakai nama yang memuat `ac7` juga.
+- **Keputusan:**
+  - Perbandingan per komponen, huruf kecil Unicode, `/` jadi `\`, separator ganda dan akhir diabaikan, awalan `\\?\` diterima, `\\?\UNC\` dan `\\server\share` dibaca sebagai root UNC. Normalisasi leksikal saja, tanpa `canonicalize` (tidak menyentuh disk). `..` dihitung terhadap komponen sebelumnya dan tidak bisa naik di atas root.
+  - Path yang tidak bisa diurai (kosong, relatif, `D:foo`, `\\.\`, `\\?\Volume{..}`, UNC tanpa share) dianggap **terlindungi** (gagal aman).
+  - Tambahan di atas daftar minimum: titik/spasi di ujung nama dan stream `::$DATA` dibuang sebelum dicocokkan (cara Win32 membaca nama); nama pendek 8.3 di root drive sistem (`PROGRA~1`, `WINDOW~1`) dan di bawah `Users` (`LAIN~1`) ditolak karena tidak bisa diterjemahkan tanpa membaca disk (bisa menolak berlebihan, tidak pernah meloloskan); folder `Users` sendiri, `$WINDOWS.~WS`, `$WinREAgent`, `Documents and Settings`, `Config.Msi`.
+  - Profil pengguna aktif (`X:\Users\Saya`) terlindungi utuh, isinya tidak. Anak root drive tidak terlindungi kecuali terdaftar; `.lega-karantina` sengaja tidak terlindungi.
+  - `from_env` tanpa `USERPROFILE`: profil kosong, sehingga semua profil terlindungi.
+- **Verifikasi:**
+  - RED: dengan `is_protected` diganti `return false`, 8 dari 9 test gagal (hanya test `anak_root_drive` lulus, karena memang mengharapkan false).
+  - GREEN: 9 test `protect` lulus; `cargo test -p lega-core` lulus semua (category 3, protect 9, scan 11, spec_trace 4). `cargo clippy` bersih untuk protect.
+  - Uji mutasi (dikembalikan sesudahnya): `..` tidak dihitung, test titik-titik gagal; profil aktif tidak dilindungi utuh, 5 test gagal; aturan profil lain/Users dimatikan, 5 test gagal.
+
 ## 2026-12-14 — Pemindai paralel + pohon hasil (Tugas 3)
 - **Apa:** `crates/lega-core/src/tree.rs` (arena `Tree`/`Node`/`NodeId`, `Unreadable`, `children` sebagai irisan bersebelahan, `path_of`, `Tree::from_nodes`) dan `src/scan.rs` (`scan`, `ScanProgress`, `ScanError::{Cancelled, RootUnreadable}`). Test di `tests/scan.rs`, pembangun fixture sintetis di `tests/common/mod.rs`. Dependensi baru: `rayon`, `windows` 0.62 (fitur `Win32_Foundation`, `Win32_Storage_FileSystem`, hanya Windows; versi sama dengan yang sudah ditarik Tauri), `tempfile` (dev).
 - **Kenapa:** semua fitur berikutnya (Peta Disk, File Besar, duplikat, cari) membaca pohon ini.

@@ -2,6 +2,25 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Pemindai paralel + pohon hasil (Tugas 3)
+- **Apa:** `crates/lega-core/src/tree.rs` (arena `Tree`/`Node`/`NodeId`, `Unreadable`, `children` sebagai irisan bersebelahan, `path_of`, `Tree::from_nodes`) dan `src/scan.rs` (`scan`, `ScanProgress`, `ScanError::{Cancelled, RootUnreadable}`). Test di `tests/scan.rs`, pembangun fixture sintetis di `tests/common/mod.rs`. Dependensi baru: `rayon`, `windows` 0.62 (fitur `Win32_Foundation`, `Win32_Storage_FileSystem`, hanya Windows; versi sama dengan yang sudah ditarik Tauri), `tempfile` (dev).
+- **Kenapa:** semua fitur berikutnya (Peta Disk, File Besar, duplikat, cari) membaca pohon ini.
+- **ID spec:** R-2, R-3, R-4, R-5, AC-1, AC-2, AC-3 dikeluarkan dari `PENDING`. R-6 tetap `PENDING` (status aplikasi di `AppState`, Tugas 14). Sisi UI R-4/R-5 (ringkasan di kepala Peta Disk, tombol Batalkan/Esc, bilah progres) dibangun di tugas UI.
+- **Keputusan:**
+  - Penelusuran memakai `std::fs::read_dir` per folder di pool `rayon`, bukan `jwalk`: metadata `jwalk` diambil lewat `symlink_metadata`, yang di Windows membuka handle per file, sedangkan `DirEntry::metadata` di std memakai data `FindNextFileW` tanpa membuka file (P-1). Path dibaca dalam bentuk verbatim `\\?\`; `root_path`, `Unreadable.path`, dan `ScanProgress.current` disimpan dalam bentuk biasa.
+  - Semua reparse point (`FILE_ATTRIBUTE_REPARSE_POINT`) dan symlink menjadi node `link = true`, ukuran 0, tidak ditelusuri.
+  - **Deviasi yang perlu persetujuan pemilik (usul catatan SPEC §13):** dedup hardlink (R-3) hanya untuk file ≥ 1 MiB; hardlink yang lebih kecil dihitung per tautan. Alasannya: membaca file ID butuh membuka handle per file. Tautan kedua dan seterusnya mendapat `size = 0`.
+  - Waktu (`mtime`, `created`) dalam detik Unix; `i64::MIN` (`WAKTU_TIDAK_DIKETAHUI`) berarti tidak diketahui dan harus tampil "Tidak tersedia".
+  - Folder tak terbaca: node tetap ada dengan `unreadable = true` (ukuran = bagian yang terbaca), dan masuk `tree.unreadable` dengan alasan "Akses ditolak", "Sedang dipakai", atau teks galat OS.
+  - Kategori folder = kategori dengan byte terbanyak (`[u64; 6]` per folder saat agregasi); seri dimenangkan urutan enum, folder kosong = Lainnya.
+  - Progres dipanggil dari thread pemanggil: sekali di awal, paling sering tiap 100 ms, dan sekali di akhir. Pembatalan dicek per folder dan tiap 1.024 entri dalam folder besar.
+- **Verifikasi:**
+  - RED: dengan `scan` stub (selalu `Err(Cancelled)`), `cargo test -p lega-core --test scan` gagal 6 dari 7 test.
+  - GREEN: 7 test `scan` lulus; `cargo test -p lega-core` lulus semua (category 3, scan 7, spec_trace 4). Test icacls benar-benar memblokir `read_dir` di mesin ini (tidak masuk cabang "LEWATI").
+  - Uji mutasi (masing-masing dikembalikan sesudahnya): tanpa dedup hardlink → `r3_ac1_hardlink_dihitung_sekali` gagal; tanpa membaca file ID → test yang sama gagal; cek reparse point dimatikan → `r2_ac1_junction_tidak_diikuti` gagal; tanda `unreadable` dihapus → `r4_ac2_folder_tak_terbaca_dicatat` gagal; pembatalan diabaikan → `r5_ac3_batal` gagal.
+  - Ukur kasar (build release, tidak di-commit): memindai `C:\Windows` (325.646 node) selesai 16,7 detik, 146 panggilan progres (sekitar tiap 114 ms).
+  - Tidak ada UI.
+
 ## 2026-12-14 — Kategori file (Tugas 2)
 - **Apa:** `crates/lega-core/src/category.rs` dengan `Category` (serde huruf kecil), `FileKind`, `category_of`, `file_kind_of`; satu tabel ekstensi huruf kecil, ekstensi ganda `tar.gz/xz/bz2/zst` dicek lebih dulu. Ditambah dependensi `serde` (derive) dan `serde_json` (dev).
 - **Kenapa:** warna petak peta disk dan filter File Besar/pratinjau butuh pemetaan ekstensi yang satu tempat (R-9).

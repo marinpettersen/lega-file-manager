@@ -341,6 +341,11 @@ Penghapusannya tetap lewat R-28 sampai R-35.
 
 - Layar 9: toast setelah hapus diganti dari "4,2 GB dibebaskan" menjadi "4,2 GB dipindahkan ke Recycle Bin" (R-30). Info Recycle Bin per drive dan tombol "Kosongkan Recycle Bin" (R-31a) belum digambar di Figma. Letaknya: di bawah setiap drive di sisi kiri, dan di kepala halaman Riwayat.
 
+### Deviasi dari aturan (disetujui pemilik, 2026-12-14)
+- **R-3 (hardlink):** deteksi hardlink hanya dilakukan untuk file berukuran ≥ 1 MiB. Hardlink ke file yang lebih kecil bisa terhitung lebih dari sekali, dengan selisih paling beberapa KB. Alasannya: membuka handle untuk setiap file akan memperlambat pindaian jauh melebihi target P-1.
+- **R-3 (placeholder cloud):** file OneDrive yang hanya tersimpan online dihitung 0 B, karena tidak memakai ruang di disk lokal. Yang dimaksud adalah file dengan atribut `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN`, atau `OFFLINE`. File tetap masuk jumlah file, dan foldernya tetap ditelusuri. File yang sudah diunduh tetap dihitung dengan ukuran logisnya.
+- **R-2 (reparse point):** tautan yang tidak diikuti adalah reparse point jenis *name surrogate*, yaitu symlink, junction, dan mount point. Reparse point lain, seperti placeholder cloud dan dedup, dipindai seperti biasa.
+
 ## 14. Diserahkan ke builder
 
 - Struktur modul internal `lega-core`, nama command dan event Tauri, serta pustaka spesifik (misalnya `zip`, `sevenz-rust`, `tar` + `flate2`, `calamine`, `trash`, `windows` crate), asalkan memenuhi aturan di atas.

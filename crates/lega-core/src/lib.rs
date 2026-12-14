@@ -4,6 +4,7 @@
 pub mod category;
 pub mod drives;
 pub mod journal;
+pub mod ops;
 pub mod protect;
 pub mod scan;
 pub mod tree;

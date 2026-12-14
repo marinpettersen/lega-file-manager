@@ -439,7 +439,7 @@ fn atribut(_md: &Metadata) -> u32 {
 
 /// (mtime, created) dalam detik Unix; `i64::MIN` bila tidak diketahui.
 #[cfg(windows)]
-fn waktu(md: &Metadata) -> (i64, i64) {
+pub(crate) fn waktu(md: &Metadata) -> (i64, i64) {
     use std::os::windows::fs::MetadataExt;
     fn unix(ft: u64) -> i64 {
         if ft == 0 {
@@ -452,7 +452,7 @@ fn waktu(md: &Metadata) -> (i64, i64) {
 }
 
 #[cfg(not(windows))]
-fn waktu(md: &Metadata) -> (i64, i64) {
+pub(crate) fn waktu(md: &Metadata) -> (i64, i64) {
     fn unix(t: io::Result<std::time::SystemTime>) -> i64 {
         t.ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())

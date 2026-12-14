@@ -1,0 +1,447 @@
+//! Hapus aman: Recycle Bin, karantina, kosongkan, urungkan (R-12, R-28, R-28a, R-31,
+//! R-31a, R-32, R-33, R-34, AC-7, AC-16, AC-17, AC-17a).
+//!
+//! Semua fixture sintetis di folder sementara. Test non-`#[ignore]` TIDAK menyentuh
+//! Recycle Bin asli: jalur recycle hanya diuji sampai gerbang (terlindungi, kapasitas),
+//! dan karantina memakai `quarantine_in` dengan akar di folder sementara supaya tidak
+//! menulis ke root drive.
+
+mod common;
+
+use common::Fixture;
+use lega_core::drives::{DriveInfo, DriveKind, RecycleInfo};
+use lega_core::ops::delete::{delete_to_recycle, empty_quarantine, mark_recycle_emptied, quarantine, quarantine_in, undo};
+use lega_core::ops::{OpError, SkipReason, Target, normalize_selection, restat};
+use lega_core::{Journal, OpItem, OpKind, OpStatus, ProtectCtx};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// 2000-02-29 03:04:05 UTC (hari kabisat, untuk menguji format waktu).
+const SEKARANG: i64 = 951_793_445;
+const TS: &str = "20000229-030405";
+
+/// Konteks dengan drive sistem palsu `Q:`: folder sementara di drive lain tidak terlindungi.
+fn ctx_bebas() -> ProtectCtx {
+    ProtectCtx::new(Path::new("Q:\\"), Path::new("Q:\\Windows"), Path::new("Q:\\Users\\uji"), Path::new("Q:\\Users"))
+}
+
+fn akar_drive(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Konteks yang menganggap `root` sebagai folder Windows: isinya terlindungi.
+fn ctx_terlindungi(root: &Path) -> ProtectCtx {
+    let drive = akar_drive(root);
+    ProtectCtx::new(&drive, root, &drive.join("Users").join("uji"), &drive.join("Users"))
+}
+
+fn drive_uji(root: &Path, max_bytes: Option<u64>) -> DriveInfo {
+    DriveInfo {
+        root: akar_drive(root),
+        label: String::new(),
+        kind: DriveKind::Lokal,
+        fs: "NTFS".into(),
+        total: 1 << 40,
+        free: 1 << 39,
+        recycle: RecycleInfo { supported: true, size: 0, items: 0, max_bytes, nuke_on_delete: false, query_failed: false },
+    }
+}
+
+fn target(p: &Path) -> Target {
+    Target::from_path(p).expect("target")
+}
+
+fn alasan(skipped: &[(PathBuf, SkipReason)], p: &Path) -> Option<SkipReason> {
+    skipped.iter().find(|(q, _)| q == p).map(|(_, r)| r.clone())
+}
+
+struct Uji {
+    fx: Fixture,
+    jdir: tempfile::TempDir,
+}
+
+impl Uji {
+    fn new() -> Uji {
+        Uji { fx: Fixture::new(), jdir: tempfile::tempdir().unwrap() }
+    }
+    fn journal(&self) -> Journal {
+        Journal::open(self.jdir.path()).unwrap()
+    }
+    fn karantina(&self) -> PathBuf {
+        self.fx.path().join(".lega-karantina")
+    }
+}
+
+#[test]
+fn r12_ac7_hapus_menolak_terlindungi() {
+    let u = Uji::new();
+    let a = u.fx.file("sub/a.txt", 10);
+    let j = u.journal();
+    let ctx = ctx_terlindungi(u.fx.path());
+    let drives = [drive_uji(u.fx.path(), Some(u64::MAX / 4))];
+    let r = delete_to_recycle(vec![target(&a)], &drives, &ctx, &j).unwrap();
+    assert_eq!(alasan(&r.skipped, &a), Some(SkipReason::Terlindungi));
+    assert!(r.done.is_empty());
+    assert_eq!(r.op_id, 0, "tidak ada yang dikerjakan, tidak ada entri riwayat");
+    assert!(a.exists(), "file terlindungi harus tetap ada");
+    assert!(j.list().unwrap().is_empty());
+}
+
+#[test]
+fn r12_ac7_karantina_menolak_terlindungi() {
+    let u = Uji::new();
+    let a = u.fx.file("sub/a.txt", 10);
+    let j = u.journal();
+    let ctx = ctx_terlindungi(u.fx.path());
+    for r in [
+        quarantine(vec![target(&a)], &ctx, &j, SEKARANG).unwrap(),
+        quarantine_in(vec![target(&a)], &ctx, &j, SEKARANG, u.fx.path()).unwrap(),
+    ] {
+        assert_eq!(alasan(&r.skipped, &a), Some(SkipReason::Terlindungi));
+        assert!(r.done.is_empty());
+    }
+    assert!(a.exists());
+    assert!(!u.karantina().exists());
+    assert!(j.list().unwrap().is_empty());
+}
+
+#[test]
+fn r32_ac17_karantina_dan_urungkan() {
+    let u = Uji::new();
+    let a = u.fx.file("sub/a.txt", 10);
+    let b = u.fx.file("b.txt", 7);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a), target(&b)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.bytes, 17);
+    let tujuan_a = u.karantina().join(TS).join("sub").join("a.txt");
+    assert!(!a.exists());
+    assert!(tujuan_a.exists(), "a harus ada di karantina: {}", tujuan_a.display());
+    assert!(u.karantina().join(TS).join("b.txt").exists());
+
+    let e = j.get(r.op_id).unwrap().unwrap();
+    assert_eq!(e.status, OpStatus::Selesai);
+    assert_eq!(e.kind, OpKind::Karantina { root: u.karantina().join(TS) });
+    assert!(e.items.iter().all(|i| i.ok));
+    assert!(e.items.iter().any(|i| i.from == a && i.to.as_deref() == Some(tujuan_a.as_path())));
+
+    let un = undo(r.op_id, &j).unwrap();
+    assert!(un.skipped.is_empty(), "{:?}", un.skipped);
+    assert!(un.renamed.is_empty());
+    assert_eq!(fs::read(&a).unwrap().len(), 10);
+    assert_eq!(fs::read(&b).unwrap().len(), 7);
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::Diurungkan);
+    assert!(!u.karantina().exists(), "folder karantina kosong dirapikan");
+
+    let lagi = undo(r.op_id, &j);
+    assert!(matches!(lagi, Err(OpError::TidakBisaDiurungkan(_))), "{lagi:?}");
+}
+
+#[test]
+fn r32_karantina_folder_waktu_bentrok_diberi_akhiran() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 3);
+    // Folder waktu yang sama sudah ada (operasi lain di detik yang sama): tidak dipakai bersama.
+    let lain = u.fx.file(&format!(".lega-karantina/{TS}/a.txt"), 99);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(fs::read(&lain).unwrap().len(), 99, "isi karantina lain tidak tertimpa");
+    let tujuan = u.karantina().join(format!("{TS} (2)")).join("a.txt");
+    assert_eq!(fs::read(&tujuan).unwrap().len(), 3);
+}
+
+#[test]
+fn r34_urungkan_karantina_path_asal_terisi_diberi_akhiran() {
+    let u = Uji::new();
+    let a = u.fx.file("sub/a.txt", 10);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert_eq!(r.done.len(), 1);
+    fs::write(&a, b"baru").unwrap();
+    let un = undo(r.op_id, &j).unwrap();
+    let kedua = u.fx.p("sub/a (2).txt");
+    assert_eq!(fs::read(&a).unwrap(), b"baru", "file baru di path asal tidak tertimpa");
+    assert_eq!(fs::read(&kedua).unwrap().len(), 10);
+    assert_eq!(un.renamed, vec![(a.clone(), kedua.clone())]);
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::Diurungkan);
+}
+
+#[test]
+fn r31_ac17_kosongkan_karantina() {
+    let u = Uji::new();
+    let a = u.fx.file("sub/a.txt", 10);
+    let d = u.fx.file("folder/dalam/c.bin", 5);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a), target(&u.fx.p("folder"))], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert!(!d.exists());
+
+    let bytes = empty_quarantine(r.op_id, &ctx_bebas(), &j).unwrap();
+    assert_eq!(bytes, 15);
+    assert!(!u.karantina().join(TS).exists(), "folder karantina operasi ini hilang");
+    assert!(!u.karantina().exists());
+    assert_eq!(
+        j.get(r.op_id).unwrap().unwrap().status,
+        OpStatus::TidakBisaDiurungkan { alasan: "Karantina sudah dikosongkan".into() }
+    );
+    assert!(matches!(undo(r.op_id, &j), Err(OpError::TidakBisaDiurungkan(_))));
+    assert!(empty_quarantine(r.op_id, &ctx_bebas(), &j).is_err(), "kosongkan dua kali ditolak");
+}
+
+#[test]
+fn r31_kosongkan_karantina_hanya_path_tercatat() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 4);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    // File yang tidak tercatat di entri ini (mis. ditaruh pengguna) tidak ikut dihapus.
+    let asing = u.fx.file(&format!(".lega-karantina/{TS}/asing.txt"), 6);
+    let bytes = empty_quarantine(r.op_id, &ctx_bebas(), &j).unwrap();
+    assert_eq!(bytes, 4);
+    assert!(asing.exists());
+    assert!(!u.karantina().join(TS).join("a.txt").exists());
+}
+
+#[test]
+fn r31_kosongkan_karantina_menolak_path_di_luar_karantina() {
+    // Entri riwayat yang rusak/diubah: `to` menunjuk ke luar karantina. Tidak boleh dihapus.
+    let u = Uji::new();
+    let korban = u.fx.file("penting.txt", 8);
+    let j = u.journal();
+    let root = u.karantina().join(TS);
+    let item = OpItem { from: u.fx.p("x.txt"), to: Some(korban.clone()), size: 8, ok: true, error: None };
+    let id = j.begin(OpKind::Karantina { root }, std::slice::from_ref(&item)).unwrap();
+    j.finish(id, vec![item], OpStatus::Selesai).unwrap();
+    let hasil = empty_quarantine(id, &ctx_bebas(), &j);
+    assert!(hasil.is_err(), "{hasil:?}");
+    assert!(korban.exists(), "path di luar karantina tidak boleh dihapus");
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::Selesai);
+}
+
+#[cfg(windows)]
+#[test]
+fn r31_kosongkan_karantina_tidak_mengikuti_junction() {
+    let u = Uji::new();
+    let penting = u.fx.file("luar/penting.txt", 12);
+    u.fx.file("d/isi.txt", 3);
+    u.fx.junction("d\\j", "luar");
+    assert!(u.fx.p("d/j/penting.txt").exists(), "junction terpasang");
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&u.fx.p("d"))], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let jq = u.karantina().join(TS).join("d").join("j");
+    assert!(jq.join("penting.txt").exists(), "junction ikut pindah sebagai tautan");
+
+    let bytes = empty_quarantine(r.op_id, &ctx_bebas(), &j).unwrap();
+    assert_eq!(bytes, 3, "isi target junction tidak dihitung");
+    assert!(fs::symlink_metadata(&jq).is_err(), "junction dihapus sebagai tautan");
+    assert_eq!(fs::read(&penting).unwrap().len(), 12, "isi target junction harus selamat");
+}
+
+#[test]
+fn r28a_ac17a_terlalu_besar_ditolak() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 10);
+    let j = u.journal();
+    let drives = [drive_uji(u.fx.path(), Some(1))];
+    let r = delete_to_recycle(vec![target(&a)], &drives, &ctx_bebas(), &j).unwrap();
+    assert_eq!(alasan(&r.skipped, &a), Some(SkipReason::TerlaluBesarUntukRecycleBin));
+    assert_eq!(SkipReason::TerlaluBesarUntukRecycleBin.to_string(), "Terlalu besar untuk Recycle Bin");
+    assert!(a.exists());
+    assert_eq!(r.op_id, 0);
+    assert!(j.list().unwrap().is_empty());
+}
+
+#[test]
+fn r28a_ac17a_drive_tidak_dikenal_atau_tanpa_bin_ditolak() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 10);
+    let j = u.journal();
+    let mut tanpa_bin = drive_uji(u.fx.path(), Some(u64::MAX / 4));
+    tanpa_bin.recycle.supported = false;
+    for drives in [vec![], vec![tanpa_bin]] {
+        let r = delete_to_recycle(vec![target(&a)], &drives, &ctx_bebas(), &j).unwrap();
+        assert_eq!(alasan(&r.skipped, &a), Some(SkipReason::TerlaluBesarUntukRecycleBin));
+    }
+    assert!(a.exists());
+}
+
+#[test]
+fn r28a_ac17a_kapasitas_dihitung_per_batch_bukan_per_file() {
+    // Tiap file lolos sendiri-sendiri (600.000 + margin 1 MiB <= 2.000.000), tapi berdua
+    // tidak: seluruh batch drive itu ditolak, tidak sebagian.
+    let u = Uji::new();
+    let a = u.fx.file("a.bin", 600_000);
+    let b = u.fx.file("b.bin", 600_000);
+    let j = u.journal();
+    let drives = [drive_uji(u.fx.path(), Some(2_000_000))];
+    let r = delete_to_recycle(vec![target(&a), target(&b)], &drives, &ctx_bebas(), &j).unwrap();
+    assert_eq!(r.skipped.len(), 2, "{:?}", r.skipped);
+    assert!(r.skipped.iter().all(|(_, s)| *s == SkipReason::TerlaluBesarUntukRecycleBin));
+    assert!(a.exists() && b.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn rf_file_terkunci_dilewati() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 5);
+    let b = u.fx.file("b.txt", 6);
+    let (ta, tb) = (target(&a), target(&b));
+    let _kunci = fs::OpenOptions::new().read(true).share_mode(0).open(&a).unwrap();
+    assert!(matches!(restat(&ta), Err(SkipReason::SedangDipakai(_))));
+    let j = u.journal();
+    let r = quarantine_in(vec![ta, tb], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    let s = alasan(&r.skipped, &a).expect("a dilewati");
+    assert!(matches!(s, SkipReason::SedangDipakai(_)), "{s:?}");
+    assert_eq!(s.to_string(), "Sedang dipakai aplikasi lain");
+    assert_eq!(r.done.len(), 1);
+    assert_eq!(r.done[0].from, b);
+    assert!(a.exists() && !b.exists());
+}
+
+#[test]
+fn rf_berubah_sejak_dipindai() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 5);
+    let b = u.fx.file("b.txt", 5);
+    let (ta, tb) = (target(&a), target(&b));
+    fs::write(&a, b"isi yang lebih panjang").unwrap(); // ukuran berubah
+    let f = fs::OpenOptions::new().write(true).open(&b).unwrap(); // hanya mtime berubah
+    f.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
+    drop(f);
+    assert_eq!(restat(&ta), Err(SkipReason::BerubahSejakDipindai));
+    assert_eq!(restat(&tb), Err(SkipReason::BerubahSejakDipindai));
+    assert_eq!(SkipReason::BerubahSejakDipindai.to_string(), "Berubah sejak dipindai");
+
+    let hilang = Target { path: u.fx.p("tidak-ada.txt"), size: 1, mtime: 0 };
+    assert_eq!(restat(&hilang), Err(SkipReason::Hilang));
+    assert_eq!(SkipReason::Hilang.to_string(), "File sudah tidak ada");
+
+    let j = u.journal();
+    let r = quarantine_in(vec![ta, tb, hilang], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    assert_eq!(r.skipped.len(), 3);
+    assert!(r.done.is_empty());
+    assert!(a.exists() && b.exists());
+}
+
+#[test]
+fn rf_seleksi_tumpang_tindih() {
+    let u = Uji::new();
+    let a = u.fx.file("d/a.txt", 1);
+    let d = u.fx.p("d");
+    let lain = u.fx.file("d2/x.txt", 1);
+    let besar = PathBuf::from(d.to_string_lossy().to_uppercase());
+    let out = normalize_selection(vec![target(&a), target(&d), target(&lain), target(&d), Target { path: besar.join("a.txt"), size: 1, mtime: 0 }]);
+    let paths: Vec<PathBuf> = out.into_iter().map(|t| t.path).collect();
+    assert_eq!(paths, vec![d, lain], "anak folder terpilih dan duplikat dibuang; `d2` bukan anak `d`");
+}
+
+#[test]
+fn r33_begin_gagal_tidak_menyentuh_apa_pun() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 5);
+    let j = u.journal();
+    // Riwayat tidak bisa ditulis: file riwayat diganti folder.
+    let _ = fs::remove_file(u.jdir.path().join("riwayat.jsonl"));
+    fs::create_dir(u.jdir.path().join("riwayat.jsonl")).unwrap();
+    let r = quarantine_in(vec![target(&a)], &ctx_bebas(), &j, SEKARANG, u.fx.path());
+    assert!(matches!(r, Err(OpError::Jurnal(_))), "{r:?}");
+    assert!(a.exists());
+    assert!(!u.karantina().exists(), "tidak ada folder karantina yang dibuat");
+    let drives = [drive_uji(u.fx.path(), Some(u64::MAX / 4))];
+    let r = delete_to_recycle(vec![target(&a)], &drives, &ctx_bebas(), &j);
+    assert!(matches!(r, Err(OpError::Jurnal(_))), "{r:?}");
+    assert!(a.exists());
+}
+
+#[test]
+fn r31a_tandai_entri_recycle_drive_itu_tidak_bisa_diurungkan() {
+    let u = Uji::new();
+    let j = u.journal();
+    let it = |p: &str| OpItem { from: PathBuf::from(p), to: None, size: 1, ok: true, error: None };
+    let c = j.begin(OpKind::Recycle, &[it("C:\\data\\a.txt")]).unwrap();
+    j.finish(c, vec![it("C:\\data\\a.txt")], OpStatus::Selesai).unwrap();
+    let d = j.begin(OpKind::Recycle, &[it("D:\\data\\b.txt")]).unwrap();
+    j.finish(d, vec![it("D:\\data\\b.txt")], OpStatus::Selesai).unwrap();
+    let sudah = j.begin(OpKind::Recycle, &[it("c:\\data\\x.txt")]).unwrap();
+    j.finish(sudah, vec![it("c:\\data\\x.txt")], OpStatus::Selesai).unwrap();
+    j.set_status(sudah, OpStatus::Diurungkan).unwrap();
+    let k = j.begin(OpKind::Karantina { root: PathBuf::from("C:\\.lega-karantina\\x") }, &[it("C:\\data\\k.txt")]).unwrap();
+    j.finish(k, vec![it("C:\\data\\k.txt")], OpStatus::Selesai).unwrap();
+
+    assert_eq!(mark_recycle_emptied(Path::new("c:\\"), &j).unwrap(), 1);
+    let dikosongkan = OpStatus::TidakBisaDiurungkan { alasan: "Recycle Bin sudah dikosongkan".into() };
+    assert_eq!(j.get(c).unwrap().unwrap().status, dikosongkan);
+    assert_eq!(j.get(d).unwrap().unwrap().status, OpStatus::Selesai, "drive lain tidak tersentuh");
+    assert_eq!(j.get(sudah).unwrap().unwrap().status, OpStatus::Diurungkan);
+    assert_eq!(j.get(k).unwrap().unwrap().status, OpStatus::Selesai, "karantina bukan Recycle Bin");
+}
+
+#[test]
+fn r34_urungkan_entri_tak_dikenal_atau_tak_bisa_jelas_ditolak() {
+    let u = Uji::new();
+    let j = u.journal();
+    assert!(matches!(undo(42, &j), Err(OpError::EntriTidakAda(42))));
+    let id = j.begin(OpKind::Recycle, &[]).unwrap();
+    j.set_status(id, OpStatus::TidakBisaDiurungkan { alasan: "Recycle Bin sudah dikosongkan".into() }).unwrap();
+    match undo(id, &j) {
+        Err(e @ OpError::TidakBisaDiurungkan(_)) => assert!(e.to_string().contains("Recycle Bin sudah dikosongkan")),
+        lain => panic!("{lain:?}"),
+    }
+}
+
+/// Menyentuh Recycle Bin asli, tapi hanya file sementara buatan test ini sendiri.
+/// Jalankan manual: `cargo test -p lega-core --test delete r28_r34_ac16 -- --ignored`.
+#[cfg(windows)]
+#[test]
+#[ignore = "menyentuh Recycle Bin asli; jalankan manual"]
+fn r28_r34_ac16_recycle_dan_pulihkan() {
+    let u = Uji::new();
+    let nama = format!("lega-uji-recycle-{}.txt", std::process::id());
+    let a = u.fx.file(&nama, 1234);
+    let j = u.journal();
+    let drives = lega_core::drives::list_drives();
+    let r = delete_to_recycle(vec![target(&a)], &drives, &ctx_bebas(), &j).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.done.len(), 1);
+    assert!(!a.exists(), "file masuk Recycle Bin");
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().kind, OpKind::Recycle);
+
+    let un = undo(r.op_id, &j).unwrap();
+    assert!(un.skipped.is_empty(), "{:?}", un.skipped);
+    assert_eq!(fs::read(&a).unwrap().len(), 1234, "file pulih ke path asli");
+    assert_eq!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::Diurungkan);
+}
+
+/// JANGAN DIJALANKAN di mesin pemilik: mengosongkan SELURUH Recycle Bin drive folder
+/// sementara, termasuk item yang dihapus di luar Lega. Dijaga dua lapis: `#[ignore]` dan
+/// variabel lingkungan `LEGA_UJI_KOSONGKAN_RECYCLE_BIN=ya` (tanpa itu test keluar lebih
+/// dulu), supaya `cargo test -- --ignored` tidak mengosongkannya tanpa sengaja.
+#[cfg(windows)]
+#[test]
+#[ignore = "MENGOSONGKAN Recycle Bin asli; hanya di mesin uji sekali pakai"]
+fn r31a_kosongkan_recycle_bin() {
+    if std::env::var("LEGA_UJI_KOSONGKAN_RECYCLE_BIN").as_deref() != Ok("ya") {
+        eprintln!("dilewati: set LEGA_UJI_KOSONGKAN_RECYCLE_BIN=ya hanya di mesin uji sekali pakai");
+        return;
+    }
+    let u = Uji::new();
+    let a = u.fx.file("a.bin", 1 << 20);
+    let j = u.journal();
+    let drives = lega_core::drives::list_drives();
+    let r = delete_to_recycle(vec![target(&a)], &drives, &ctx_bebas(), &j).unwrap();
+    assert_eq!(r.done.len(), 1);
+    let _freed = lega_core::ops::delete::empty_recycle_bin(&akar_drive(u.fx.path()), &j).unwrap();
+    assert!(matches!(j.get(r.op_id).unwrap().unwrap().status, OpStatus::TidakBisaDiurungkan { .. }));
+    assert!(matches!(undo(r.op_id, &j), Err(OpError::TidakBisaDiurungkan(_))));
+}

@@ -2,6 +2,17 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Jurnal riwayat: putaran perbaikan 1 (Tugas 6)
+- **Apa:** `Journal::open` kini mengambil kunci eksklusif OS (`File::try_lock`) pada `<dir>/riwayat.lock` dan menahannya selama `Journal` hidup. `open` kedua pada folder yang sama gagal dengan `io::ErrorKind::WouldBlock` (dipilih ketimbang enum error baru; shell memetakannya ke "Lega sudah terbuka di jendela lain"). Drop melepas kunci. Doc comment: single-instance, pemanggil berbagi satu `Arc<Journal>`. Tugas 14 menambah plugin single-instance Tauri.
+- **Kenapa:** dua instance pada folder yang sama memakai id yang sama, sehingga operasi bergabung diam-diam, `finish`/`set_status` hilang, dan operasi yang sedang berjalan salah dilaporkan `TidakSelesai`.
+- **ID spec:** R-33.
+- **Test baru:** `r33_open_kedua_ditolak_dan_lepas_setelah_drop`, `r33_path_bukan_utf8_ditolak_invalid_data` (Windows, surrogate tak berpasangan lewat `from_wide`). Dua test lama disesuaikan (drop sebelum open ulang).
+- **Mutasi:** `try_lock` diganti selalu sukses: `r33_open_kedua_...` gagal. Dikembalikan.
+- **Batasan diketahui (untuk Tugas 8 dan 9):**
+  - Setelah crash keras, entri `TidakSelesai` tidak punya progres per item (item hanya rencana dari `begin`); jangan menganggap item mana pun sudah selesai atau belum.
+  - Error dari `begin` berarti operasi **tidak boleh dimulai**.
+  - Kegagalan `finish` setelah file terlanjur dipindah/dihapus harus ditangani pemanggil (laporkan ke pengguna, entri tetap `Berjalan`/`TidakSelesai` di jurnal).
+
 ## 2026-12-14 — Jurnal riwayat (Tugas 6)
 - **Apa:** `crates/lega-core/src/journal.rs`: `Journal` (`open`, `begin`, `finish`, `set_status`, `get`, `list`), `OpKind`, `OpStatus`, `OpItem`, `OpEntry`; diekspor dari `lib.rs`. `serde_json` kini dependency biasa. Test di `tests/journal.rs` (9 test).
 - **Kenapa:** Tugas 8 (hapus/karantina) dan 9 (pindah) wajib menulis jurnal sebelum operasi (R-33); Urungkan (R-34) membacanya lewat `get`.

@@ -9,7 +9,7 @@
 //! (tanpa menulis apa pun saat `open`); entri yang dimulai sesi ini tetap `Berjalan`.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -58,8 +58,14 @@ pub struct OpEntry {
     pub status: OpStatus,
 }
 
+/// **Satu instance per folder.** `open` mengunci `<dir>/riwayat.lock` (kunci eksklusif OS)
+/// selama `Journal` hidup; `open` kedua pada folder yang sama (proses lain atau proses ini)
+/// gagal dengan `io::ErrorKind::WouldBlock` (shell menampilkan "Lega sudah terbuka di
+/// jendela lain"). Kunci dilepas saat `Journal` di-drop. Pemanggil harus berbagi satu
+/// `Arc<Journal>`; jangan membuka dua kali.
 pub struct Journal {
     pub path: PathBuf,
+    _kunci: File,
     /// Id berikutnya; mutex juga menserialkan semua penulisan dalam proses.
     next_id: Mutex<u64>,
     /// Id yang masih `Berjalan` saat `open`: sisa sesi lama.
@@ -117,9 +123,18 @@ fn not_found(id: u64) -> io::Error {
 }
 
 impl Journal {
-    /// Buka (dan buat bila perlu) `<dir>/riwayat.jsonl`.
+    /// Buka (dan buat bila perlu) `<dir>/riwayat.jsonl` dan ambil kunci instance tunggal.
+    /// Error `WouldBlock` berarti folder ini sudah dibuka Journal lain.
     pub fn open(dir: &Path) -> io::Result<Journal> {
         fs::create_dir_all(dir)?;
+        let kunci = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("riwayat.lock"))?;
+        match kunci.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "riwayat sudah dibuka oleh instance Lega lain"));
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
         let path = dir.join(NAMA_FILE);
         let folded = read_folded(&path)?;
         let next = folded.keys().next_back().map_or(1, |m| m + 1);
@@ -128,7 +143,7 @@ impl Journal {
             .filter(|e| e.status == OpStatus::Berjalan)
             .map(|e| e.id)
             .collect();
-        Ok(Journal { path, next_id: Mutex::new(next), stale })
+        Ok(Journal { path, _kunci: kunci, next_id: Mutex::new(next), stale })
     }
 
     fn view(&self, mut e: OpEntry) -> OpEntry {

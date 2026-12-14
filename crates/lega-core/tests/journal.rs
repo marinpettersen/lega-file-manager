@@ -117,6 +117,7 @@ fn r33_baris_rusak_dilewati_dan_id_lanjut() {
     // Append sesudah baris terpotong tidak menempel padanya.
     let baru = j.begin(OpKind::Recycle, &[item("b", 2)]).unwrap();
     assert_eq!(baru, id + 1);
+    drop(j);
     let l = Journal::open(d.path()).unwrap().list().unwrap();
     assert_eq!(l.len(), 2);
     assert_eq!(l[0].id, baru);
@@ -130,6 +131,7 @@ fn r33_id_monotonik_lintas_buka_dan_dir_dibuat() {
     assert!(dir.is_dir());
     assert_eq!(j.begin(OpKind::Recycle, &[]).unwrap(), 1);
     assert_eq!(j.begin(OpKind::Recycle, &[]).unwrap(), 2);
+    drop(j);
     let j2 = Journal::open(&dir).unwrap();
     assert_eq!(j2.begin(OpKind::Recycle, &[]).unwrap(), 3);
 }
@@ -161,4 +163,32 @@ fn r33_path_unicode_dan_panjang_bolak_balik() {
     let it = OpItem { from: PathBuf::from(&panjang), to: Some(PathBuf::from("D:\\é")), size: 1, ok: true, error: Some("baris\nbaru".into()) };
     let id = j.begin(OpKind::Recycle, std::slice::from_ref(&it)).unwrap();
     assert_eq!(j.get(id).unwrap().unwrap().items[0], it);
+}
+
+#[test]
+fn r33_open_kedua_ditolak_dan_lepas_setelah_drop() {
+    let d = tempfile::tempdir().unwrap();
+    let j = Journal::open(d.path()).unwrap();
+    let id = j.begin(OpKind::Recycle, &[item("a", 1)]).unwrap();
+    let Err(e) = Journal::open(d.path()) else { panic!("open kedua seharusnya gagal") };
+    assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+    // Journal pertama tetap utuh dan masih Berjalan (bukan TidakSelesai palsu).
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::Berjalan);
+    drop(j);
+    let j2 = Journal::open(d.path()).unwrap();
+    assert_eq!(j2.begin(OpKind::Recycle, &[]).unwrap(), id + 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn r33_path_bukan_utf8_ditolak_invalid_data() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    let d = tempfile::tempdir().unwrap();
+    let j = Journal::open(d.path()).unwrap();
+    let buruk = OsString::from_wide(&[0x43, 0x3A, 0x5C, 0xD800, 0x61]); // surrogate tak berpasangan
+    let it = OpItem { from: PathBuf::from(buruk), to: None, size: 1, ok: false, error: None };
+    let e = j.begin(OpKind::Recycle, &[it]).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
+    assert!(j.list().unwrap().is_empty());
 }

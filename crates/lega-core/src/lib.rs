@@ -2,10 +2,12 @@
 //! riwayat, pratinjau). Tanpa Tauri. Modul ditambahkan per tugas.
 
 pub mod category;
+pub mod journal;
 pub mod protect;
 pub mod scan;
 pub mod tree;
 
+pub use journal::{Journal, OpEntry, OpItem, OpKind, OpStatus};
 pub use protect::{ProtectCtx, is_protected};
 pub use category::{Category, FileKind, category_of, file_kind_of};
 pub use scan::{ScanError, ScanProgress, scan};

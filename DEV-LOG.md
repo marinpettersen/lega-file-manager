@@ -2,6 +2,21 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Jurnal riwayat (Tugas 6)
+- **Apa:** `crates/lega-core/src/journal.rs`: `Journal` (`open`, `begin`, `finish`, `set_status`, `get`, `list`), `OpKind`, `OpStatus`, `OpItem`, `OpEntry`; diekspor dari `lib.rs`. `serde_json` kini dependency biasa. Test di `tests/journal.rs` (9 test).
+- **Kenapa:** Tugas 8 (hapus/karantina) dan 9 (pindah) wajib menulis jurnal sebelum operasi (R-33); Urungkan (R-34) membacanya lewat `get`.
+- **ID spec:** R-33 dan AC-18 keluar dari `PENDING`. R-34 tetap `PENDING` (alasan: Tugas 8 dan 9).
+- **Keputusan:**
+  - `<dir>/riwayat.jsonl`, `open` membuat `dir`. Hanya-tambah; tiap baris adalah satu `OpEntry` utuh, baris terakhir per id menang. Enum diserialisasi dengan tag (`jenis`, `status`); nama field Indonesia.
+  - Durabilitas: tiap tulis membuka mode append, menulis satu baris berakhiran `\n`, lalu `sync_data()` sebelum kembali. `begin` baru mengembalikan id setelah baris tersimpan.
+  - Id = max id + 1 dibaca saat `open`; `Mutex` di dalam `Journal` menserialkan `begin`/`finish`/`set_status` (juga read-modify-append). `Journal: Send + Sync` (dibuktikan test).
+  - Terputus: **tidak menulis apa pun saat `open`**. `list`/`get` melaporkan `TidakSelesai` untuk entri yang `Berjalan` saat `open` (himpunan id `stale`). Entri `begin` sesi ini tetap `Berjalan`; bila entri lama kemudian di-`finish`, status barunya menang.
+  - Baris rusak/terpotong dilewati. Bila file berakhir tanpa `\n`, tulisan berikutnya diawali `\n` supaya tidak menempel pada baris terpotong.
+  - `finish` mengganti `items` dan menghitung ulang `size` = jumlah item yang `ok`; `set_status` hanya mengubah status. Keduanya error `NotFound` bila id tidak ada. `time` = detik Unix saat `begin`.
+- **Verifikasi:**
+  - RED: test ditulis bersama implementasi (bukan sebelumnya), jadi dibuktikan lewat uji mutasi (dikembalikan sesudahnya), tiap satu gagal: pemetaan `TidakSelesai` dimatikan (`r33_ac18_terputus...`, `r33_entri_sesi_ini...`); awalan `\n` untuk baris terpotong dihapus (`r33_baris_rusak...`); urutan `list` tidak dibalik (`journal_urutan...`); `begin` tidak menulis (9 test gagal); id selalu 1 (5 test gagal).
+  - GREEN: 9 test `journal` lulus; seluruh `cargo test -p lega-core` lulus; clippy bersih.
+
 ## 2026-12-14 — Kueri pohon: anak, Lainnya, File Besar (Tugas 4)
 - **Apa:** `tree.rs`: `Tree::view_children(id, SortKey, desc) -> Vec<ChildView>`, `top_files(trees, n, min_size, kind, protect) -> Vec<BigFile>`, `Tree::apply_removed(&[NodeId])`, `Tree::is_removed`. Diekspor dari `lib.rs`. Test di `tests/tree.rs` (6 test).
 - **Kenapa:** data untuk treemap, tabel Peta Disk, dan File Besar; semuanya dihitung di `lega-core`, UI hanya menampilkan potongan.

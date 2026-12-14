@@ -13,6 +13,7 @@
 //! Item yang dilewati tidak pernah menghentikan item lain.
 
 pub mod delete;
+pub mod movefs;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -82,6 +83,25 @@ pub(crate) fn is_dir_attr(md: &Metadata) -> bool {
     {
         md.is_dir()
     }
+}
+
+/// `a.txt` -> `a (n).txt`; n = 1 berarti nama asli (aturan R-25). Satu-satunya
+/// implementasi akhiran nama (dipakai `movefs::unique_name`, karantina, urungkan).
+pub(crate) fn dengan_akhiran(p: &Path, n: u32) -> PathBuf {
+    if n <= 1 {
+        return p.to_path_buf();
+    }
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let nama = match p.extension() {
+        Some(ext) if !stem.is_empty() => format!("{stem} ({n}).{}", ext.to_string_lossy()),
+        _ => format!("{} ({n})", p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+    };
+    p.with_file_name(nama)
+}
+
+/// Ada sesuatu di `p` (tautan tidak diikuti)?
+pub(crate) fn ada(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok()
 }
 
 /// Alasan satu item dilewati atau gagal. `Display` = teks Indonesia untuk UI.
@@ -157,6 +177,9 @@ pub struct OpReport {
     /// Hasil di laporan ini tetap benar; entri di riwayat mungkin masih `Berjalan`
     /// (sesi berikutnya: `TidakSelesai`). UI wajib menampilkannya.
     pub journal_error: Option<String>,
+    /// Operasi dihentikan pengguna (pindah): item yang belum dikerjakan ada di `skipped`
+    /// dengan alasan "Dibatalkan"; entri riwayat menjadi `TidakSelesai`.
+    pub dibatalkan: bool,
 }
 
 /// Error yang menghentikan seluruh operasi (bukan per item).
@@ -298,6 +321,7 @@ pub(crate) fn alasan_io(e: &io::Error) -> SkipReason {
         Some(17) => SkipReason::Gagal("Tujuan tidak berada di drive yang sama".into()),
         Some(183) | Some(80) => SkipReason::Gagal("Tujuan sudah ada".into()),
         Some(206) => SkipReason::Gagal("Path terlalu panjang".into()),
+        Some(112) | Some(39) => SkipReason::Gagal("Ruang kosong di tujuan tidak cukup".into()),
         Some(c) => SkipReason::Gagal(format!("Gagal diproses (kode {c})")),
         None if e.kind() == io::ErrorKind::NotFound => SkipReason::Hilang,
         None => SkipReason::Gagal("Gagal diproses".into()),

@@ -25,8 +25,9 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use super::movefs::MoveOpts;
 use super::{
-    OpError, OpReport, SkipReason, Target, alasan_io, drive_key, drive_root, is_dir_attr, is_reparse, kode_io, kunci,
+    OpError, OpReport, SkipReason, Target, ada, alasan_io, dengan_akhiran, drive_key, drive_root, is_dir_attr, is_reparse, kode_io, kunci,
     normalize_selection, rel_under, restat,
 };
 use crate::drives::{DriveInfo, recycle_batch_ok};
@@ -37,6 +38,7 @@ use crate::protect::{ProtectCtx, is_protected};
 pub const NAMA_KARANTINA: &str = ".lega-karantina";
 const ALASAN_BIN_KOSONG: &str = "Recycle Bin sudah dikosongkan";
 const ALASAN_KARANTINA_KOSONG: &str = "Karantina sudah dikosongkan";
+const ALASAN_PINDAH_HILANG: &str = "Item sudah tidak ada di tujuan";
 const ALASAN_PANIK: &str = "Proses Recycle Bin berhenti tak terduga";
 /// Toleransi jam (detik) saat mencocokkan waktu hapus di Recycle Bin dengan waktu `begin`.
 const TOLERANSI_WAKTU: i64 = 2;
@@ -53,7 +55,7 @@ fn di_karantina(p: &Path) -> bool {
 }
 
 /// Langkah 1 sampai 3: normalisasi, area terlindungi (backend, R-12/AC-7), cek ulang.
-fn saring(t: Vec<Target>, ctx: &ProtectCtx, skipped: &mut Vec<(PathBuf, SkipReason)>) -> Vec<Target> {
+pub(super) fn saring(t: Vec<Target>, ctx: &ProtectCtx, skipped: &mut Vec<(PathBuf, SkipReason)>) -> Vec<Target> {
     let mut out = Vec::new();
     for x in normalize_selection(t) {
         if is_protected(&x.path, ctx) {
@@ -67,13 +69,13 @@ fn saring(t: Vec<Target>, ctx: &ProtectCtx, skipped: &mut Vec<(PathBuf, SkipReas
     out
 }
 
-fn item_rencana(t: &Target, to: Option<PathBuf>) -> OpItem {
+pub(super) fn item_rencana(t: &Target, to: Option<PathBuf>) -> OpItem {
     OpItem { from: t.path.clone(), to, size: t.size, ok: false, error: None, dipulihkan: None }
 }
 
 /// Langkah 7: hasil per item ke laporan dan riwayat. Kegagalan `finish` tidak menghapus
 /// hasil: dicatat di `journal_error`.
-fn selesaikan(j: &Journal, rep: &mut OpReport, items: Vec<OpItem>, hasil: Vec<Result<(), SkipReason>>) {
+pub(super) fn selesaikan(j: &Journal, rep: &mut OpReport, items: Vec<OpItem>, hasil: Vec<Result<(), SkipReason>>, status: OpStatus) {
     let mut akhir = Vec::with_capacity(items.len());
     for (mut it, r) in items.into_iter().zip(hasil) {
         match r {
@@ -89,7 +91,7 @@ fn selesaikan(j: &Journal, rep: &mut OpReport, items: Vec<OpItem>, hasil: Vec<Re
         }
         akhir.push(it);
     }
-    if let Err(e) = j.finish(rep.op_id, akhir, OpStatus::Selesai) {
+    if let Err(e) = j.finish(rep.op_id, akhir, status) {
         rep.journal_error = Some(format!("Riwayat gagal diperbarui setelah operasi ({})", kode_io(&e)));
     }
 }
@@ -244,7 +246,7 @@ pub fn delete_to_recycle(t: Vec<Target>, drives: &[DriveInfo], ctx: &ProtectCtx,
         }
         hasil.push(r);
     }
-    selesaikan(j, &mut rep, items, hasil);
+    selesaikan(j, &mut rep, items, hasil, OpStatus::Selesai);
     Ok(rep)
 }
 
@@ -268,23 +270,6 @@ pub fn format_waktu(secs: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", sod / 3600, sod % 3600 / 60, sod % 60)
-}
-
-/// `a.txt` -> `a (n).txt`; n = 1 berarti nama asli (aturan R-25).
-fn dengan_akhiran(p: &Path, n: u32) -> PathBuf {
-    if n <= 1 {
-        return p.to_path_buf();
-    }
-    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let nama = match p.extension() {
-        Some(ext) if !stem.is_empty() => format!("{stem} ({n}).{}", ext.to_string_lossy()),
-        _ => format!("{} ({n})", p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
-    };
-    p.with_file_name(nama)
-}
-
-fn ada(p: &Path) -> bool {
-    fs::symlink_metadata(p).is_ok()
 }
 
 /// Apakah ada reparse point (symlink, junction, ...) di antara root drive dan `p`
@@ -478,7 +463,7 @@ fn karantina_impl(t: Vec<Target>, ctx: &ProtectCtx, j: &Journal, now: i64, akar:
             rapikan_karantina(&ts_dir(r)); // hanya terhapus bila tidak ada item yang masuk
         }
     }
-    selesaikan(j, &mut rep, items, hasil);
+    selesaikan(j, &mut rep, items, hasil, OpStatus::Selesai);
     Ok(rep)
 }
 
@@ -490,7 +475,7 @@ fn nama_folder_waktu(e: &OpEntry) -> Option<String> {
 }
 
 /// Status yang boleh dikosongkan/diurungkan.
-fn cek_status(e: &OpEntry, tindakan: &str) -> Result<(), OpError> {
+pub(super) fn cek_status(e: &OpEntry, tindakan: &str) -> Result<(), OpError> {
     match &e.status {
         OpStatus::Selesai | OpStatus::TidakSelesai => Ok(()),
         OpStatus::Berjalan => Err(OpError::TidakBerlaku("Operasi ini masih berjalan".into())),
@@ -502,14 +487,14 @@ fn cek_status(e: &OpEntry, tindakan: &str) -> Result<(), OpError> {
 /// Indeks item yang mungkin masih perlu ditangani: yang `ok`, atau semua item bila
 /// operasinya terputus (`TidakSelesai`: tidak ada progres per item, jangan menebak); yang
 /// sudah dipulihkan urungkan sebelumnya tidak termasuk.
-fn idx_relevan(e: &OpEntry) -> Vec<usize> {
+pub(super) fn idx_relevan(e: &OpEntry) -> Vec<usize> {
     let semua = e.status == OpStatus::TidakSelesai;
     (0..e.items.len()).filter(|&i| (semua || e.items[i].ok) && e.items[i].dipulihkan.is_none()).collect()
 }
 
 /// Hapus permanen satu pohon tanpa pernah masuk ke reparse point: symlink/junction dihapus
 /// sebagai tautan (`remove_dir` untuk tautan folder), targetnya tidak disentuh.
-fn hapus_pohon(p: &Path, bytes: &mut u64) -> io::Result<()> {
+pub(super) fn hapus_pohon(p: &Path, bytes: &mut u64) -> io::Result<()> {
     let md = fs::symlink_metadata(p)?;
     if is_reparse(&md) {
         return if is_dir_attr(&md) { fs::remove_dir(p) } else { hapus_file(p) };
@@ -527,7 +512,7 @@ fn hapus_pohon(p: &Path, bytes: &mut u64) -> io::Result<()> {
 }
 
 /// `remove_file`; file read-only dibuka dulu atribut read-only-nya.
-fn hapus_file(p: &Path) -> io::Result<()> {
+pub(super) fn hapus_file(p: &Path) -> io::Result<()> {
     match fs::remove_file(p) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             let mut perm = fs::symlink_metadata(p)?.permissions();
@@ -641,11 +626,11 @@ pub fn empty_recycle_bin(drive: &Path, j: &Journal) -> Result<u64, OpError> {
 
 /// Hasil urungkan per item, untuk menentukan status akhir.
 #[derive(Default)]
-struct Hitung {
+pub(super) struct Hitung {
     /// Item yang pulih pada urungkan ini: (indeks item, path pulih).
-    pulih: Vec<(usize, PathBuf)>,
+    pub(super) pulih: Vec<(usize, PathBuf)>,
     /// Gagal tapi masih bisa dicoba lagi (mis. path asal tidak bisa dibuat).
-    bisa_diulang: usize,
+    pub(super) bisa_diulang: usize,
 }
 
 /// Pindahkan `dari` ke `asal`, atau `asal (2)`, `(3)`, ... bila terisi. Tidak pernah
@@ -668,7 +653,7 @@ fn pulihkan_rename(dari: &Path, asal: &Path) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "semua nama pengganti sudah terpakai"))
 }
 
-fn catat_pulih(rep: &mut OpReport, h: &mut Hitung, i: usize, it: &OpItem, dari: PathBuf, dest: PathBuf) {
+pub(super) fn catat_pulih(rep: &mut OpReport, h: &mut Hitung, i: usize, it: &OpItem, dari: PathBuf, dest: PathBuf) {
     rep.bytes += it.size;
     if kunci(&dest) != kunci(&it.from) {
         rep.renamed.push((it.from.clone(), dest.clone()));
@@ -796,6 +781,11 @@ fn undo_recycle(e: &OpEntry, rep: &mut OpReport, h: &mut Hitung) -> Result<(), O
 /// bila tidak ada item yang masih bisa dicoba ulang dan minimal satu pulih (kapan pun);
 /// `TidakBisaDiurungkan` bila tidak ada yang pulih; selain itu tidak berubah.
 pub fn undo(op_id: u64, j: &Journal) -> Result<OpReport, OpError> {
+    undo_with(op_id, j, &MoveOpts::default())
+}
+
+/// `undo` dengan opsi pindah (`force_copy` untuk menguji jalur antar drive).
+pub fn undo_with(op_id: u64, j: &Journal, opts: &MoveOpts) -> Result<OpReport, OpError> {
     let e = j.get(op_id).map_err(|e| OpError::Os(format!("Riwayat tidak terbaca ({})", kode_io(&e))))?.ok_or(OpError::EntriTidakAda(op_id))?;
     cek_status(&e, "diurungkan")?;
     let mut rep = OpReport { op_id, ..OpReport::default() };
@@ -810,7 +800,10 @@ pub fn undo(op_id: u64, j: &Journal) -> Result<OpReport, OpError> {
             undo_recycle(&e, &mut rep, &mut h)?;
             ALASAN_BIN_KOSONG
         }
-        OpKind::Move { .. } => return Err(OpError::TidakBerlaku("Urungkan pindah belum tersedia".into())),
+        OpKind::Move { .. } => {
+            super::movefs::undo_move(&e, opts, &mut rep, &mut h);
+            ALASAN_PINDAH_HILANG
+        }
     };
     let pulih_dulu = e.items.iter().filter(|i| i.dipulihkan.is_some()).count();
     let status = if h.bisa_diulang > 0 {
@@ -842,7 +835,7 @@ pub fn undo(op_id: u64, j: &Journal) -> Result<OpReport, OpError> {
 // ---------------------------------------------------------------------------------------
 
 #[cfg(windows)]
-mod platform {
+pub(super) mod platform {
     use std::ffi::OsStr;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
@@ -1002,7 +995,7 @@ mod platform {
 }
 
 #[cfg(not(windows))]
-mod platform {
+pub(super) mod platform {
     use std::io;
     use std::path::{Path, PathBuf};
 

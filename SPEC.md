@@ -353,6 +353,7 @@ Penghapusannya tetap lewat R-28 sampai R-35.
 
   Karena itu, folder asal bisa tidak hilang sepenuhnya. Pindah di drive yang sama tetap memakai rename, sehingga semua isinya ikut pindah.
 - **R-2 (reparse point):** tautan yang tidak diikuti adalah reparse point jenis *name surrogate*, yaitu symlink, junction, dan mount point. Reparse point lain, seperti placeholder cloud dan dedup, dipindai seperti biasa.
+- **R-37 (isi arsip, disetujui 2026-12-15):** entri arsip yang berupa foto HEIC, arsip lain, atau jenis yang tidak punya pratinjau sendiri hanya menampilkan keterangan. Thumbnail Windows Shell membutuhkan file di disk, sedangkan Lega tidak mengekstrak apa pun saat pratinjau (R-36). Entri foto jpg/png/webp/gif/bmp, PDF, video, audio, teks, docx, dan xlsx tetap bisa dipratinjau sampai 20 MB. File yang tidak berada di dalam arsip tidak terpengaruh.
 
 ## 14. Diserahkan ke builder
 

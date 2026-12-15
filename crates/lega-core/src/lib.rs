@@ -1,6 +1,7 @@
 //! lega-core: logika murni Lega (pindai, pohon, duplikat, cari, arsip, pindah, hapus,
 //! riwayat, pratinjau). Tanpa Tauri. Modul ditambahkan per tugas.
 
+pub mod archive;
 pub mod category;
 pub mod drives;
 pub mod dupes;

@@ -350,7 +350,7 @@ pub fn search_names(trees: &[&Tree], kw: &str, o: &SearchOpts) -> Vec<Hit> {
 }
 
 /// `path` diawali `awal`, per komponen dan tanpa membedakan huruf besar-kecil (drive `d:\\` = `D:\\`).
-fn mulai_dengan(path: &Path, awal: &Path) -> bool {
+pub(crate) fn mulai_dengan(path: &Path, awal: &Path) -> bool {
     let mut p = path.components();
     awal.components().all(|a| {
         p.next().is_some_and(|c| c.as_os_str().to_string_lossy().to_lowercase() == a.as_os_str().to_string_lossy().to_lowercase())

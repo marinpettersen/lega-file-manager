@@ -31,6 +31,15 @@ const PENDING: &[(&str, &str)] = &[
     ("R-U8", "belum dibangun"),
 ];
 
+/// (id, apa yang masih belum, tugas). ID di sini **sudah punya test** untuk bagian backend-nya (dan tidak
+/// boleh juga ada di `PENDING`), tetapi sebagian pekerjaannya ada di UI. Daftar ini dicetak oleh test
+/// `spec_trace_sebagian_dicetak_dan_valid` agar tetap terlihat. Hapus entri bila bagian itu selesai.
+const SEBAGIAN: &[(&str, &str, &str)] = &[
+    ("R-36", "metadata (ukuran, tanggal, jenis dari pohon pindai) ditampilkan di samping keterangan `Meta`", "Tugas 14 (perintah) dan UI Duplikat/Rapikan"),
+    ("R-37", "foto diperkecil saat ditampilkan, penampil PDF WebView2, pemutar HTML5 video/audio, tampilan thumbnail dan daftar arsip", "Tugas 14 dan UI Duplikat/Rapikan"),
+    ("AC-20", "sorotan kata kunci digambar di panel pratinjau memakai `ranges` (backend sudah mengembalikan posisinya)", "UI Rapikan/Duplikat"),
+];
+
 fn is_alnum(b: u8) -> bool {
     b.is_ascii_alphanumeric()
 }
@@ -190,4 +199,22 @@ fn spec_trace_token_cocok_di_batas_kata() {
     assert!(!has_token("fn r12_lindungi() {}", "r1"));
     assert!(!has_token("fn r28a_tolak() {}", "r28"));
     assert!(has_token("fn r28a_tolak() {}", "r28a"));
+}
+
+#[test]
+fn spec_trace_sebagian_dicetak_dan_valid() {
+    use std::io::Write;
+    let ids = spec_ids();
+    let corpus = test_corpus();
+    let pending: BTreeSet<&str> = PENDING.iter().map(|(id, _)| *id).collect();
+    let mut keluar = String::from("\nSEBAGIAN (backend teruji, UI belum):\n");
+    for (id, kurang, tugas) in SEBAGIAN {
+        assert!(ids.contains(*id), "SEBAGIAN menyebut {id} yang tidak ada di SPEC.md");
+        assert!(!kurang.trim().is_empty() && !tugas.trim().is_empty(), "SEBAGIAN {id} harus menyebut yang kurang dan tugasnya");
+        assert!(has_token(&corpus, &token(id)), "{id} ada di SEBAGIAN tetapi belum punya test");
+        assert!(!pending.contains(id), "{id} tidak boleh ada di PENDING dan SEBAGIAN sekaligus");
+        keluar.push_str(&format!("  {id}: {kurang} [{tugas}]\n"));
+    }
+    // Langsung ke stderr (lewat penangkap keluaran test) supaya terlihat pada setiap run.
+    let _ = std::io::stderr().write_all(keluar.as_bytes());
 }

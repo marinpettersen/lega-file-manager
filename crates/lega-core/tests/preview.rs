@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use common::Fixture;
 use lega_core::archive::{ArchiveError, ArchiveStatus, TGZ_LIMIT_BAWAAN, read_entry, read_entry_cancel};
 use lega_core::preview::{
-    MAKS_BARIS, MAKS_KARAKTER_PARAGRAF, MAKS_KOLOM, MAKS_PARAGRAF, MAKS_TEKS, Opsi, PengaitUji, Pool, Preview, base64, dimensi_gambar, preview, preview_opsi,
-    teks_dari_bytes,
+    JenisInline, MAKS_BARIS, MAKS_KARAKTER_PARAGRAF, MAKS_KOLOM, MAKS_PARAGRAF, MAKS_TEKS, Opsi, PengaitUji, Pool, Preview, base64, dimensi_gambar, jalur_biasa, preview, preview_opsi,
+    rentang_kata_kunci, teks_dari_bytes,
 };
 use lega_core::shell;
 
@@ -203,17 +203,17 @@ fn entri_tiff(tag: u16, tipe: u16, jumlah: u32, nilai: u32) -> Vec<u8> {
 }
 
 /// JPEG kecil: APP1 EXIF (Make, Model, DateTimeOriginal, PixelX/YDimension) dan, bila `sof` diisi, SOF0.
-fn jpeg_exif(make: &str, model: &str, taken: &str, ex_w: u32, ex_h: u32, sof: Option<(u16, u16)>) -> Vec<u8> {
+fn jpeg_exif(make: &str, model: &str, taken: &str, ex_w: u32, ex_h: u32, sof: Option<(u16, u16)>, orient: u16) -> Vec<u8> {
     let z = |s: &str| [s.as_bytes(), &[0]].concat();
     let (make, model, taken) = (z(make), z(model), z(taken));
     // Nilai <= 4 byte disimpan langsung di entri; yang lebih panjang di area data, sesudah IFD0
-    // (di 8: 2 + 3*12 + 4 = 42 byte, jadi data mulai di 50).
+    // (di 8: 2 + 4*12 + 4 = 54 byte, jadi data mulai di 62).
     let mut data: Vec<u8> = vec![];
     let nilai = |s: &Vec<u8>, data: &mut Vec<u8>| -> u32 {
         if s.len() <= 4 {
             u32::from_le_bytes([s[0], *s.get(1).unwrap_or(&0), *s.get(2).unwrap_or(&0), *s.get(3).unwrap_or(&0)])
         } else {
-            let o = 50 + data.len() as u32;
+            let o = 62 + data.len() as u32;
             data.extend(s);
             o
         }
@@ -223,16 +223,17 @@ fn jpeg_exif(make: &str, model: &str, taken: &str, ex_w: u32, ex_h: u32, sof: Op
     while data.len() % 2 == 1 {
         data.push(0);
     }
-    let off_exif = 50 + data.len() as u32;
+    let off_exif = 62 + data.len() as u32;
     let off_taken = off_exif + 2 + 3 * 12 + 4;
     let mut t = b"II*\0".to_vec();
     t.extend_from_slice(&8u32.to_le_bytes());
-    t.extend_from_slice(&3u16.to_le_bytes());
+    t.extend_from_slice(&4u16.to_le_bytes());
     t.extend(entri_tiff(0x010F, 2, make.len() as u32, v_make));
     t.extend(entri_tiff(0x0110, 2, model.len() as u32, v_model));
+    t.extend(entri_tiff(0x0112, 3, 1, u32::from(orient)));
     t.extend(entri_tiff(0x8769, 4, 1, off_exif));
     t.extend_from_slice(&0u32.to_le_bytes());
-    assert_eq!(t.len(), 50);
+    assert_eq!(t.len(), 62);
     t.extend(&data);
     t.extend_from_slice(&3u16.to_le_bytes());
     t.extend(entri_tiff(0x9003, 2, taken.len() as u32, off_taken));
@@ -278,7 +279,7 @@ fn r36_r37_ac20_teks_dibatasi_64kb() {
     let f = Fixture::new();
     let p = f.p("besar.txt");
     fs::write(&p, "abcdefghij".repeat(10_240)).unwrap(); // 100 KB
-    let Preview::Teks { content, truncated, hits } = pv(&p, None, None) else { panic!("harus Teks") };
+    let Preview::Teks { content, truncated, hits, .. } = pv(&p, None, None) else { panic!("harus Teks") };
     assert!(truncated);
     assert_eq!(content.len(), MAKS_TEKS);
     assert_eq!(hits, 0);
@@ -311,10 +312,10 @@ fn r37_teks_kecil_tidak_terpotong() {
     let f = Fixture::new();
     let p = f.p("kecil.md");
     fs::write(&p, "halo\ndunia").unwrap();
-    assert_eq!(pv(&p, None, None), Preview::Teks { content: "halo\ndunia".into(), truncated: false, hits: 0 });
+    assert_eq!(pv(&p, None, None), Preview::Teks { content: "halo\ndunia".into(), truncated: false, hits: 0, ranges: vec![] });
     let kosong = f.p("kosong.txt");
     fs::write(&kosong, "").unwrap();
-    assert_eq!(pv(&kosong, None, None), Preview::Teks { content: String::new(), truncated: false, hits: 0 });
+    assert_eq!(pv(&kosong, None, None), Preview::Teks { content: String::new(), truncated: false, hits: 0, ranges: vec![] });
 }
 
 #[test]
@@ -330,7 +331,7 @@ fn r37_teks_ekstensi_teks_dan_kode_umum() {
 #[test]
 fn r37_teks_utf8_bom_dibuang() {
     let r = teks_dari_bytes(b"\xEF\xBB\xBFhalo zeta", Some("zeta"));
-    assert_eq!(r, Preview::Teks { content: "halo zeta".into(), truncated: false, hits: 1 });
+    assert_eq!(r, Preview::Teks { content: "halo zeta".into(), truncated: false, hits: 1, ranges: vec![[5, 9]] });
 }
 
 #[test]
@@ -344,7 +345,7 @@ fn r37_teks_utf16_dengan_bom() {
     for (nama, bytes) in [("le.txt", le), ("be.txt", be)] {
         let p = f.p(nama);
         fs::write(&p, bytes).unwrap();
-        assert_eq!(pv(&p, Some("zeta"), None), Preview::Teks { content: teks.into(), truncated: false, hits: 2 }, "{nama}");
+        assert_eq!(pv(&p, Some("zeta"), None), Preview::Teks { content: teks.into(), truncated: false, hits: 2, ranges: vec![[0, 4], [10, 14]] }, "{nama}");
     }
 }
 
@@ -428,7 +429,7 @@ fn r37_ac20_docx_paragraf_dan_sorot() {
     let f = Fixture::new();
     let p = f.p("laporan.docx");
     tulis_docx(&p, &dokumen_docx(&format!("{}{}", par("Halo Zeta dunia"), par("zeta kedua dan ZETA"))));
-    let Preview::Docx { paragraphs, hits, truncated } = pv(&p, Some("zeta"), None) else { panic!("harus Docx") };
+    let Preview::Docx { paragraphs, hits, truncated, .. } = pv(&p, Some("zeta"), None) else { panic!("harus Docx") };
     assert_eq!(paragraphs, ["Halo Zeta dunia", "zeta kedua dan ZETA"]);
     assert_eq!(hits, 3);
     assert!(!truncated);
@@ -661,7 +662,7 @@ fn r37_xlsx_tipe_sel_tanggal_dan_celah_kolom() {
         <c r=\"I1\" t=\"s\"><v>0</v></c></row>";
     tulis_xlsx(&p, &lembar(baris), &lembar(""), &string_bersama(&["a &amp; b"]));
     let Preview::Sheet { rows, .. } = pv(&p, None, None) else { panic!() };
-    assert_eq!(rows, [["BENAR", "", "2023-03-15", "2023-03-15 12:00:00", "abcd", "hasil", "#N/A", "3.14", "a & b"]]);
+    assert_eq!(rows, [["BENAR", "", "2023-03-15", "2023-03-15", "abcd", "hasil", "#N/A", "3.14", "a & b"]]);
 }
 
 #[test]
@@ -772,9 +773,9 @@ fn r37_arsip_entri_teks_dengan_sorot_di_semua_format() {
     tulis_7z(&f.p("a.7z"), isi);
     for nama in ["a.zip", "a.tar", "a.tar.gz", "a.tgz", "a.7z"] {
         let r = pv(&f.p(nama), Some("zeta"), Some("x/zeta.txt"));
-        assert_eq!(r, Preview::Teks { content: "Zeta dan zeta lagi".into(), truncated: false, hits: 2 }, "{nama}");
+        assert_eq!(r, Preview::Teks { content: "Zeta dan zeta lagi".into(), truncated: false, hits: 2, ranges: vec![[0, 4], [9, 13]] }, "{nama}");
         // Entri biner: aturan yang sama dengan file teks.
-        assert_eq!(pv(&f.p(nama), None, Some("x/lain.bin")), Preview::Meta { note: "Entri ini tidak bisa dipratinjau tanpa mengekstraknya ke disk".into() }, "{nama}");
+        assert_eq!(pv(&f.p(nama), None, Some("x/lain.bin")), Preview::Meta { note: CATATAN_ENTRI_LAIN.into() }, "{nama}");
     }
 }
 
@@ -802,7 +803,7 @@ fn r37_arsip_entri_docx_dan_xlsx_di_dalam_zip() {
     tulis_zip(&f.p("a.zip"), &[("a/d.docx", &db), ("a/x.xlsx", &xb)]);
     assert_eq!(
         pv(&f.p("a.zip"), Some("zeta"), Some("a/d.docx")),
-        Preview::Docx { paragraphs: vec!["zeta di dalam zip".into()], hits: 1, truncated: false }
+        Preview::Docx { paragraphs: vec!["zeta di dalam zip".into()], hits: 1, ranges: vec![vec![[0, 4]]], truncated: false }
     );
     assert_eq!(pv(&f.p("a.zip"), None, Some("a/x.xlsx")), Preview::Sheet { rows: vec![vec!["sel".into()]], truncated: false });
 }
@@ -831,19 +832,256 @@ fn r37_arsip_entri_batas_20mb() {
     assert_eq!(pv(&p, None, Some("lebih.txt")), Preview::Meta { note: "Tidak dipratinjau: entri lebih dari 20 MB".into() });
 }
 
+const CATATAN_ENTRI_LAIN: &str = "Entri jenis ini perlu file di disk untuk dipratinjau, dan tidak diekstrak";
+
 #[test]
-fn r37_arsip_entri_butuh_path_tidak_diekstrak() {
+fn r37_arsip_entri_heic_dan_jenis_butuh_shell_tetap_meta_tanpa_menulis_disk() {
     let f = Fixture::new();
-    let png = png_polos(4, 4);
-    tulis_zip(&f.p("a.zip"), &[("a/foto.png", &png), ("a/doc.pdf", b"%PDF-1.4"), ("a/lagu.mp3", b"ID3"), ("a/x.heic", b"....")]);
+    tulis_zip(&f.p("a.zip"), &[("a/x.heic", b"...."), ("a/x.tif", b"...."), ("a/x.mkv", b"....")]);
     let sebelum = nama_di_folder(f.path());
-    for entri in ["a/foto.png", "a/doc.pdf", "a/lagu.mp3", "a/x.heic"] {
-        let r = pv(&f.p("a.zip"), None, Some(entri));
-        assert_eq!(r, Preview::Meta { note: "Entri ini tidak bisa dipratinjau tanpa mengekstraknya ke disk".into() }, "{entri}");
+    for entri in ["a/x.heic", "a/x.tif", "a/x.mkv"] {
+        assert_eq!(pv(&f.p("a.zip"), None, Some(entri)), Preview::Meta { note: CATATAN_ENTRI_LAIN.into() }, "{entri}");
     }
     assert_eq!(nama_di_folder(f.path()), sebelum, "tidak ada file yang dibuat");
 }
 
+fn magic_contoh() -> Vec<(&'static str, Vec<u8>, JenisInline, &'static str)> {
+    let mp4 = [&[0u8, 0, 0, 0x18][..], b"ftypmp42", &[0; 8]].concat();
+    vec![
+        ("a/f.png", png_polos(4, 3), JenisInline::Gambar, "image/png"),
+        ("a/f.jpg", jpeg_polos(8, 6, 0), JenisInline::Gambar, "image/jpeg"),
+        ("a/f.jpeg", jpeg_polos(8, 6, 0), JenisInline::Gambar, "image/jpeg"),
+        ("a/f.gif", gif_polos(8, 6), JenisInline::Gambar, "image/gif"),
+        ("a/f.bmp", bmp_polos(8, 6), JenisInline::Gambar, "image/bmp"),
+        ("a/f.webp", webp_vp8x(8, 6), JenisInline::Gambar, "image/webp"),
+        ("a/d.pdf", b"%PDF-1.7\n%isi".to_vec(), JenisInline::Pdf, "application/pdf"),
+        ("a/v.mp4", mp4.clone(), JenisInline::Video, "video/mp4"),
+        ("a/v.webm", vec![0x1A, 0x45, 0xDF, 0xA3, 0, 0], JenisInline::Video, "video/webm"),
+        ("a/l.mp3", b"ID3\x04\0\0".to_vec(), JenisInline::Audio, "audio/mpeg"),
+        ("a/l2.mp3", vec![0xFF, 0xFB, 0x90, 0], JenisInline::Audio, "audio/mpeg"),
+        ("a/l.wav", [&b"RIFF"[..], &[0; 4], b"WAVEfmt "].concat(), JenisInline::Audio, "audio/wav"),
+        ("a/l.m4a", mp4, JenisInline::Audio, "audio/mp4"),
+    ]
+}
+
+#[test]
+fn r37_arsip_entri_foto_pdf_dan_media_dikirim_inline_tanpa_menulis_disk() {
+    let f = Fixture::new();
+    let contoh = magic_contoh();
+    for (nama_arsip, bentuk) in [("a.zip", 0), ("a.tar", 1), ("a.tar.gz", 2), ("a.7z", 3)] {
+        let isi: Vec<(&str, &[u8])> = contoh.iter().map(|(n, d, _, _)| (*n, &d[..])).collect();
+        let p = f.p(nama_arsip);
+        match bentuk {
+            0 => tulis_zip(&p, &isi),
+            1 => tulis_tar(&p, &isi),
+            2 => tulis_tgz(&p, &isi),
+            _ => tulis_7z(&p, &isi),
+        }
+        let sebelum = nama_di_folder(f.path());
+        for (entri, data, jenis, mime) in &contoh {
+            let r = pv(&p, None, Some(entri));
+            let Preview::Inline { jenis: j, mime: m, data: d, exif } = r else { panic!("{nama_arsip}/{entri}: harus Inline, dapat {r:?}") };
+            assert_eq!((j, m.as_str(), &d), (*jenis, *mime, data), "{nama_arsip}/{entri}");
+            assert_eq!(exif.is_some(), *jenis == JenisInline::Gambar, "{entri}: EXIF/ukuran hanya untuk foto");
+        }
+        assert_eq!(nama_di_folder(f.path()), sebelum, "{nama_arsip}: tidak ada file yang dibuat");
+    }
+}
+
+#[test]
+fn r37_arsip_entri_inline_memuat_exif_dan_ukuran_dengan_orientasi() {
+    let f = Fixture::new();
+    let foto = jpeg_exif("Acme", "Cam 7", "2023:05:01 10:20:30", 4000, 3000, Some((640, 480)), 6);
+    tulis_zip(&f.p("a.zip"), &[("f.jpg", &foto), ("n.png", &png_polos(30, 20))]);
+    let Preview::Inline { exif, .. } = pv(&f.p("a.zip"), None, Some("f.jpg")) else { panic!() };
+    let e = exif.unwrap();
+    assert_eq!((e.width, e.height), (Some(480), Some(640)), "orientasi 6 menukar lebar dan tinggi");
+    assert_eq!(e.taken.as_deref(), Some("2023-05-01 10:20:30"));
+    assert_eq!(e.camera.as_deref(), Some("Acme Cam 7"));
+    let Preview::Inline { exif, .. } = pv(&f.p("a.zip"), None, Some("n.png")) else { panic!() };
+    let e = exif.unwrap();
+    assert_eq!((e.width, e.height, e.taken, e.camera), (Some(30), Some(20), None, None));
+}
+
+#[test]
+fn r37_arsip_entri_inline_isi_tidak_cocok_magic_adalah_meta() {
+    let f = Fixture::new();
+    tulis_zip(
+        &f.p("a.zip"),
+        &[("palsu.png", b"ini teks biasa"), ("palsu.pdf", b"MZ\x90\0"), ("palsu.mp4", b"abcdefghijkl"), ("palsu.mp3", b"zz"), ("palsu.bmp", b"BMxx"), ("palsu.webp", b"RIFF0000WAVE")],
+    );
+    for entri in ["palsu.png", "palsu.pdf", "palsu.mp4", "palsu.mp3", "palsu.bmp", "palsu.webp"] {
+        let Preview::Meta { note } = pv(&f.p("a.zip"), None, Some(entri)) else { panic!("{entri}") };
+        assert!(note.contains("tidak cocok"), "{entri}: {note}");
+    }
+}
+
+#[test]
+fn r37_arsip_entri_inline_lebih_20mb_adalah_meta() {
+    let f = Fixture::new();
+    let p = f.p("a.zip");
+    let mut w = zip::ZipWriter::new(File::create(&p).unwrap());
+    let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    w.start_file("besar.pdf", o).unwrap();
+    w.write_all(b"%PDF-1.4\n").unwrap();
+    let blok = vec![b'a'; 1024 * 1024];
+    for _ in 0..21 {
+        w.write_all(&blok).unwrap();
+    }
+    w.finish().unwrap();
+    assert_eq!(pv(&p, None, Some("besar.pdf")), Preview::Meta { note: "Tidak dipratinjau: entri lebih dari 20 MB".into() });
+}
+
+#[test]
+fn r37_serialisasi_inline_base64_dan_jenis() {
+    let v = serde_json::to_value(Preview::Inline { jenis: JenisInline::Video, mime: "video/mp4".into(), data: b"foobar".to_vec(), exif: None }).unwrap();
+    assert_eq!(v, serde_json::json!({"kind": "Inline", "jenis": "video", "mime": "video/mp4", "data": "Zm9vYmFy", "exif": null}));
+}
+
+#[test]
+fn r37_foto_exif_orientasi_menukar_lebar_dan_tinggi() {
+    let f = Fixture::new();
+    for (orient, kata) in [(1u16, (640, 480)), (3, (640, 480)), (5, (480, 640)), (6, (480, 640)), (7, (480, 640)), (8, (480, 640)), (2, (640, 480))] {
+        let p = f.p(&format!("o{orient}.jpg"));
+        fs::write(&p, jpeg_exif("A", "B", "2020:01:01 00:00:00", 4000, 3000, Some((640, 480)), orient)).unwrap();
+        let Preview::Gambar { exif, .. } = pv(&p, None, None) else { panic!() };
+        let e = exif.unwrap();
+        assert_eq!((e.width, e.height), (Some(kata.0), Some(kata.1)), "orientasi {orient}");
+    }
+    // Tanpa SOF: ukuran EXIF juga ikut ditukar.
+    let q = f.p("tanpa_sof.jpg");
+    fs::write(&q, jpeg_exif("A", "B", "2020:01:01 00:00:00", 4000, 3000, None, 8)).unwrap();
+    let Preview::Gambar { exif, .. } = pv(&q, None, None) else { panic!() };
+    let e = exif.unwrap();
+    assert_eq!((e.width, e.height), (Some(3000), Some(4000)));
+}
+
+// --- rentang kata kunci ---------------------------------------------------------------------
+
+#[test]
+fn ac20_r37_rentang_zeta_tersusun_dan_terurai_dalam_unit_utf16() {
+    let teks = "xx Z\u{e9}ta yy Ze\u{301}ta";
+    for kw in ["zeta", "Z\u{e9}ta", "ZE\u{301}TA"] {
+        assert_eq!(rentang_kata_kunci(teks, Some(kw)), [[3, 7], [11, 16]], "kata kunci {kw:?}");
+    }
+    // Isi rentang di string (indeks UTF-16) benar-benar kata itu.
+    let u: Vec<u16> = teks.encode_utf16().collect();
+    assert_eq!(String::from_utf16(&u[11..16]).unwrap(), "Ze\u{301}ta");
+}
+
+#[test]
+fn ac20_r37_rentang_i_titik_hangul_emoji_awal_dan_akhir() {
+    assert_eq!(rentang_kata_kunci("a\u{130}b", Some("i")), [[1, 2]], "İ dilipat menjadi i");
+    assert_eq!(rentang_kata_kunci("\u{130}stanbul", Some("istanbul")), [[0, 8]]);
+    // Hangul: tersusun tidak cocok dengan suku kata lain (한 bukan 하).
+    assert_eq!(rentang_kata_kunci("한글 하", Some("하")), [[3, 4]]);
+    assert_eq!(rentang_kata_kunci("한글 하", Some("한")), [[0, 1]]);
+    // Terurai (jamo): satu suku kata = 3 unit, dan kata kunci tersusun tetap cocok.
+    let terurai = "\u{1112}\u{1161}\u{11AB} \u{1112}\u{1161}";
+    assert_eq!(rentang_kata_kunci(terurai, Some("하")), [[4, 6]]);
+    assert_eq!(rentang_kata_kunci(terurai, Some("한")), [[0, 3]]);
+    // Emoji (2 unit UTF-16) sebelum kecocokan menggeser indeks.
+    assert_eq!(rentang_kata_kunci("😀 zeta", Some("zeta")), [[3, 7]]);
+    assert_eq!(rentang_kata_kunci("😀😀zeta😀", Some("zeta")), [[4, 8]]);
+    // Awal dan akhir teks, serta tanpa tumpang tindih.
+    assert_eq!(rentang_kata_kunci("zeta x ZETA", Some("zeta")), [[0, 4], [7, 11]]);
+    assert_eq!(rentang_kata_kunci("aaa", Some("aa")), [[0, 2]]);
+    assert_eq!(rentang_kata_kunci("zeta", Some("zeta")), [[0, 4]]);
+    assert_eq!(rentang_kata_kunci("zeta", Some("")), Vec::<[u32; 2]>::new());
+    assert_eq!(rentang_kata_kunci("zeta", None), Vec::<[u32; 2]>::new());
+    assert_eq!(rentang_kata_kunci("", Some("a")), Vec::<[u32; 2]>::new());
+}
+
+#[test]
+fn ac20_r37_hits_sama_dengan_jumlah_rentang_pada_teks_dan_docx() {
+    let f = Fixture::new();
+    let p = f.p("a.txt");
+    fs::write(&p, "😀 Zéta, Ze\u{301}ta, zeta").unwrap();
+    let Preview::Teks { content, hits, ranges, .. } = pv(&p, Some("zeta"), None) else { panic!() };
+    assert_eq!(hits as usize, ranges.len());
+    assert_eq!(ranges, [[3, 7], [9, 14], [16, 20]]);
+    let u: Vec<u16> = content.encode_utf16().collect();
+    assert_eq!(String::from_utf16(&u[9..14]).unwrap(), "Ze\u{301}ta");
+    // docx: rentang per paragraf.
+    let d = f.p("a.docx");
+    tulis_docx(&d, &dokumen_docx(&format!("{}{}{}", par("zeta di awal"), par("tanpa"), par("😀 akhir Z\u{e9}ta"))));
+    let Preview::Docx { paragraphs, hits, ranges, .. } = pv(&d, Some("zeta"), None) else { panic!() };
+    assert_eq!(paragraphs.len(), 3);
+    assert_eq!(ranges, vec![vec![[0, 4]], vec![], vec![[9, 13]]]);
+    assert_eq!(hits, 2);
+}
+
+// --- xlsx: unescape atribut ----------------------------------------------------------------
+
+#[test]
+fn r37_xlsx_atribut_entitas_dibuka_pada_format_dan_target() {
+    let f = Fixture::new();
+    let p = f.p("entitas.xlsx");
+    let gaya = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+        <numFmts count=\"1\"><numFmt numFmtId=\"170\" formatCode=\"dd&quot;/&quot;mm&quot;/&quot;yyyy\"/></numFmts>\
+        <cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"170\"/></cellXfs></styleSheet>";
+    let relasi = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Id=\"rId1\" Type=\"x\" Target=\"worksheets/a&amp;b.xml\"/></Relationships>";
+    tulis_zip(
+        &p,
+        &[
+            ("xl/workbook.xml", buku("rId1", "rId2").as_bytes()),
+            ("xl/_rels/workbook.xml.rels", relasi.as_bytes()),
+            ("xl/styles.xml", gaya.as_bytes()),
+            ("xl/worksheets/a&b.xml", lembar("<row><c s=\"1\"><v>45000</v></c></row>").as_bytes()),
+        ],
+    );
+    // Bila `&amp;` di Target tidak dibuka, sheet tidak ditemukan; bila format `&quot;` tidak dibuka,
+    // kutipnya tetap dalam kode dan tanggalnya tidak dikenali (hanya `dd`/`mm`/`yyyy` di dalam kutip).
+    assert_eq!(pv(&p, None, None), Preview::Sheet { rows: vec![vec!["2023-03-15".into()]], truncated: false });
+}
+
+// --- jalur dan pintasan murni --------------------------------------------------------------
+
+#[test]
+fn r36_jalur_biasa_hanya_drive_dan_unc() {
+    for ok in [r"C:\a\b.txt", r"c:/a/b.txt", r"\\?\C:\a\b.txt", r"\\server\share\a.txt", r"\\?\UNC\server\share\a.txt", r"D:\.tmpAbC\nul2.txt", r"C:\a\CONSOLE.txt", r"C:\a\COM10.txt", r"C:\a\x.com.txt"] {
+        assert!(jalur_biasa(Path::new(ok)), "{ok}");
+    }
+    for buruk in [
+        r"\\.\pipe\x", r"\\.\NUL", r"\\?\GLOBALROOT\Device\Null", r"\\?\pipe\x", r"relatif.txt", r"C:relatif.txt", r"C:\a\NUL", r"C:\a\nul.txt", r"C:\a\Com1",
+        r"C:\a\LPT3.log", r"C:\a\CON ", r"C:\a\aux.", r"C:\a\b.txt:aliran", r"\\?\UNC\", r"\\", "C:\\a\\COM\u{b9}.txt", "",
+    ] {
+        assert!(!jalur_biasa(Path::new(buruk)), "{buruk}");
+    }
+}
+
+#[test]
+fn r36_jenis_pintasan_tanpa_thumbnail_dan_jenis_yang_perlu_konfirmasi() {
+    for n in ["a.lnk", "a.URL", "a.scf", "a.library-ms", "a.searchconnector-ms", "a.search-ms", "a.website", "a.appref-ms", "C:/x/y.Lnk"] {
+        assert!(shell::tanpa_thumbnail(n), "{n}");
+    }
+    for n in ["a.png", "a.heic", "lnk", "a.txt", "a.lnk.png"] {
+        assert!(!shell::tanpa_thumbnail(n), "{n}");
+    }
+    for n in [
+        "a.exe", "a.EXE", "a.com", "a.bat", "a.cmd", "a.ps1", "a.vbs", "a.vbe", "a.js", "a.jse", "a.wsf", "a.wsh", "a.msi", "a.msp", "a.scr", "a.pif", "a.cpl", "a.hta", "a.reg", "a.jar",
+        "a.lnk", "a.url", "a.docm", "a.xlsm", "a.py", "a.msc", "a.exe ", "a.exe.", "C:/x/Setup.Exe",
+    ] {
+        assert!(shell::perlu_konfirmasi(n), "{n}");
+    }
+    for n in ["a.txt", "a.png", "a.pdf", "a.docx", "a.xlsx", "a.zip", "a.mp4", "tanpa_ekstensi", "a.exe.txt", "exe", ""] {
+        assert!(!shell::perlu_konfirmasi(n), "{n}");
+    }
+}
+
+#[test]
+fn r36_open_default_file_berbahaya_tanpa_konfirmasi_ditolak_sebelum_shell() {
+    let f = Fixture::new();
+    for nama in ["a.bat", "a.exe", "a.ps1", "a.lnk"] {
+        let p = f.p(nama);
+        fs::write(&p, "echo x").unwrap();
+        let r = shell::open_default(&p, false);
+        assert!(matches!(r, Err(shell::BukaGalat::PerluKonfirmasi(ref t)) if t.contains("Konfirmasi")), "{nama}: {r:?}");
+    }
+    // File hilang: galat biasa meskipun berbahaya (tidak ada yang dibuka).
+    assert!(matches!(shell::open_default(&f.p("hilang.exe"), true), Err(shell::BukaGalat::Gagal(_))));
+}
 fn nama_di_folder(d: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     v.sort();
@@ -961,7 +1199,7 @@ fn r37_foto_exif_tanggal_kamera_dan_ukuran() {
     let f = Fixture::new();
     // SOF (640x480) menang atas PixelXDimension EXIF (4000x3000).
     let p = f.p("foto.jpg");
-    fs::write(&p, jpeg_exif("Acme", "Cam 7", "2023:05:01 10:20:30", 4000, 3000, Some((640, 480)))).unwrap();
+    fs::write(&p, jpeg_exif("Acme", "Cam 7", "2023:05:01 10:20:30", 4000, 3000, Some((640, 480)), 1)).unwrap();
     let Preview::Gambar { exif, .. } = pv(&p, None, None) else { panic!() };
     let e = exif.expect("exif");
     assert_eq!((e.width, e.height), (Some(640), Some(480)));
@@ -969,7 +1207,7 @@ fn r37_foto_exif_tanggal_kamera_dan_ukuran() {
     assert_eq!(e.camera.as_deref(), Some("Acme Cam 7"));
     // Model yang sudah diawali merek tidak digandakan.
     let q = f.p("foto2.jpg");
-    fs::write(&q, jpeg_exif("Acme", "ACME Cam 7", "2024:01:02 03:04:05", 10, 20, Some((10, 20)))).unwrap();
+    fs::write(&q, jpeg_exif("Acme", "ACME Cam 7", "2024:01:02 03:04:05", 10, 20, Some((10, 20)), 1)).unwrap();
     let Preview::Gambar { exif, .. } = pv(&q, None, None) else { panic!() };
     assert_eq!(exif.unwrap().camera.as_deref(), Some("ACME Cam 7"));
 }
@@ -978,7 +1216,7 @@ fn r37_foto_exif_tanggal_kamera_dan_ukuran() {
 fn r37_foto_exif_tanpa_sof_memakai_ukuran_exif_dan_tanggal_kosong_diabaikan() {
     let f = Fixture::new();
     let p = f.p("tanpa_sof.jpg");
-    fs::write(&p, jpeg_exif("", "", "    :  :     :  :  ", 4000, 3000, None)).unwrap();
+    fs::write(&p, jpeg_exif("", "", "    :  :     :  :  ", 4000, 3000, None, 1)).unwrap();
     let Preview::Gambar { exif, .. } = pv(&p, None, None) else { panic!() };
     let e = exif.expect("exif");
     assert_eq!((e.width, e.height), (Some(4000), Some(3000)));
@@ -1038,7 +1276,7 @@ fn r36_pratinjau_tidak_pernah_mengubah_file() {
     tulis_7z(&f.p("a.7z"), &[("x.txt", b"isi")]);
     fs::write(f.p("a.txt"), "isi").unwrap();
     fs::write(f.p("a.png"), png_polos(4, 4)).unwrap();
-    fs::write(f.p("a.jpg"), jpeg_exif("A", "B", "2020:01:01 00:00:00", 1, 1, Some((1, 1)))).unwrap();
+    fs::write(f.p("a.jpg"), jpeg_exif("A", "B", "2020:01:01 00:00:00", 1, 1, Some((1, 1)), 1)).unwrap();
     fs::write(f.p("a.pdf"), b"%PDF").unwrap();
     fs::write(f.p("a.heic"), b"x").unwrap();
     let ambil = |d: &Path| -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
@@ -1083,7 +1321,7 @@ fn r36_file_hanya_online_tidak_dibuka() {
     // Tiap jenis: bila dibuka hasilnya bukan Meta (isinya valid). Semuanya harus Meta berketerangan.
     fs::write(f.p("a.txt"), "zeta").unwrap();
     fs::write(f.p("a.png"), png_polos(4, 4)).unwrap();
-    fs::write(f.p("a.jpg"), jpeg_exif("A", "B", "2020:01:01 00:00:00", 1, 1, Some((1, 1)))).unwrap();
+    fs::write(f.p("a.jpg"), jpeg_exif("A", "B", "2020:01:01 00:00:00", 1, 1, Some((1, 1)), 1)).unwrap();
     tulis_docx(&f.p("a.docx"), &dokumen_docx(&par("zeta")));
     tulis_xlsx(&f.p("a.xlsx"), &lembar("<row><c><v>1</v></c></row>"), &lembar(""), &string_bersama(&[]));
     tulis_zip(&f.p("a.zip"), &[("x.txt", b"zeta")]);
@@ -1197,7 +1435,7 @@ fn r36_pratinjau_bawaan_memakai_anggaran_2_detik_dan_pool_bersama() {
     let p = f.p("a.txt");
     fs::write(&p, "halo zeta").unwrap();
     let r = dengan_batas(10, move || preview(&p, Some("zeta"), None));
-    assert_eq!(r, Preview::Teks { content: "halo zeta".into(), truncated: false, hits: 1 });
+    assert_eq!(r, Preview::Teks { content: "halo zeta".into(), truncated: false, hits: 1, ranges: vec![[5, 9]] });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1245,7 +1483,7 @@ fn shell_galat_shellexecute_berbahasa_indonesia() {
 fn shell_file_hilang_galat_tanpa_menyentuh_shell() {
     let f = Fixture::new();
     let hilang = f.p("tidak ada, \"x\".txt");
-    assert_eq!(shell::open_default(&hilang), Err("File atau foldernya tidak ditemukan".to_string()));
+    assert_eq!(shell::open_default(&hilang, true), Err(shell::BukaGalat::Gagal("File atau foldernya tidak ditemukan".to_string())));
     assert_eq!(shell::reveal(&hilang), Err("File atau foldernya tidak ditemukan".to_string()));
     assert_eq!(shell::thumbnail(&hilang, 512), None);
 }
@@ -1351,3 +1589,174 @@ fn shell_thumbnail_nyata_png_valid() {
     assert!(px(1, h - 2)[1] > px(1, 1)[1] + 100, "hijau harus naik ke bawah");
     assert_eq!(px(w / 2, h / 2)[3], 255);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Putaran perbaikan 1: hanya file biasa, pintasan, dan perbaikan kecil
+// ---------------------------------------------------------------------------------------------
+
+const CATATAN_BUKAN_BIASA: &str = "Tidak dipratinjau: bukan file biasa";
+const CATATAN_TAUTAN: &str = "Tidak dipratinjau: tautan tidak diikuti";
+
+fn harus_meta_cepat(p: &Path, catatan: &str) {
+    let mulai = Instant::now();
+    let r = pv(p, None, None);
+    assert_eq!(r, Preview::Meta { note: catatan.to_string() }, "{}", p.display());
+    assert!(mulai.elapsed() < Duration::from_secs(2), "{}: tidak boleh menunggu", p.display());
+}
+
+#[cfg(windows)]
+#[test]
+fn r36_jalur_perangkat_dan_pipa_ditolak_sebelum_dibuka() {
+    let f = Fixture::new();
+    for lurus in [
+        r"\\.\pipe\lega-uji-tidak-ada",
+        r"\\.\NUL",
+        r"\\.\C:",
+        r"\\?\GLOBALROOT\Device\Null",
+        r"\\?\pipe\x",
+        r"relatif.txt",
+        r"C:relatif.txt",
+    ] {
+        harus_meta_cepat(Path::new(lurus), CATATAN_BUKAN_BIASA);
+    }
+    // Nama perangkat di dalam folder biasa (Win32 menafsirkannya sebagai perangkat), dan aliran data.
+    for nama in ["NUL", "nul.txt", "CON", "aux.log", "COM1", "lpt9.md", "CONIN$", "NUL.tar.gz", "NUL ."] {
+        harus_meta_cepat(&f.p(nama), CATATAN_BUKAN_BIASA);
+    }
+    fs::write(f.p("a.txt"), "x").unwrap();
+    harus_meta_cepat(&f.p("a.txt:aliran"), CATATAN_BUKAN_BIASA);
+}
+
+#[cfg(windows)]
+#[test]
+fn r36_pipa_bernama_sungguhan_tidak_membuat_pekerja_macet() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+    use windows::core::PCWSTR;
+    let nama = format!(r"\\.\pipe\lega-uji-{}-{}", std::process::id(), Instant::now().elapsed().as_nanos());
+    let w: Vec<u16> = std::ffi::OsStr::new(&nama).encode_wide().chain([0]).collect();
+    // SAFETY: `w` berakhir NUL; handle pipa ditutup di akhir test.
+    let h = unsafe { CreateNamedPipeW(PCWSTR(w.as_ptr()), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 512, 512, 0, None) };
+    assert!(!h.is_invalid(), "pipa gagal dibuat");
+    harus_meta_cepat(Path::new(&nama), CATATAN_BUKAN_BIASA);
+    // SAFETY: handle milik test ini.
+    unsafe { windows::Win32::Foundation::CloseHandle(h).unwrap() };
+}
+
+#[cfg(windows)]
+#[test]
+fn r36_junction_dan_symlink_tidak_diikuti() {
+    let f = Fixture::new();
+    f.dir("asli");
+    fs::write(f.p("asli/a.txt"), "isi").unwrap();
+    let j = f.junction("tautan", "asli");
+    harus_meta_cepat(&j, CATATAN_TAUTAN);
+    // Symlink file memerlukan hak khusus; bila tidak ada, bagian ini dilewati.
+    if std::os::windows::fs::symlink_file(f.p("asli/a.txt"), f.p("s.txt")).is_ok() {
+        harus_meta_cepat(&f.p("s.txt"), CATATAN_TAUTAN);
+        let arsip = f.p("z.zip");
+        tulis_zip(&arsip, &[("a.txt", b"x")]);
+        if std::os::windows::fs::symlink_file(&arsip, f.p("s.zip")).is_ok() {
+            harus_meta_cepat(&f.p("s.zip"), CATATAN_TAUTAN);
+        }
+    }
+}
+
+static THUMB_PINTASAN: AtomicBool = AtomicBool::new(false);
+
+fn thumb_pintasan(_: &Path, _: u32) -> Option<Vec<u8>> {
+    THUMB_PINTASAN.store(true, Ordering::SeqCst);
+    Some(vec![1])
+}
+
+#[test]
+fn r36_pintasan_tidak_dibuatkan_thumbnail_shell() {
+    let f = Fixture::new();
+    for ext in ["lnk", "url", "scf", "library-ms", "searchconnector-ms", "search-ms", "website", "appref-ms", "LNK", "theme", "themepack", "settingcontent-ms", "desklink", "mydocs", "glk", "pif"] {
+        let p = f.p(&format!("x.{ext}"));
+        fs::write(&p, "[InternetShortcut]\nURL=file://server.invalid/x").unwrap();
+        let r = pv_thumb(&p, thumb_pintasan);
+        let Preview::Meta { note } = r else { panic!("{ext}: harus Meta") };
+        assert!(note.to_lowercase().contains("pintasan"), "{ext}: {note}");
+    }
+    assert!(!THUMB_PINTASAN.load(Ordering::SeqCst), "thumbnail Shell tidak boleh disentuh untuk pintasan");
+    // Jenis lain tetap boleh.
+    let q = f.p("x.heic");
+    fs::write(&q, "x").unwrap();
+    assert!(matches!(pv_thumb(&q, thumb_pintasan), Preview::Thumbnail { .. }));
+}
+
+#[test]
+fn r37_docx_kotak_teks_dalam_paragraf_tidak_menghilangkan_teks_luar() {
+    let f = Fixture::new();
+    let p = f.p("kotak.docx");
+    let isi = "<w:p><w:r><w:t>sebelum </w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>dalam kotak</w:t></w:r></w:p></w:txbxContent></w:pict></w:r><w:r><w:t>sesudah</w:t></w:r></w:p>";
+    tulis_docx(&p, &dokumen_docx(isi));
+    let Preview::Docx { paragraphs, .. } = pv(&p, None, None) else { panic!() };
+    assert_eq!(paragraphs, ["dalam kotak", "sebelum sesudah"]);
+}
+
+#[test]
+fn r37_docx_alternatecontent_fallback_tidak_menggandakan_teks() {
+    let f = Fixture::new();
+    let p = f.p("alt.docx");
+    let isi = "<w:p><w:r><mc:AlternateContent xmlns:mc=\"urn:mc\"><mc:Choice Requires=\"wps\"><w:txbxContent><w:p><w:r><w:t>satu kali</w:t></w:r></w:p></w:txbxContent></mc:Choice>\
+               <mc:Fallback><w:pict><w:txbxContent><w:p><w:r><w:t>satu kali</w:t></w:r></w:p></w:txbxContent></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>";
+    tulis_docx(&p, &dokumen_docx(isi));
+    let Preview::Docx { paragraphs, .. } = pv(&p, Some("satu"), None) else { panic!() };
+    assert_eq!(paragraphs, ["satu kali"]);
+}
+
+#[test]
+fn r37_xml_rusak_di_tengah_menandai_terpotong() {
+    let f = Fixture::new();
+    let d = f.p("rusak.docx");
+    tulis_docx(&d, &format!("<w:document xmlns:w=\"{NS_W}\"><w:body>{}<w:p><w:r><w:t>x</w:q></w:p>", par("sebelum")));
+    let Preview::Docx { truncated, .. } = pv(&d, None, None) else { panic!() };
+    assert!(truncated);
+    let x = f.p("rusak.xlsx");
+    tulis_xlsx(&x, "<worksheet><sheetData><row><c r=\"A1\"><v>1</v></c></row><row><c></q>", &lembar(""), &string_bersama(&[]));
+    let Preview::Sheet { truncated, .. } = pv(&x, None, None) else { panic!() };
+    assert!(truncated);
+}
+
+#[test]
+fn r37_teks_bom_utf32_bukan_utf16() {
+    let teks = "Zeta é 😀";
+    let mut le = vec![0xFF, 0xFE, 0, 0];
+    le.extend(teks.chars().flat_map(|c| (c as u32).to_le_bytes()));
+    let mut be = vec![0, 0, 0xFE, 0xFF];
+    be.extend(teks.chars().flat_map(|c| (c as u32).to_be_bytes()));
+    for b in [le, be] {
+        let Preview::Teks { content, .. } = teks_dari_bytes(&b, None) else { panic!("harus Teks") };
+        assert_eq!(content, teks);
+    }
+}
+
+#[test]
+fn r37_xlsx_waktu_saja_dan_angka_15_digit() {
+    let f = Fixture::new();
+    let p = f.p("waktu.xlsx");
+    let baris = "<row r=\"1\">\
+        <c r=\"A1\" s=\"3\"><v>0.5208333333333334</v></c>\
+        <c r=\"B1\" s=\"4\"><v>45000.5</v></c>\
+        <c r=\"C1\"><v>0.30000000000000004</v></c>\
+        <c r=\"D1\"><v>12345.678901234567</v></c>\
+        <c r=\"E1\" s=\"2\"><v>45000.5</v></c></row>";
+    tulis_zip(
+        &p,
+        &[
+            ("xl/workbook.xml", buku("rId1", "rId2").as_bytes()),
+            ("xl/_rels/workbook.xml.rels", RELASI.as_bytes()),
+            ("xl/styles.xml", GAYA_WAKTU.as_bytes()),
+            ("xl/worksheets/sheet1.xml", lembar(baris).as_bytes()),
+        ],
+    );
+    let Preview::Sheet { rows, .. } = pv(&p, None, None) else { panic!() };
+    assert_eq!(rows, [["12:30:00", "2023-03-15 12:00:00", "0.3", "12345.6789012346", "2023-03-15"]]);
+}
+
+const GAYA_WAKTU: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+    <numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\"/><numFmt numFmtId=\"165\" formatCode=\"yyyy\\-mm\\-dd\\ hh:mm\"/></numFmts>\
+    <cellXfs count=\"5\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"164\"/><xf numFmtId=\"21\"/><xf numFmtId=\"165\"/></cellXfs></styleSheet>";

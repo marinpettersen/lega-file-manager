@@ -9,6 +9,13 @@
 //!   arsip). Thread yang telat disebut "terbengkalai"; paling banyak [`MAKS_TERBENGKALAI`] boleh ada,
 //!   sesudah itu pratinjau baru langsung `Meta` tanpa memulai thread. Batas ini lunak: pratinjau yang
 //!   berjalan bersamaan boleh melewatinya sedikit. Panik di parser menjadi `Meta`.
+//!   Pekerja yang telat membuat pemakaian file tetap berlangsung: pembaca 7z solid hanya berhenti di batas
+//!   entri (dekompresi blok ada di dalam pustaka), jadi pekerja 7z yang terbengkalai bisa menahan arsip itu
+//!   tetap terbuka beberapa saat dan memblokir pemindahan atau penghapusannya (R-27: dilewati dan
+//!   dilaporkan, bukan gagal). Jumlahnya dibatasi pool.
+//! - **Hanya file biasa** yang dibuka ([`jalur_biasa`], `symlink_metadata`, `GetFileType`): perangkat,
+//!   pipa bernama, dan aliran data ditolak sebelum open; symlink/junction tidak diikuti (R-2). Pintasan
+//!   (lnk, url, ...) tidak dibuatkan thumbnail Shell karena Shell menyelesaikan targetnya.
 //! - **Batas ukuran** pada semua yang dibaca: teks 64 KiB; bagian XML docx/xlsx dibatasi byte
 //!   *hasil dekompresi* (bukan ukuran tertulis di zip), jumlah dan panjang paragraf/sel/kolom dibatasi,
 //!   DTD dan entitas tidak pernah diperluas; entri arsip paling besar 20 MB; daftar entri arsip yang
@@ -84,8 +91,29 @@ pub struct Exif {
     pub camera: Option<String>,
 }
 
+/// Rentang `[mulai, akhir)` dalam satuan unit kode UTF-16 (indeks string JavaScript) pada teks yang
+/// dikembalikan.
+pub type Rentang = [u32; 2];
+
+/// Jenis isi yang dikirim langsung (base64) untuk entri arsip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JenisInline {
+    Gambar,
+    Pdf,
+    Video,
+    Audio,
+}
+
 /// Hasil pratinjau. `truncated` pada `Docx`, `Sheet`, dan `Arsip` menandai isi yang dipotong oleh batas
 /// (tambahan terhadap rancangan awal agar UI bisa memberi keterangan).
+///
+/// `ranges` pada `Teks` = posisi kata kunci di `content`; pada `Docx` satu daftar per paragraf; jumlahnya
+/// selalu sama dengan `hits`. `Inline` dipakai untuk entri arsip yang tidak punya path di disk: isinya
+/// dikirim sebagai base64 beserta tipe MIME (dan EXIF untuk foto), tanpa menulis apa pun ke disk.
+///
+/// `Meta` hanya membawa keterangan. Ukuran, tanggal, dan jenis file dilengkapi UI dari pohon hasil
+/// pindai (R-36: metadata ditampilkan di samping keterangan).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind")]
 pub enum Preview {
@@ -98,10 +126,12 @@ pub enum Preview {
         content: String,
         truncated: bool,
         hits: u32,
+        ranges: Vec<Rentang>,
     },
     Docx {
         paragraphs: Vec<String>,
         hits: u32,
+        ranges: Vec<Vec<Rentang>>,
         truncated: bool,
     },
     Sheet {
@@ -119,6 +149,15 @@ pub enum Preview {
     Arsip {
         listing: Listing,
         truncated: bool,
+    },
+    Inline {
+        jenis: JenisInline,
+        mime: String,
+        /// Dikirim ke frontend sebagai string base64.
+        #[serde(serialize_with = "ser_base64")]
+        data: Vec<u8>,
+        /// Hanya untuk foto.
+        exif: Option<Exif>,
     },
     Thumbnail {
         /// PNG; dikirim ke frontend sebagai string base64.
@@ -427,16 +466,29 @@ fn kerjakan(path: &Path, kw: Option<&str>, entry: Option<&str>, cancel: &AtomicB
         Pengait::Panik => panic!("panik uji"),
     }
     // Pemeriksaan hanya-online mendahului semua pembacaan (isi, EXIF, thumbnail).
-    let md = match fs::metadata(path) {
+    // Hanya file biasa yang pernah dibuka: nama perangkat dan pipa bernama bisa memblokir pembaca selamanya.
+    if !jalur_biasa(path) {
+        return meta(CATATAN_BUKAN_BIASA);
+    }
+    // `symlink_metadata`: tautan (symlink, junction) tidak diikuti (R-2). Placeholder cloud juga reparse
+    // point tetapi bukan tautan menurut `scan` (`is_symlink` hanya benar untuk tag name-surrogate), jadi
+    // tetap sampai ke cek hanya-online di bawah.
+    let md = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return meta("File tidak ditemukan"),
         Err(_) => return meta("File tidak bisa dibaca"),
     };
+    if md.file_type().is_symlink() {
+        return meta("Tidak dipratinjau: tautan tidak diikuti");
+    }
     if hanya_online(atribut(&md)) {
         return meta("Tidak dipratinjau: hanya tersimpan online");
     }
     if md.is_dir() {
         return meta("Folder tidak punya pratinjau isi");
+    }
+    if !md.is_file() {
+        return meta(CATATAN_BUKAN_BIASA);
     }
     let nama = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if let Some(e) = entry {
@@ -446,24 +498,88 @@ fn kerjakan(path: &Path, kw: Option<&str>, entry: Option<&str>, cancel: &AtomicB
         Jenis::Gambar => gambar(path, &ekstensi(&nama), cancel),
         Jenis::Pdf => Preview::Pdf { path: path.to_path_buf() },
         Jenis::Media => Preview::Media { path: path.to_path_buf() },
-        Jenis::Teks => match File::open(path) {
+        Jenis::Teks => match buka_file(path) {
             Ok(f) => teks_dari_pembaca(Terkendali::bebas(f, cancel), kw),
             Err(_) => meta("File tidak bisa dibuka"),
         },
-        Jenis::Docx => match File::open(path) {
+        Jenis::Docx => match buka_file(path) {
             Ok(f) => docx_dari(Terkendali::bebas(BufReader::new(f), cancel), kw, cancel),
             Err(_) => meta("File tidak bisa dibuka"),
         },
-        Jenis::Xlsx => match File::open(path) {
+        Jenis::Xlsx => match buka_file(path) {
             Ok(f) => xlsx_dari(Terkendali::bebas(BufReader::new(f), cancel), cancel),
             Err(_) => meta("File tidak bisa dibuka"),
         },
-        Jenis::Arsip => daftar_arsip(path, cancel),
+        Jenis::Arsip => match buka_file(path) {
+            Ok(_) => daftar_arsip(path, cancel),
+            Err(_) => meta("File tidak bisa dibuka"),
+        },
+        // Pintasan dan sejenisnya: Shell menyelesaikan targetnya (bisa menghubungi server lain dan
+        // membocorkan kredensial Windows), jadi tidak pernah dibuatkan thumbnail.
+        Jenis::Lain if crate::shell::tanpa_thumbnail(&nama) => meta("Pintasan tidak dipratinjau agar Windows tidak menghubungi server lain"),
         Jenis::Lain => match (k.thumbnail)(path, 512) {
             Some(png) => Preview::Thumbnail { png },
             None => meta("Tidak ada pratinjau untuk jenis file ini"),
         },
     }
+}
+
+const CATATAN_BUKAN_BIASA: &str = "Tidak dipratinjau: bukan file biasa";
+
+/// Nama perangkat DOS yang oleh Win32 ditafsirkan sebagai perangkat di folder mana pun, dengan atau
+/// tanpa ekstensi dan spasi/titik di ujung.
+fn nama_perangkat(komponen: &str) -> bool {
+    let t = komponen.trim_end_matches([' ', '.']);
+    let dasar = t.split('.').next().unwrap_or("").trim_end_matches(' ').to_uppercase();
+    matches!(dasar.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$")
+        || ((dasar.starts_with("COM") || dasar.starts_with("LPT"))
+            && dasar.chars().count() == 4
+            && dasar.chars().nth(3).is_some_and(|c| matches!(c, '0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')))
+}
+
+fn komponen_biasa(sisa: &str) -> bool {
+    sisa.split(['\\', '/']).all(|k| k.is_empty() || (!k.contains([':', '?', '*', '<', '>', '|', '"']) && !nama_perangkat(k)))
+}
+
+/// Hanya path file biasa: huruf drive (`C:\...`) atau UNC (`\\server\share\...`), dengan atau tanpa
+/// awalan `\\?\`. Path relatif, `\\.\` (perangkat dan pipa), `\\?\` selain drive/UNC, nama perangkat
+/// DOS (`NUL`, `COM1`, ...), dan aliran data (`:`) ditolak sebelum ada yang membuka.
+pub fn jalur_biasa(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    if s.starts_with(r"\\.\") {
+        return false;
+    }
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        return !unc.is_empty() && komponen_biasa(unc);
+    }
+    let sisa = match s.strip_prefix(r"\\?\") {
+        Some(r) => r,
+        None => {
+            if let Some(unc) = s.strip_prefix(r"\\") {
+                return !unc.is_empty() && komponen_biasa(unc);
+            }
+            &s
+        }
+    };
+    let b = sisa.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') && komponen_biasa(&sisa[3..])
+}
+
+/// Buka file untuk dibaca dan, di Windows, pastikan yang terbuka file di disk (bukan pipa atau perangkat
+/// yang lolos dari pemeriksaan nama).
+fn buka_file(path: &Path) -> io::Result<File> {
+    let f = File::open(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+        // SAFETY: handle milik `f` yang masih terbuka.
+        if unsafe { GetFileType(HANDLE(f.as_raw_handle())) } != FILE_TYPE_DISK {
+            return Err(io::Error::other("bukan file disk"));
+        }
+    }
+    Ok(f)
 }
 
 fn daftar_arsip(path: &Path, cancel: &AtomicBool) -> Preview {
@@ -481,16 +597,15 @@ fn catatan_galat(e: &ArchiveError) -> String {
     }
 }
 
-/// Intip satu entri arsip (paling besar 20 MB) dengan aturan menurut nama entri sendiri. Jenis yang
-/// butuh path di disk (foto, PDF, media, thumbnail) tidak bisa ditampilkan tanpa mengekstrak, dan arsip
-/// di dalam arsip tidak dibuka.
+/// Intip satu entri arsip (paling besar 20 MB) dengan aturan menurut nama entri sendiri. Foto, PDF, dan
+/// media dikirim sebagai `Inline` (base64, tanpa menulis ke disk) setelah isinya dicocokkan dengan magic
+/// bytes. Jenis yang butuh path untuk Shell (heic dan lain-lain) tetap `Meta`, dan arsip di dalam arsip
+/// tidak dibuka.
 fn dari_entri(path: &Path, entry: &str, kw: Option<&str>, cancel: &AtomicBool) -> Preview {
     let nama_entri = entry.rsplit(['/', '\\']).next().unwrap_or(entry);
     match jenis_dari_nama(nama_entri) {
         Jenis::Arsip => return meta("Arsip di dalam arsip tidak dibuka"),
-        Jenis::Gambar | Jenis::Pdf | Jenis::Media | Jenis::Lain => {
-            return meta("Entri ini tidak bisa dipratinjau tanpa mengekstraknya ke disk");
-        }
+        Jenis::Lain => return meta("Entri jenis ini perlu file di disk untuk dipratinjau, dan tidak diekstrak"),
         _ => {}
     }
     let data = match archive::read_entry_cancel(path, entry, MAKS_ENTRI_ARSIP, TGZ_LIMIT_BAWAAN, cancel) {
@@ -498,11 +613,52 @@ fn dari_entri(path: &Path, entry: &str, kw: Option<&str>, cancel: &AtomicBool) -
         Err(e) => return meta(catatan_galat(&e)),
     };
     match jenis_dari_nama(nama_entri) {
+        Jenis::Gambar | Jenis::Pdf | Jenis::Media => inline_dari(nama_entri, data),
         Jenis::Teks => teks_dari_bytes(&data, kw),
         Jenis::Docx => docx_dari(Terkendali::bebas(Cursor::new(data), cancel), kw, cancel),
         Jenis::Xlsx => xlsx_dari(Terkendali::bebas(Cursor::new(data), cancel), cancel),
         _ => meta("Entri ini tidak bisa dipratinjau"),
     }
+}
+
+fn magic_cocok(ext: &str, d: &[u8]) -> bool {
+    let riff = |t: &[u8]| d.len() >= 12 && &d[..4] == b"RIFF" && &d[8..12] == t;
+    match ext {
+        "png" => d.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => d.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "gif" => d.starts_with(b"GIF87a") || d.starts_with(b"GIF89a"),
+        "bmp" => d.starts_with(b"BM") && dimensi_gambar(d).is_some(),
+        "webp" => riff(b"WEBP"),
+        "pdf" => d[..d.len().min(1024)].windows(5).any(|w| w == b"%PDF-"),
+        "mp4" | "m4a" => d.len() >= 12 && &d[4..8] == b"ftyp",
+        "webm" => d.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
+        "mp3" => d.starts_with(b"ID3") || (d.len() >= 2 && d[0] == 0xFF && d[1] & 0xE0 == 0xE0),
+        "wav" => riff(b"WAVE"),
+        _ => false,
+    }
+}
+
+fn inline_dari(nama: &str, data: Vec<u8>) -> Preview {
+    let ext = ekstensi(nama);
+    let (jenis, mime) = match ext.as_str() {
+        "jpg" | "jpeg" => (JenisInline::Gambar, "image/jpeg"),
+        "png" => (JenisInline::Gambar, "image/png"),
+        "webp" => (JenisInline::Gambar, "image/webp"),
+        "gif" => (JenisInline::Gambar, "image/gif"),
+        "bmp" => (JenisInline::Gambar, "image/bmp"),
+        "pdf" => (JenisInline::Pdf, "application/pdf"),
+        "mp4" => (JenisInline::Video, "video/mp4"),
+        "webm" => (JenisInline::Video, "video/webm"),
+        "mp3" => (JenisInline::Audio, "audio/mpeg"),
+        "wav" => (JenisInline::Audio, "audio/wav"),
+        "m4a" => (JenisInline::Audio, "audio/mp4"),
+        _ => return meta("Entri ini tidak bisa dipratinjau"),
+    };
+    if !magic_cocok(&ext, &data) {
+        return meta("Tidak dipratinjau: isi entri tidak cocok dengan jenisnya");
+    }
+    let exif = if jenis == JenisInline::Gambar { info_gambar(dimensi_dari(&mut Cursor::new(&data)), exif_dari(&mut Cursor::new(&data), &ext)) } else { None };
+    Preview::Inline { jenis, mime: mime.to_string(), data, exif }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -553,7 +709,16 @@ fn potong_di_batas_karakter(s: &mut String, maks: usize) -> bool {
 pub fn teks_dari_bytes(bytes: &[u8], kw: Option<&str>) -> Preview {
     let mut terpotong = bytes.len() > MAKS_TEKS;
     let b = &bytes[..bytes.len().min(MAKS_TEKS)];
-    let mut isi = if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) {
+    let mut isi = if b.starts_with(&[0xFF, 0xFE, 0, 0]) || b.starts_with(&[0, 0, 0xFE, 0xFF]) {
+        // UTF-32 (BOM `FF FE 00 00` jangan dibaca sebagai UTF-16 LE).
+        let le = b[0] == 0xFF;
+        b[4..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| char::from_u32(if le { u32::from_le_bytes(*c) } else { u32::from_be_bytes(*c) }).unwrap_or('\u{FFFD}'))
+            .collect::<String>()
+    } else if b.starts_with(&[0xFF, 0xFE]) || b.starts_with(&[0xFE, 0xFF]) {
         let le = b[0] == 0xFF;
         let mut unit: Vec<u16> =
             b[2..].as_chunks::<2>().0.iter().map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect();
@@ -571,18 +736,70 @@ pub fn teks_dari_bytes(bytes: &[u8], kw: Option<&str>) -> Preview {
     };
     // Dekode lossy dan UTF-16 bisa menggembung melewati 64 KiB.
     terpotong |= potong_di_batas_karakter(&mut isi, MAKS_TEKS);
-    let hits = hitung(&isi, kw);
-    Preview::Teks { content: isi, truncated: terpotong, hits }
+    let ranges = rentang_kata_kunci(&isi, kw);
+    Preview::Teks { content: isi, truncated: terpotong, hits: ranges.len() as u32, ranges }
 }
 
-/// Jumlah kemunculan kata kunci ternormalisasi di teks ternormalisasi; kata kunci kosong = 0.
-fn hitung(teks: &str, kw: Option<&str>) -> u32 {
-    let Some(kw) = kw else { return 0 };
+/// Karakter yang menempel pada karakter dasar sebelumnya saat dinormalkan: tanda gabung dan jamo Hangul
+/// vokal/akhir (NFC menyusunnya kembali menjadi satu suku kata).
+fn menempel(c: char) -> bool {
+    unicode_normalization::char::is_combining_mark(c) || matches!(c, '\u{1160}'..='\u{11FF}' | '\u{D7B0}'..='\u{D7FF}')
+}
+
+/// Posisi kemunculan kata kunci di `teks` sebagai rentang `[mulai, akhir)` dalam unit kode UTF-16.
+///
+/// Pencocokan memakai lipatan yang sama dengan [`normalize`] (huruf kecil, aksen Latin/Yunani/Sirilik
+/// dibuang, NFC), tetapi tiap karakter terlipat dipetakan kembali ke posisi aslinya: teks dibagi jadi
+/// segmen (karakter dasar + tanda gabungnya), tiap segmen dilipat sendiri, dan kecocokan melebar ke segmen
+/// utuh. Dengan begitu `Zéta` tersusun maupun terurai, `İ`, dan Hangul cocok, dan emoji (2 unit) sebelum
+/// kecocokan menggeser indeks dengan benar. Kecocokan tidak saling menimpa. Kata kunci kosong = tanpa
+/// rentang. Bila gabungan lipatan segmen ternyata berbeda dari `normalize(teks)` (susunan Unicode yang
+/// tidak terduga), hasilnya kosong daripada menandai posisi yang salah.
+pub fn rentang_kata_kunci(teks: &str, kw: Option<&str>) -> Vec<Rentang> {
+    let Some(kw) = kw else { return Vec::new() };
     let k = normalize(kw);
     if k.is_empty() {
-        return 0;
+        return Vec::new();
     }
-    u32::try_from(normalize(teks).matches(&k).count()).unwrap_or(u32::MAX)
+    // Segmen: (awal byte asli, awal UTF-16, awal byte terlipat).
+    let mut awal: Vec<(usize, u32, usize)> = Vec::new();
+    let mut terlipat = String::with_capacity(teks.len());
+    let mut u16_pos = 0u32;
+    let mut seg_awal = 0usize;
+    let mut seg_u16 = 0u32;
+    let mut ada = false;
+    let tutup = |terlipat: &mut String, awal: &mut Vec<(usize, u32, usize)>, dari: usize, ke: usize, u16_dari: u32| {
+        awal.push((dari, u16_dari, terlipat.len()));
+        terlipat.push_str(&normalize(&teks[dari..ke]));
+    };
+    for (i, c) in teks.char_indices() {
+        if ada && !menempel(c) {
+            tutup(&mut terlipat, &mut awal, seg_awal, i, seg_u16);
+            seg_awal = i;
+            seg_u16 = u16_pos;
+        }
+        ada = true;
+        u16_pos += c.len_utf16() as u32;
+    }
+    if ada {
+        tutup(&mut terlipat, &mut awal, seg_awal, teks.len(), seg_u16);
+    }
+    if terlipat != normalize(teks) {
+        return Vec::new();
+    }
+    let batas_u16 = |i: usize| awal.get(i + 1).map_or(u16_pos, |a| a.1);
+    let segmen_di = |byte: usize| awal.partition_point(|a| a.2 <= byte).saturating_sub(1);
+    let mut hasil = Vec::new();
+    let mut bebas = 0usize;
+    for (bs, m) in terlipat.match_indices(&k) {
+        let (i0, i1) = (segmen_di(bs), segmen_di(bs + m.len() - 1));
+        if i0 < bebas {
+            continue;
+        }
+        hasil.push([awal[i0].1, batas_u16(i1)]);
+        bebas = i1 + 1;
+    }
+    hasil
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -649,7 +866,12 @@ fn teks_event(ev: &Event, out: &mut Tumpukan) {
 }
 
 fn atribut_xml(e: &quick_xml::events::BytesStart, nama_lokal: &str) -> Option<String> {
-    e.attributes().flatten().find(|a| a.key.local_name().as_ref() == nama_lokal).map(|a| a.value.into_owned())
+    let a = e.attributes().flatten().find(|a| a.key.local_name().as_ref() == nama_lokal)?;
+    // Entitas bawaan dan rujukan karakter dibuka; entitas kustom (galat) dibiarkan apa adanya.
+    Some(match a.normalized_value(quick_xml::XmlVersion::Implicit1_0) {
+        Ok(v) => v.into_owned(),
+        Err(_) => a.value.into_owned(),
+    })
 }
 
 type Zip<R> = zip::ZipArchive<R>;
@@ -676,12 +898,19 @@ macro_rules! lokal {
     };
 }
 
+/// Kedalaman paragraf bersarang (kotak teks di dalam paragraf) yang dilacak.
+const MAKS_BERSARANG: usize = 16;
+
 fn parse_docx<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> (Vec<String>, bool) {
     let mut paragraf: Vec<String> = Vec::new();
     let mut total = 0usize;
     let mut terpotong = false;
-    let mut cur = Tumpukan::baru(MAKS_KARAKTER_PARAGRAF);
-    let (mut di_p, mut di_t) = (false, false);
+    // Tumpukan paragraf yang sedang terbuka: kotak teks (`w:txbxContent`) berisi `w:p` di dalam `w:p`,
+    // jadi teks paragraf luar tidak boleh hilang saat paragraf dalam selesai.
+    let mut tumpuk: Vec<Tumpukan> = Vec::new();
+    let mut lebih = 0usize; // paragraf yang lebih dalam dari MAKS_BERSARANG (isinya dianggap milik induk)
+    let mut fallback = 0usize; // di dalam mc:Fallback: duplikat isi mc:Choice, dilewati
+    let mut di_t = false;
     let mut buf = Vec::new();
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -689,30 +918,57 @@ fn parse_docx<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> (Vec<Strin
         }
         buf.clear();
         let ev = match rd.read_event_into(&mut buf) {
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(_) => {
+                terpotong = true; // XML rusak di tengah: yang terbaca sebelumnya tetap ditampilkan
+                break;
+            }
             Ok(ev) => ev,
         };
+        if fallback > 0 {
+            match &ev {
+                Event::Start(e) if lokal!(e) == "Fallback" => fallback += 1,
+                Event::End(e) if lokal!(e) == "Fallback" => fallback -= 1,
+                _ => {}
+            }
+            continue;
+        }
         match &ev {
             Event::Start(e) => match lokal!(e) {
-                "p" => {
-                    di_p = true;
-                    cur.kosongkan();
-                    cur.penuh = false;
-                }
+                "Fallback" => fallback = 1,
+                "p" if tumpuk.len() < MAKS_BERSARANG => tumpuk.push(Tumpukan::baru(MAKS_KARAKTER_PARAGRAF)),
+                "p" => lebih += 1,
                 "t" => di_t = true,
-                "tab" if di_p => cur.dorong_char('\t'),
-                "br" | "cr" if di_p => cur.dorong_char(' '),
+                "tab" => {
+                    if let Some(c) = tumpuk.last_mut() {
+                        c.dorong_char('\t');
+                    }
+                }
+                "br" | "cr" => {
+                    if let Some(c) = tumpuk.last_mut() {
+                        c.dorong_char(' ');
+                    }
+                }
                 _ => {}
             },
             Event::Empty(e) => match lokal!(e) {
-                "tab" if di_p => cur.dorong_char('\t'),
-                "br" | "cr" if di_p => cur.dorong_char(' '),
+                "tab" => {
+                    if let Some(c) = tumpuk.last_mut() {
+                        c.dorong_char('\t');
+                    }
+                }
+                "br" | "cr" => {
+                    if let Some(c) = tumpuk.last_mut() {
+                        c.dorong_char(' ');
+                    }
+                }
                 _ => {}
             },
             Event::End(e) => match lokal!(e) {
                 "t" => di_t = false,
-                "p" if di_p => {
-                    di_p = false;
+                "p" if lebih > 0 => lebih -= 1,
+                "p" => {
+                    let Some(cur) = tumpuk.pop() else { continue };
                     let teks = cur.s.trim();
                     if !teks.is_empty() {
                         if paragraf.len() >= MAKS_PARAGRAF || total >= MAKS_KARAKTER_DOCX {
@@ -726,15 +982,21 @@ fn parse_docx<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> (Vec<Strin
                 }
                 _ => {}
             },
-            ev if di_p && di_t => teks_event(ev, &mut cur),
+            ev if di_t => {
+                if let Some(c) = tumpuk.last_mut() {
+                    teks_event(ev, c);
+                }
+            }
             _ => {}
         }
     }
     // Paragraf yang belum ditutup (XML terpotong oleh batas byte atau rusak): sisa teksnya tetap diambil.
-    if di_p {
-        let teks = cur.s.trim();
-        if !teks.is_empty() && paragraf.len() < MAKS_PARAGRAF {
-            paragraf.push(teks.to_string());
+    if !tumpuk.is_empty() {
+        for cur in tumpuk.into_iter().rev() {
+            let teks = cur.s.trim();
+            if !teks.is_empty() && paragraf.len() < MAKS_PARAGRAF {
+                paragraf.push(teks.to_string());
+            }
         }
         terpotong = true;
     }
@@ -752,8 +1014,9 @@ fn docx_dari<R: Read + Seek>(r: R, kw: Option<&str>, cancel: &AtomicBool) -> Pre
     let Some((paragraphs, truncated)) = hasil else {
         return meta("Dokumen docx tidak berisi teks yang bisa dibaca");
     };
-    let hits = paragraphs.iter().fold(0u32, |a, p| a.saturating_add(hitung(p, kw)));
-    Preview::Docx { paragraphs, hits, truncated }
+    let ranges: Vec<Vec<Rentang>> = paragraphs.iter().map(|p| rentang_kata_kunci(p, kw)).collect();
+    let hits = ranges.iter().fold(0u32, |a, r| a.saturating_add(r.len() as u32));
+    Preview::Docx { paragraphs, hits, ranges, truncated }
 }
 
 // --- xlsx -------------------------------------------------------------------------------------
@@ -800,7 +1063,11 @@ fn parse_sheet<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> (Vec<Vec<
         }
         buf.clear();
         let ev = match rd.read_event_into(&mut buf) {
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => break,
+            Err(_) => {
+                terpotong = true;
+                break;
+            }
             Ok(ev) => ev,
         };
         match &ev {
@@ -876,12 +1143,34 @@ fn parse_sheet<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> (Vec<Vec<
     (baris, terpotong)
 }
 
-/// Format angka (id bawaan atau kode kustom) yang berarti tanggal/waktu.
-fn format_tanggal(id: u32, kode: Option<&str>) -> bool {
-    if matches!(id, 14..=22 | 27..=36 | 45..=47 | 50..=58) {
-        return true;
+/// Jenis format angka sel xlsx.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FormatSel {
+    Biasa,
+    Tanggal,
+    Jam,
+    TanggalJam,
+}
+
+fn dari_penanda(tanggal: bool, jam: bool) -> FormatSel {
+    match (tanggal, jam) {
+        (false, false) => FormatSel::Biasa,
+        (true, false) => FormatSel::Tanggal,
+        (false, true) => FormatSel::Jam,
+        (true, true) => FormatSel::TanggalJam,
     }
-    let Some(kode) = kode else { return false };
+}
+
+/// Format angka (id bawaan atau kode kustom): tanggal, jam, keduanya, atau angka biasa.
+fn format_sel(id: u32, kode: Option<&str>) -> FormatSel {
+    match id {
+        14..=17 | 27..=31 | 36 | 50..=58 => return FormatSel::Tanggal,
+        18..=21 | 45..=47 => return FormatSel::Jam,
+        22 | 32..=35 => return dari_penanda(true, true),
+        _ => {}
+    }
+    let Some(kode) = kode else { return FormatSel::Biasa };
+    let (mut tgl, mut jam, mut bulan) = (false, false, false);
     let mut dalam_kutip = false;
     let mut dalam_siku = false;
     let mut lompat = false;
@@ -895,15 +1184,18 @@ fn format_tanggal(id: u32, kode: Option<&str>) -> bool {
             '"' => dalam_kutip = !dalam_kutip,
             '[' if !dalam_kutip => dalam_siku = true,
             ']' if !dalam_kutip => dalam_siku = false,
-            'd' | 'm' | 'y' | 'h' | 's' | 'D' | 'M' | 'Y' | 'H' | 'S' if !dalam_kutip && !dalam_siku => return true,
+            'd' | 'y' | 'D' | 'Y' if !dalam_kutip && !dalam_siku => tgl = true,
+            'h' | 's' | 'H' | 'S' if !dalam_kutip => jam = true,
+            'm' | 'M' if !dalam_kutip && !dalam_siku => bulan = true,
             _ => {}
         }
     }
-    false
+    // `m` tanpa `d`/`y`/`h`/`s` berarti bulan.
+    dari_penanda(tgl || (bulan && !jam), jam)
 }
 
-/// `true` per indeks gaya sel (`cellXfs`) yang berformat tanggal.
-fn parse_gaya<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> Vec<bool> {
+/// Format sel per indeks gaya (`cellXfs`).
+fn parse_gaya<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> Vec<FormatSel> {
     let mut kustom: Vec<(u32, String)> = Vec::new();
     let mut xfs: Vec<u32> = Vec::new();
     let mut di_xfs = false;
@@ -929,17 +1221,24 @@ fn parse_gaya<R: BufRead>(rd: &mut Reader<R>, cancel: &AtomicBool) -> Vec<bool> 
             _ => {}
         }
     }
-    xfs.iter().map(|id| format_tanggal(*id, kustom.iter().find(|(i, _)| i == id).map(|(_, k)| k.as_str()))).collect()
+    xfs.iter().map(|id| format_sel(*id, kustom.iter().find(|(i, _)| i == id).map(|(_, k)| k.as_str()))).collect()
 }
 
-/// Serial tanggal Excel (sistem 1900) jadi `YYYY-MM-DD` atau `YYYY-MM-DD HH:MM:SS`. Serial di bawah 61
-/// (sebelum 1 Maret 1900, ada kekeliruan bawaan Excel) dan sistem 1904 tidak diterjemahkan.
-fn serial_ke_tanggal(v: f64) -> Option<String> {
-    if !v.is_finite() || !(61.0..2_958_466.0).contains(&v) {
+/// Nomor seri Excel (sistem 1900) sesuai format sel. Tanggal: serial di bawah 61 (sebelum 1 Maret 1900,
+/// ada kekeliruan bawaan Excel) dan sistem 1904 tidak diterjemahkan (`None`). Jam: pecahan hari, `HH:MM:SS`.
+fn serial_ke_teks(v: f64, f: FormatSel) -> Option<String> {
+    if !v.is_finite() || v < 0.0 || v >= 2_958_466.0 {
         return None;
     }
     let detik = (v * 86400.0).round() as i64;
     let (hari, sisa) = (detik.div_euclid(86400), detik.rem_euclid(86400));
+    let jam = format!("{:02}:{:02}:{:02}", sisa / 3600, sisa % 3600 / 60, sisa % 60);
+    if f == FormatSel::Jam {
+        return Some(jam);
+    }
+    if v < 61.0 {
+        return None;
+    }
     // Hari sejak 1970-01-01 (serial 25569 = 1970-01-01), lalu sipil dari hari (Hinnant).
     let z = hari - 25569 + 719_468;
     let era = z.div_euclid(146_097);
@@ -950,11 +1249,15 @@ fn serial_ke_tanggal(v: f64) -> Option<String> {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    Some(if sisa == 0 {
-        format!("{y:04}-{m:02}-{d:02}")
-    } else {
-        format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", sisa / 3600, sisa % 3600 / 60, sisa % 60)
-    })
+    Some(if f == FormatSel::TanggalJam && sisa != 0 { format!("{y:04}-{m:02}-{d:02} {jam}") } else { format!("{y:04}-{m:02}-{d:02}") })
+}
+
+/// Angka paling banyak 15 digit signifikan (batas ketelitian Excel): `0.30000000000000004` jadi `0.3`.
+fn angka_15_digit(mentah: &str) -> String {
+    match mentah.trim().parse::<f64>() {
+        Ok(v) if v.is_finite() => format!("{v:.14e}").parse::<f64>().map_or_else(|_| mentah.to_string(), |r| r.to_string()),
+        _ => mentah.to_string(),
+    }
 }
 
 /// Cari target relasi `rid` di `workbook.xml.rels`.
@@ -1081,7 +1384,7 @@ fn xlsx_dari<R: Read + Seek>(r: R, cancel: &AtomicBool) -> Preview {
     Preview::Sheet { rows, truncated: terpotong }
 }
 
-fn nilai_sel(s: &Sel, bersama: &std::collections::BTreeMap<usize, String>, gaya: &[bool]) -> String {
+fn nilai_sel(s: &Sel, bersama: &std::collections::BTreeMap<usize, String>, gaya: &[FormatSel]) -> String {
     let mut t = match s.jenis {
         JenisSel::StringBersama => s.nilai.trim().parse::<usize>().ok().and_then(|i| bersama.get(&i).cloned()).unwrap_or_default(),
         JenisSel::Bool => match s.nilai.trim() {
@@ -1089,10 +1392,11 @@ fn nilai_sel(s: &Sel, bersama: &std::collections::BTreeMap<usize, String>, gaya:
             "0" => "SALAH".to_string(),
             _ => s.nilai.clone(),
         },
-        JenisSel::Angka if gaya.get(s.gaya).copied().unwrap_or(false) => {
-            s.nilai.trim().parse::<f64>().ok().and_then(serial_ke_tanggal).unwrap_or_else(|| s.nilai.clone())
-        }
-        JenisSel::Angka | JenisSel::Galat | JenisSel::Teks | JenisSel::Inline => s.nilai.clone(),
+        JenisSel::Angka => match gaya.get(s.gaya).copied().unwrap_or(FormatSel::Biasa) {
+            FormatSel::Biasa => angka_15_digit(&s.nilai),
+            f => s.nilai.trim().parse::<f64>().ok().and_then(|v| serial_ke_teks(v, f)).unwrap_or_else(|| angka_15_digit(&s.nilai)),
+        },
+        JenisSel::Galat | JenisSel::Teks | JenisSel::Inline => s.nilai.clone(),
     };
     potong_di_batas_karakter(&mut t, MAKS_SEL * 4);
     t
@@ -1103,24 +1407,36 @@ fn nilai_sel(s: &Sel, bersama: &std::collections::BTreeMap<usize, String>, gaya:
 // ---------------------------------------------------------------------------------------------
 
 fn gambar(path: &Path, ext: &str, cancel: &AtomicBool) -> Preview {
-    let dims = File::open(path).ok().and_then(|f| {
-        let mut r = BufReader::new(Terkendali::dibatasi(f, cancel, MAKS_BACA_EXIF));
-        dimensi_dari(&mut r)
-    });
-    let mut exif = if matches!(ext, "jpg" | "jpeg" | "png" | "webp") { baca_exif(path, cancel) } else { None };
+    let dims = buka_file(path).ok().and_then(|f| dimensi_dari(&mut BufReader::new(Terkendali::dibatasi(f, cancel, MAKS_BACA_EXIF))));
+    let ex = if matches!(ext, "jpg" | "jpeg" | "png" | "webp") {
+        buka_file(path).ok().and_then(|f| exif_dari(&mut BufReader::new(Terkendali::dibatasi(f, cancel, MAKS_BACA_EXIF)), ext))
+    } else {
+        None
+    };
+    Preview::Gambar { path: path.to_path_buf(), exif: info_gambar(dims, ex) }
+}
+
+/// Gabungkan ukuran header (diutamakan) dengan EXIF, lalu terapkan orientasi EXIF: orientasi 5-8 memutar
+/// 90 derajat, jadi lebar dan tinggi yang dilaporkan ditukar (sesuai tampilan foto).
+fn info_gambar(dims: Option<(u32, u32)>, ex: Option<(Exif, u32)>) -> Option<Exif> {
+    let (mut e, orientasi) = ex.unwrap_or((Exif { width: None, height: None, taken: None, camera: None }, 1));
     if let Some((w, h)) = dims {
-        let e = exif.get_or_insert(Exif { width: None, height: None, taken: None, camera: None });
         e.width = Some(w);
         e.height = Some(h);
     }
-    Preview::Gambar { path: path.to_path_buf(), exif }
+    if (5..=8).contains(&orientasi) {
+        std::mem::swap(&mut e.width, &mut e.height);
+    }
+    (e.width.is_some() || e.height.is_some() || e.taken.is_some() || e.camera.is_some()).then_some(e)
 }
 
-fn baca_exif(path: &Path, cancel: &AtomicBool) -> Option<Exif> {
+/// EXIF dari pembaca (paling banyak yang diberikan pembacanya) beserta nilai orientasi (1 bila tidak ada).
+fn exif_dari<R: BufRead + Seek>(r: &mut R, ext: &str) -> Option<(Exif, u32)> {
     use exif::{In, Tag, Value};
-    let f = File::open(path).ok()?;
-    let mut r = BufReader::new(Terkendali::dibatasi(f, cancel, MAKS_BACA_EXIF));
-    let ex = exif::Reader::new().read_from_container(&mut r).ok()?;
+    if !matches!(ext, "jpg" | "jpeg" | "png" | "webp") {
+        return None;
+    }
+    let ex = exif::Reader::new().read_from_container(r).ok()?;
     let teks = |tag: Tag| -> Option<String> {
         let f = ex.get_field(tag, In::PRIMARY)?;
         if let Value::Ascii(v) = &f.value {
@@ -1130,7 +1446,8 @@ fn baca_exif(path: &Path, cancel: &AtomicBool) -> Option<Exif> {
             None
         }
     };
-    let angka = |tag: Tag| ex.get_field(tag, In::PRIMARY).and_then(|f| f.value.get_uint(0)).filter(|&n| n > 0);
+    let angka = |tag: Tag| ex.get_field(tag, In::PRIMARY).and_then(|f| f.value.get_uint(0));
+    let positif = |tag: Tag| angka(tag).filter(|&n| n > 0);
     let tanggal = teks(Tag::DateTimeOriginal).or_else(|| teks(Tag::DateTimeDigitized)).and_then(|s| format_tanggal_exif(&s));
     let kamera = match (teks(Tag::Make), teks(Tag::Model)) {
         (Some(a), Some(b)) if b.to_lowercase().starts_with(&a.to_lowercase()) => Some(b),
@@ -1138,12 +1455,12 @@ fn baca_exif(path: &Path, cancel: &AtomicBool) -> Option<Exif> {
         (a, b) => a.or(b),
     };
     let e = Exif {
-        width: angka(Tag::PixelXDimension).or_else(|| angka(Tag::ImageWidth)),
-        height: angka(Tag::PixelYDimension).or_else(|| angka(Tag::ImageLength)),
+        width: positif(Tag::PixelXDimension).or_else(|| positif(Tag::ImageWidth)),
+        height: positif(Tag::PixelYDimension).or_else(|| positif(Tag::ImageLength)),
         taken: tanggal,
         camera: kamera,
     };
-    (e.width.is_some() || e.height.is_some() || e.taken.is_some() || e.camera.is_some()).then_some(e)
+    Some((e, angka(Tag::Orientation).unwrap_or(1)))
 }
 
 /// `2023:05:01 10:20:30` jadi `2023-05-01 10:20:30`; bentuk lain (termasuk isian kosong) = `None`.
@@ -1294,8 +1611,10 @@ mod tests {
 
     #[test]
     fn serial_tanggal() {
-        assert_eq!(serial_ke_tanggal(25569.0).as_deref(), Some("1970-01-01"));
-        assert_eq!(serial_ke_tanggal(45000.5).as_deref(), Some("2023-03-15 12:00:00"));
-        assert_eq!(serial_ke_tanggal(10.0), None);
+        assert_eq!(serial_ke_teks(25569.0, FormatSel::Tanggal).as_deref(), Some("1970-01-01"));
+        assert_eq!(serial_ke_teks(45000.5, FormatSel::TanggalJam).as_deref(), Some("2023-03-15 12:00:00"));
+        assert_eq!(serial_ke_teks(45000.5, FormatSel::Tanggal).as_deref(), Some("2023-03-15"));
+        assert_eq!(serial_ke_teks(10.0, FormatSel::Tanggal), None);
+        assert_eq!(serial_ke_teks(0.5, FormatSel::Jam).as_deref(), Some("12:00:00"));
     }
 }

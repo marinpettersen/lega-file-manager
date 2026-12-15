@@ -694,6 +694,8 @@ pub fn read_entry_limit(path: &Path, entry: &str, max: u64, tgz_limit: u64) -> R
 /// dibaca, dan bila menyala hasilnya `Dibatalkan`. Dipakai pratinjau agar pembacaan yang melewati
 /// anggaran waktu berhenti sendiri. Batasan: untuk 7z solid, dekompresi blok di dalam pustaka hanya
 /// berhenti di batas entri.
+/// Akibatnya pembaca 7z yang terlambat bisa menahan arsip tetap terbuka beberapa saat dan memblokir
+/// pemindahan atau penghapusannya (dilewati dan dilaporkan, R-27).
 pub fn read_entry_cancel(path: &Path, entry: &str, max: u64, tgz_limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
     baca_impl(path, entry, max, tgz_limit, BOM_DEKOMPRESI_BAWAAN, cancel)
 }

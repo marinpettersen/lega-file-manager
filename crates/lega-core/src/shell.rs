@@ -5,8 +5,11 @@
 //! Tidak ada yang menampilkan UI Lega sendiri. Fungsi murni (`untuk_shell`, `bgra_ke_png`,
 //! `galat_shellexecute`) dipisah agar bisa diuji tanpa menyentuh Shell.
 
+use std::fmt;
 use std::io::Write;
 use std::path::Path;
+
+use serde::Serialize;
 
 use crate::scan::{atribut, hanya_online};
 
@@ -28,6 +31,56 @@ pub fn untuk_shell(p: &Path) -> String {
         s.into_owned()
     }
 }
+
+fn ekstensi_kecil(p: &Path) -> String {
+    let nama = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let nama = nama.trim_end_matches([' ', '.']);
+    nama.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default()
+}
+
+/// Jenis pintasan dan sejenisnya: Shell menyelesaikan targetnya saat membuat thumbnail, dan itu bisa
+/// menghubungi server lain (membocorkan kredensial Windows). Tidak pernah dibuatkan thumbnail.
+const JENIS_PINTASAN: &[&str] = &[
+    "lnk", "url", "scf", "library-ms", "searchconnector-ms", "search-ms", "website", "appref-ms", "desklink", "mydocs", "zfsendtotarget", "glk", "pif",
+    "theme", "themepack", "settingcontent-ms", "xnk", "shb", "shs", "application", "gadget",
+];
+
+/// `true` bila nama/path ini jenis pintasan yang tidak boleh dibuatkan thumbnail Shell.
+pub fn tanpa_thumbnail(nama: impl AsRef<Path>) -> bool {
+    JENIS_PINTASAN.contains(&ekstensi_kecil(nama.as_ref()).as_str())
+}
+
+/// Jenis yang menjalankan kode (atau memuat skrip/makro) saat dibuka dengan aplikasi bawaan.
+const JENIS_BISA_JALAN: &[&str] = &[
+    "exe", "com", "bat", "cmd", "ps1", "ps1xml", "ps2", "psc1", "psc2", "psm1", "vbs", "vbe", "vb", "js", "jse", "wsf", "wsh", "ws", "msi", "msp", "mst", "scr", "pif", "cpl",
+    "hta", "reg", "jar", "lnk", "url", "scf", "inf", "sct", "msc", "msh", "msh1", "msh2", "mshxml", "application", "gadget", "appref-ms", "library-ms", "search-ms",
+    "searchconnector-ms", "website", "settingcontent-ms", "chm", "py", "pyw", "sh", "msix", "appx", "msixbundle", "appxbundle", "appinstaller", "diagcab", "docm", "dotm",
+    "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "sldm", "glk", "xnk", "shb", "shs", "desklink", "mydocs", "zfsendtotarget", "theme", "themepack",
+];
+
+/// `true` bila membuka file ini dengan aplikasi bawaan bisa menjalankan kode, jadi perlu konfirmasi.
+pub fn perlu_konfirmasi(path: impl AsRef<Path>) -> bool {
+    JENIS_BISA_JALAN.contains(&ekstensi_kecil(path.as_ref()).as_str())
+}
+
+/// Kegagalan `open_default`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "note")]
+pub enum BukaGalat {
+    /// File yang bisa menjalankan kode dan belum dikonfirmasi pengguna.
+    PerluKonfirmasi(String),
+    Gagal(String),
+}
+
+impl fmt::Display for BukaGalat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BukaGalat::PerluKonfirmasi(t) | BukaGalat::Gagal(t) => f.write_str(t),
+        }
+    }
+}
+
+impl std::error::Error for BukaGalat {}
 
 /// Teks galat berbahasa Indonesia untuk kode kembali `ShellExecuteW` (nilai <= 32 = gagal).
 pub fn galat_shellexecute(kode: isize) -> String {
@@ -110,6 +163,9 @@ pub fn thumbnail(path: &Path, px: u32) -> Option<Vec<u8>> {
     if hanya_online(atribut(&md)) {
         return None;
     }
+    if tanpa_thumbnail(path) {
+        return None;
+    }
     let px = px.clamp(16, MAKS_PX);
     #[cfg(windows)]
     {
@@ -123,20 +179,27 @@ pub fn thumbnail(path: &Path, px: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// Buka file dengan aplikasi bawaan Windows (`ShellExecuteW` "open", R-38). Membuka file yang bisa
-/// dijalankan (exe, bat, ...) menjalankannya: pemanggil (UI) yang menjaga hal itu.
-pub fn open_default(path: &Path) -> Result<(), String> {
+/// Buka file dengan aplikasi bawaan Windows (`ShellExecuteExW` "open", R-38) tanpa UI Shell dan dengan
+/// `SEE_MASK_NOASYNC` (thread pemanggil berakhir segera setelahnya). File yang bisa menjalankan kode
+/// (lihat [`perlu_konfirmasi`]) ditolak dengan `PerluKonfirmasi` kecuali `konfirmasi` = `true`; UI
+/// menampilkan dialog dan memanggil ulang dengan `true`.
+pub fn open_default(path: &Path, konfirmasi: bool) -> Result<(), BukaGalat> {
     if tidak_ada(path) {
-        return Err("File atau foldernya tidak ditemukan".to_string());
+        return Err(BukaGalat::Gagal("File atau foldernya tidak ditemukan".to_string()));
+    }
+    if !konfirmasi && perlu_konfirmasi(path) {
+        return Err(BukaGalat::PerluKonfirmasi("File ini bisa menjalankan program di komputer. Konfirmasi dulu sebelum membukanya.".to_string()));
     }
     #[cfg(windows)]
     {
         let w = untuk_shell(path);
-        win::di_thread_sta(move || win::buka(&w)).unwrap_or_else(|| Err("Windows tidak bisa membuka file ini".to_string()))
+        win::di_thread_sta(move || win::buka(&w))
+            .unwrap_or_else(|| Err("Windows tidak bisa membuka file ini".to_string()))
+            .map_err(BukaGalat::Gagal)
     }
     #[cfg(not(windows))]
     {
-        Err("Membuka file hanya tersedia di Windows".to_string())
+        Err(BukaGalat::Gagal("Membuka file hanya tersedia di Windows".to_string()))
     }
 }
 
@@ -168,7 +231,8 @@ mod win {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        IShellItem, IShellItemImageFactory, SHOpenFolderAndSelectItems, SHParseDisplayName, SIIGBF_THUMBNAILONLY, SHCreateItemFromParsingName, ShellExecuteW,
+        IShellItem, IShellItemImageFactory, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
+        SHParseDisplayName, SIIGBF_THUMBNAILONLY, ShellExecuteExW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{Interface, PCWSTR};
@@ -266,10 +330,28 @@ mod win {
     pub fn buka(path: &str) -> Result<(), String> {
         let w = lebar(path);
         let aksi = lebar("open");
-        // SAFETY: semua string berakhir NUL dan hidup selama pemanggilan.
-        let hasil = unsafe { ShellExecuteW(None, PCWSTR(aksi.as_ptr()), PCWSTR(w.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-        let kode = hasil.0 as isize;
-        if kode > 32 { Ok(()) } else { Err(galat_shellexecute(kode)) }
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            lpVerb: PCWSTR(aksi.as_ptr()),
+            lpFile: PCWSTR(w.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        // SAFETY: `info` dan string yang ditunjuknya hidup selama pemanggilan.
+        match unsafe { ShellExecuteExW(&mut info) } {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // Kode Win32 (HRESULT_FROM_WIN32) atau kode lama di hInstApp.
+                let kode = (e.code().0 as u32 & 0xFFFF) as isize;
+                let kode = match kode {
+                    1155 => 31, // ERROR_NO_ASSOCIATION
+                    k => k,
+                };
+                let lama = info.hInstApp.0 as isize;
+                Err(galat_shellexecute(if (1..=32).contains(&lama) { lama } else { kode }))
+            }
+        }
     }
 
     struct Pidl(*mut ITEMIDLIST);

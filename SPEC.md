@@ -162,7 +162,10 @@ lega/
 - **R-21** Pemeriksaan arsip hanya membaca daftar entri, tidak mengekstrak:
   - zip dan 7z dibaca dari direktori atau header-nya;
   - tar.gz perlu didekompresi berurutan, jadi hanya diperiksa kalau ukurannya ≤ 2 GB (ambang ini bisa diubah);
-  - arsip yang lebih besar, terenkripsi, atau rusak tetap tampil dengan keterangan "Tidak diperiksa: terlalu besar", "Terkunci", atau "Rusak".
+  - arsip yang lebih besar, terenkripsi, atau rusak tetap tampil dengan keterangan "Tidak diperiksa: terlalu besar", "Terkunci", atau "Rusak";
+  - isi tar.gz setelah didekompresi dibatasi 16 GB sebagai pengaman terhadap arsip yang mengembang tidak wajar. Arsip yang melewatinya tetap tampil dengan keterangan "Tidak diperiksa: terlalu besar";
+  - arsip OneDrive yang hanya tersimpan online tidak dibuka, karena membukanya berarti mengunduhnya. Arsip ini tetap tampil dengan keterangan "Tidak diperiksa: hanya tersimpan online";
+  - arsip yang sedang dipakai aplikasi lain atau tidak boleh diakses tetap tampil dengan keterangan "Tidak bisa dibuka", bukan "Rusak".
 
   Pemeriksaan berjalan di latar dengan progres dan bisa dibatalkan.
 - **R-22** Status awal "Relevan": kelompok 1 dicentang, kelompok 2 dan 3 tidak dicentang. Pengguna menandai Relevan atau Bukan lewat checkbox atau tombol di panel pratinjau.

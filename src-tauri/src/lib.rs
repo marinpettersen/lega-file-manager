@@ -1,6 +1,32 @@
-#[tauri::command]
-fn versi_inti() -> String {
-    lega_core::versi().to_string()
+pub mod aset;
+pub mod bridge;
+pub mod commands;
+pub mod drives;
+pub mod dto;
+pub mod error;
+pub mod events;
+pub mod fileops;
+pub mod jalur;
+pub mod state;
+pub mod sistem;
+pub mod terakhir;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use crate::drives::SumberNyata;
+use crate::events::PemancarTauri;
+use crate::fileops::BerkasNyata;
+use crate::state::{AppState, GalatJurnal, Konfigurasi, buka_jurnal};
+
+/// Folder data aplikasi: `%LOCALAPPDATA%\Lega` (riwayat dan "terakhir dipakai").
+fn folder_data() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("Lega"))
 }
 
 /// Keputusan murni: aplikasi tidak boleh berjalan bila lega-core dikompilasi dengan `test-hooks`
@@ -37,13 +63,77 @@ pub fn run() {
         berhenti_dengan(&pesan);
     }
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![versi_inti])
+        // Wajib pertama: instance kedua menyerahkan diri ke instance pertama, yang menampilkan jendelanya.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let data_dir = folder_data();
+            let jurnal = match data_dir.as_deref().map(buka_jurnal) {
+                Some(Ok(j)) => Ok(j),
+                // Cadangan bila plugin instance tunggal tidak menangkapnya: dua Lega tidak boleh menulis riwayat yang sama.
+                Some(Err(GalatJurnal::SudahTerbuka)) => berhenti_dengan(&GalatJurnal::SudahTerbuka.pesan()),
+                Some(Err(GalatJurnal::Lain(pesan))) => Err(pesan),
+                None => Err("Folder data Lega (%LOCALAPPDATA%) tidak ditemukan".to_string()),
+            };
+            let st = AppState::baru(Konfigurasi {
+                data_dir: data_dir.unwrap_or_else(|| std::env::temp_dir().join("Lega")),
+                protect: lega_core::ProtectCtx::from_env(),
+                journal: jurnal,
+                berkas: Arc::new(BerkasNyata),
+                em: Arc::new(PemancarTauri(app.handle().clone())),
+                // Lingkup aset dimulai kosong (tauri.conf.json); file diizinkan satu per satu oleh `preview`.
+                aset: Arc::new(app.asset_protocol_scope()),
+                sumber_drive: Arc::new(SumberNyata),
+            });
+            st.drives.mulai_polling();
+            app.manage(st);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            bridge::list_drives,
+            bridge::refresh_drives,
+            bridge::start_scan,
+            bridge::cancel_scan,
+            bridge::list_scans,
+            bridge::view_children,
+            bridge::top_files,
+            bridge::start_dupes,
+            bridge::pause_dupes,
+            bridge::cancel_dupes,
+            bridge::dup_groups,
+            bridge::delete_duplicates,
+            bridge::search,
+            bridge::start_archive_search,
+            bridge::cancel_archive_search,
+            bridge::plan_move,
+            bridge::move_items,
+            bridge::cancel_move,
+            bridge::recent_destinations,
+            bridge::pick_folder,
+            bridge::delete_items,
+            bridge::quarantine_items,
+            bridge::empty_recycle_bin,
+            bridge::empty_quarantine,
+            bridge::history,
+            bridge::history_items,
+            bridge::undo,
+            bridge::preview,
+            bridge::open_path,
+            bridge::reveal_path,
+            bridge::app_status,
+        ])
         .run(tauri::generate_context!())
         .expect("Lega gagal dijalankan");
 }
 
 #[cfg(test)]
-mod tests {
+mod tes_mode {
     use super::periksa_mode;
 
     #[test]

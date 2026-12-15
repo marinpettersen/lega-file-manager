@@ -11,23 +11,16 @@ use std::path::{Path, PathBuf};
 
 /// (id, alasan). Hapus entri begitu ID-nya punya test.
 const PENDING: &[(&str, &str)] = &[
-    ("AC-17b", "backend siap (empty_recycle_bin mengembalikan selisih ruang kosong, entri ditandai; uji r31a_*); teks toast \"dipindahkan ke Recycle Bin\"/\"dibebaskan\" di UI Tugas 18"),
     ("AC-21", "belum dibangun"),
     ("AC-22", "belum dibangun"),
     ("R-18", "belum dibangun"),
     ("R-29", "belum dibangun"),
-    ("R-30", "belum dibangun"),
-    ("R-35", "belum dibangun"),
-    ("R-38", "backend siap (`shell::open_default`, `shell::reveal`: ShellExecuteW \"open\" dan SHOpenFolderAndSelectItems) tetapi test hanya memeriksa penjaga jalur, konfirmasi, dan path yang sampai ke langkah akhir (perekam `shell::rekaman`, bukan Windows sungguhan), karena membuka aplikasi/Explorer tidak boleh terjadi di test; tombol \"Buka\" dan \"Buka di Explorer\" di UI (Tugas 14, 18)"),
-    ("R-6", "status aplikasi: ganti hasil lama & simpan banyak drive di AppState (Tugas 14)"),
     ("R-8", "navigasi UI (drill-down, Backspace) diverifikasi di Tugas 16"),
     ("R-U1", "belum dibangun"),
     ("R-U2", "belum dibangun"),
     ("R-U3", "belum dibangun"),
     ("R-U4", "belum dibangun"),
-    ("R-U5", "belum dibangun"),
     ("R-U6", "belum dibangun"),
-    ("R-U7", "belum dibangun"),
     ("R-U8", "belum dibangun"),
 ];
 
@@ -35,8 +28,14 @@ const PENDING: &[(&str, &str)] = &[
 /// boleh juga ada di `PENDING`), tetapi sebagian pekerjaannya ada di UI. Daftar ini dicetak oleh test
 /// `spec_trace_sebagian_dicetak_dan_valid` agar tetap terlihat. Hapus entri bila bagian itu selesai.
 const SEBAGIAN: &[(&str, &str, &str)] = &[
-    ("R-36", "metadata (ukuran, tanggal, jenis dari pohon pindai) ditampilkan di samping keterangan `Meta`", "Tugas 14 (perintah) dan UI Duplikat/Rapikan"),
-    ("R-37", "foto diperkecil saat ditampilkan, penampil PDF WebView2, pemutar HTML5 video/audio, tampilan thumbnail dan daftar arsip", "Tugas 14 dan UI Duplikat/Rapikan"),
+    ("R-30", "toast \"N GB dipindahkan ke Recycle Bin\" dengan tombol Urungkan, dan angka Peta Disk yang bergerak di layar (backend memperbarui pohon tanpa pindai ulang dan melaporkan root yang perlu dipindai ulang)", "Tugas 16 dan 18"),
+    ("R-35", "pintasan Ctrl+Z dan konfirmasi singkat (backend: `undo(None)` memilih entri terbaru yang masih bisa diurungkan)", "Tugas 18"),
+    ("R-38", "tombol Buka dan Buka di Explorer di UI; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`)", "Tugas 16 sampai 19"),
+    ("R-U5", "teks \"Tidak tersedia\" di komponen (backend mengirim null untuk waktu dan ruang yang tidak diketahui)", "Tugas 15 sampai 19"),
+    ("R-U7", "virtualisasi daftar di UI (backend membatasi tiap daftar dan membawa total)", "Tugas 15 sampai 19"),
+    ("AC-17b", "teks toast \"dipindahkan ke Recycle Bin\" dan \"dibebaskan\" di UI (backend mengembalikan selisih ruang kosong yang diukur, atau null)", "Tugas 18"),
+    ("R-36", "UI menampilkan metadata (ukuran, tanggal, jenis; sudah dikirim `preview` dari pohon pindai) di samping keterangan `Meta`", "UI Duplikat/Rapikan"),
+    ("R-37", "foto diperkecil saat ditampilkan, penampil PDF WebView2, pemutar HTML5 video/audio, tampilan thumbnail dan daftar arsip (perintah sudah mengizinkan file aset satu per satu dan CSP-nya sudah ada)", "UI Duplikat/Rapikan"),
     ("AC-20", "sorotan kata kunci digambar di panel pratinjau memakai `ranges` (backend sudah mengembalikan posisinya)", "UI Rapikan/Duplikat"),
 ];
 
@@ -120,8 +119,10 @@ fn root() -> PathBuf {
 /// Isi (huruf kecil) semua file test yang dihitung sebagai bukti.
 fn test_corpus() -> String {
     let mut all = String::new();
-    let dirs: [(PathBuf, &[&str]); 2] = [
+    // `src-tauri/src/tests` = test shell Tauri (Tugas 14): hanya folder test, bukan kode produksinya.
+    let dirs: [(PathBuf, &[&str]); 3] = [
         (Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"), &["rs"]),
+        (root().join("src-tauri/src/tests"), &["rs"]),
         (root().join("src/__tests__"), &["ts", "tsx"]),
     ];
     for (dir, exts) in dirs {

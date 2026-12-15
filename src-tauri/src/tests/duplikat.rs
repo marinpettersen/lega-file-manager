@@ -1,0 +1,260 @@
+//! Duplikat lewat perintah (R-13 sampai R-17, AC-9, AC-10). File nyata hanya di folder sementara test;
+//! penghapusan lewat `Berkas` palsu.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use lega_core::OpItem;
+use lega_core::ops::SkipReason;
+
+use super::palsu::*;
+use crate::commands as c;
+use crate::dto::{DupGroupDto, PilihanDuplikat};
+
+fn s(p: &std::path::Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// Tiga salinan identik (a, b, c) dan satu file lain berukuran sama tetapi isinya beda.
+fn siapkan_tiga_salinan(env: &Lingkungan) -> (PathBuf, PathBuf, PathBuf) {
+    let isi = vec![7u8; 3000];
+    let a = env.file_isi("satu/a.bin", &isi);
+    let b = env.file_isi("dua/b.bin", &isi);
+    let cc = env.file_isi("tiga/c.bin", &isi);
+    env.file_isi("empat/beda.bin", &vec![8u8; 3000]);
+    env.pindai_tmp();
+    (a, b, cc)
+}
+
+fn jalankan_dupes(env: &Lingkungan) -> Vec<DupGroupDto> {
+    let n_sebelum = env.em.ambil("dupes://done").len();
+    c::start_dupes(&env.st, Some(1)).unwrap();
+    let d = env.em.tunggu_n("dupes://done", n_sebelum + 1).remove(n_sebelum);
+    assert_eq!(d["ok"], true, "{d}");
+    c::dup_groups(&env.st, 0, 100).groups
+}
+
+#[test]
+fn r14_ac8_grup_hanya_untuk_isi_sama_dan_urut_penghematan_terbesar_lewat_perintah() {
+    let env = Lingkungan::baru();
+    siapkan_tiga_salinan(&env);
+    env.file_isi("besar/x1.bin", &vec![1u8; 9000]);
+    env.file_isi("besar/x2.bin", &vec![1u8; 9000]);
+    env.pindai_tmp();
+    let g = jalankan_dupes(&env);
+    assert_eq!(g.len(), 2, "file beda isi walau ukuran sama tidak ikut");
+    assert_eq!((g[0].size, g[0].savings), (9000, 9000));
+    assert_eq!((g[1].size, g[1].savings), (3000, 6000), "urut menurut penghematan: ukuran x (salinan - 1)");
+    assert!(g.iter().all(|x| x.files.iter().all(|f| !f.path.contains("beda.bin"))));
+}
+
+#[test]
+fn r15_ac10_duplikat_dapat_dijeda_dan_dilanjutkan_lewat_perintah() {
+    let env = Lingkungan::baru();
+    siapkan_tiga_salinan(&env);
+    // Perlambat pembacaan hash supaya jeda pasti tiba sebelum pekerjaan selesai (tanpa balapan).
+    env.st.uji_vertraging_dup_ms.store(80, std::sync::atomic::Ordering::Relaxed);
+    let st = env.st.clone();
+    let sudah = std::sync::atomic::AtomicBool::new(false);
+    env.em.pada("dupes://progress", move |_| {
+        // Jeda hanya pada progres pertama; sesudah dilanjutkan, progres berikutnya tidak menjeda lagi.
+        if !sudah.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            c::pause_dupes(&st, true);
+        }
+    });
+    c::start_dupes(&env.st, Some(1)).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(env.em.ambil("dupes://done").is_empty(), "selagi dijeda, pencarian tidak boleh selesai");
+    c::pause_dupes(&env.st, false);
+    let d = env.em.tunggu("dupes://done");
+    assert_eq!(d["ok"], true);
+    assert_eq!(c::dup_groups(&env.st, 0, 10).total, 1);
+}
+
+#[test]
+fn r15_ac10_pembatalan_membuang_grup_yang_sudah_dialirkan() {
+    let env = Lingkungan::baru();
+    siapkan_tiga_salinan(&env);
+    let st = env.st.clone();
+    env.em.pada("dupes://group", move |_| {
+        c::cancel_dupes(&st);
+    });
+    let id = c::start_dupes(&env.st, Some(1)).unwrap().id;
+    let d = env.em.tunggu("dupes://done");
+    assert_eq!(d["id"], id);
+    assert_eq!(d["ok"], false);
+    assert_eq!(d["dibatalkan"], true);
+    assert!(!env.em.ambil("dupes://group").is_empty(), "grup sempat dialirkan sebelum dibatalkan");
+    let hal = c::dup_groups(&env.st, 0, 10);
+    assert_eq!(hal.total, 0, "grup yang sudah dialirkan dibuang bila dibatalkan");
+    assert!(c::start_dupes(&env.st, Some(1)).is_ok(), "slot bebas lagi");
+}
+
+#[test]
+fn hanya_satu_pencarian_duplikat_berjalan() {
+    let env = Lingkungan::baru();
+    siapkan_tiga_salinan(&env);
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    env.em.pada("dupes://progress", move |_| g2.tahan());
+    c::start_dupes(&env.st, Some(1)).unwrap();
+    g.tunggu_sampai();
+    assert_eq!(c::start_dupes(&env.st, Some(1)).unwrap_err().kode, "duplikat_berjalan");
+    g.buka();
+    env.em.tunggu("dupes://done");
+}
+
+#[test]
+fn start_duplikat_tanpa_pindaian_ditolak() {
+    let env = Lingkungan::baru();
+    assert_eq!(c::start_dupes(&env.st, None).unwrap_err().kode, "tidak_ada_pindaian");
+}
+
+#[test]
+fn r17_delete_duplicates_menyimpan_tepat_satu_salinan_dan_memperbarui_grup() {
+    let env = Lingkungan::baru();
+    let (a, b, cc) = siapkan_tiga_salinan(&env);
+    let g = jalankan_dupes(&env);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].files.len(), 3);
+    let id = g[0].id.clone();
+    // c gagal (dipakai aplikasi lain): grup tersisa b dan c.
+    let cc2 = cc.clone();
+    *env.berkas.recycle_fn.lock().unwrap() = Some(Arc::new(move |t| {
+        let mut rep = semua_berhasil(&[]);
+        for x in t {
+            if x.path == cc2 {
+                rep.skipped.push((x.path.clone(), SkipReason::SedangDipakai("kode 32".into())));
+            } else {
+                rep.done.push(OpItem { from: x.path.clone(), to: None, size: x.size, ok: true, error: None, dipulihkan: None });
+                rep.bytes += x.size;
+            }
+        }
+        Ok(rep)
+    }));
+    let r = c::delete_duplicates(&env.st, &[PilihanDuplikat { group: id.clone(), keep: s(&b).to_uppercase() }]).unwrap();
+    assert_eq!(r.done.len(), 1);
+    let t = env.berkas.target_terakhir.lock().unwrap().clone();
+    let mut dihapus: Vec<PathBuf> = t.iter().map(|x| x.path.clone()).collect();
+    dihapus.sort();
+    let mut harap = vec![a.clone(), cc.clone()];
+    harap.sort();
+    assert_eq!(dihapus, harap, "semua kecuali salinan yang dipilih (huruf besar-kecil tidak dipersoalkan)");
+    assert!(t.iter().all(|x| x.size == 3000));
+
+    let hal = c::dup_groups(&env.st, 0, 10);
+    assert_eq!(hal.total, 1, "grup tetap ada dengan dua salinan");
+    assert_eq!(hal.groups[0].files.len(), 2);
+    assert_eq!(hal.groups[0].savings, 3000);
+    assert!(hal.groups[0].files.iter().all(|f| f.path != s(&a)));
+
+    // Sisakan satu: grup hilang dari daftar.
+    *env.berkas.recycle_fn.lock().unwrap() = None;
+    c::delete_duplicates(&env.st, &[PilihanDuplikat { group: id, keep: s(&b) }]).unwrap();
+    assert_eq!(c::dup_groups(&env.st, 0, 10).total, 0);
+}
+
+#[test]
+fn r17_ac9_delete_duplicates_menolak_permintaan_yang_menghapus_semua_salinan() {
+    let env = Lingkungan::baru();
+    let (a, b, _cc) = siapkan_tiga_salinan(&env);
+    let g = jalankan_dupes(&env);
+    let id = g[0].id.clone();
+    let pilih = |keep: String| PilihanDuplikat { group: id.clone(), keep };
+
+    // keep di luar grup
+    let e = c::delete_duplicates(&env.st, &[pilih(s(&env.p("empat/beda.bin")))]).unwrap_err();
+    assert_eq!(e.kode, "salinan_tidak_dikenal");
+    let e = c::delete_duplicates(&env.st, &[pilih(String::new())]).unwrap_err();
+    assert_eq!(e.kode, "salinan_tidak_dikenal");
+    // grup yang sama dua kali dengan keep berbeda = tiap salinan akan jadi korban
+    let e = c::delete_duplicates(&env.st, &[pilih(s(&a)), pilih(s(&b))]).unwrap_err();
+    assert_eq!(e.kode, "grup_ganda");
+    // grup tidak ada
+    let e = c::delete_duplicates(&env.st, &[PilihanDuplikat { group: "ab".repeat(32), keep: s(&a) }]).unwrap_err();
+    assert_eq!(e.kode, "grup_tidak_ada");
+    // tanpa pilihan
+    assert_eq!(c::delete_duplicates(&env.st, &[]).unwrap_err().kode, "tidak_ada_pilihan");
+    // salinan yang disimpan berubah sejak dipindai: core menolak (R-17), perintah meneruskan galatnya
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&a, vec![1u8; 10]).unwrap();
+    let e = c::delete_duplicates(&env.st, &[pilih(s(&a))]).unwrap_err();
+    assert_eq!(e.kode, "tidak_berlaku");
+    assert!(env.berkas.semua().is_empty(), "tidak ada yang sampai ke lega-core: {:?}", env.berkas.semua());
+}
+
+#[test]
+fn r17_delete_items_dan_karantina_menolak_bila_semua_salinan_satu_grup_ikut_dipilih() {
+    let env = Lingkungan::baru();
+    let (a, b, cc) = siapkan_tiga_salinan(&env);
+    jalankan_dupes(&env);
+    let e = c::delete_items(&env.st, &[s(&a), s(&b), s(&cc)]).unwrap_err();
+    assert_eq!(e.kode, "salinan_semua");
+    let e = c::quarantine_items(&env.st, &[s(&a), s(&b), s(&cc)]).unwrap_err();
+    assert_eq!(e.kode, "salinan_semua");
+    assert!(env.berkas.semua().is_empty());
+    // Sebagian saja boleh.
+    assert!(c::delete_items(&env.st, &[s(&a), s(&b)]).is_ok());
+}
+
+#[test]
+fn ru7_grup_duplikat_dibatasi_per_halaman_dengan_total() {
+    let env = Lingkungan::baru();
+    for i in 0..5u8 {
+        let isi = vec![i + 1; 2000 + i as usize * 100];
+        env.file_isi(&format!("a{i}/x.bin"), &isi);
+        env.file_isi(&format!("b{i}/x.bin"), &isi);
+    }
+    env.pindai_tmp();
+    let g = jalankan_dupes(&env);
+    assert_eq!(g.len(), 5);
+    let h1 = c::dup_groups(&env.st, 0, 2);
+    assert_eq!(h1.total, 5);
+    assert_eq!(h1.groups.len(), 2);
+    let h2 = c::dup_groups(&env.st, 4, 2);
+    assert_eq!(h2.groups.len(), 1);
+    assert_eq!(h1.total_savings, g.iter().map(|x| x.savings).sum::<u64>());
+    assert!(h1.groups[0].savings >= h1.groups[1].savings);
+    // Batas atas halaman.
+    assert!(c::dup_groups(&env.st, 0, 100_000).groups.len() <= 200);
+}
+
+#[test]
+fn r17_pilihan_otomatis_terlama_terbaru_dan_path_terpendek_dihitung_backend() {
+    let env = Lingkungan::baru();
+    let (_a, _b, _cc) = siapkan_tiga_salinan(&env);
+    let g = jalankan_dupes(&env);
+    let k = &g[0].keep;
+    for p in [&k.terlama, &k.terbaru, &k.path_terpendek] {
+        assert!(g[0].files.iter().any(|f| &f.path == p), "pilihan otomatis harus salah satu salinan: {p}");
+    }
+    let terpendek = g[0].files.iter().min_by_key(|f| f.path.chars().count()).unwrap();
+    assert_eq!(k.path_terpendek.chars().count(), terpendek.path.chars().count());
+}
+
+#[test]
+fn salinan_yang_dihapus_selagi_pencarian_masih_berjalan_tidak_muncul_di_hasil_akhir() {
+    let env = Lingkungan::baru();
+    let (a, b, _cc) = siapkan_tiga_salinan(&env);
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    // Tahan pencarian di progres pertama, sesudah kandidat dikumpulkan; grup pasti baru muncul sesudahnya.
+    env.em.pada("dupes://progress", move |_| g2.tahan());
+    let id = c::start_dupes(&env.st, Some(1)).unwrap().id;
+    g.tunggu_sampai();
+    // Hapus a lewat perintah file biasa (bukan lewat grup, karena grup belum ada).
+    c::delete_items(&env.st, &[s(&a)]).unwrap();
+    g.buka();
+    let d = env.em.tunggu("dupes://done");
+    assert_eq!(d["id"], id);
+    assert_eq!(d["ok"], true, "{d}");
+    let hasil = c::dup_groups(&env.st, 0, 10);
+    assert_eq!(hasil.total, 1, "sisa dua salinan (b dan c) tetap satu grup");
+    assert_eq!(hasil.groups[0].files.len(), 2);
+    for grup in &hasil.groups {
+        assert!(grup.files.iter().all(|f| f.path != s(&a)), "a sudah dihapus dan tidak boleh muncul");
+        assert!(grup.files.len() >= 2);
+    }
+    let _ = b;
+}

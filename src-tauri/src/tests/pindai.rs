@@ -1,0 +1,142 @@
+//! Pindai (R-2, R-5, R-6): hasil diganti hanya bila berhasil, satu pindaian sekali jalan, banyak root bersamaan.
+
+use super::palsu::*;
+use crate::commands as c;
+
+fn s(p: &std::path::Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+fn bytes_root(env: &Lingkungan, root: &str) -> Option<u64> {
+    c::list_scans(&env.st).into_iter().find(|x| x.root == root).map(|x| x.bytes)
+}
+
+#[test]
+fn r6_pindai_ulang_mengganti_hasil_lama_bukan_menambah() {
+    let env = Lingkungan::baru();
+    env.file("a.bin", 10);
+    let akar = s(env.tmp.path());
+    let id1 = c::start_scan(&env.st, &akar).unwrap().id;
+    let d1 = env.em.tunggu("scan://done");
+    assert_eq!(d1["id"], id1);
+    assert_eq!(d1["ok"], true);
+    assert_eq!(bytes_root(&env, &akar), Some(10));
+
+    env.file("b.bin", 5);
+    let id2 = c::start_scan(&env.st, &akar).unwrap().id;
+    assert_ne!(id1, id2);
+    let semua = env.em.tunggu_n("scan://done", 2);
+    assert_eq!(semua[1]["id"], id2);
+    let daftar = c::list_scans(&env.st);
+    assert_eq!(daftar.len(), 1, "root yang sama menggantikan, tidak menambah");
+    assert_eq!(daftar[0].bytes, 15);
+}
+
+#[test]
+fn r6_hasil_beberapa_root_disimpan_bersamaan() {
+    let env = Lingkungan::baru();
+    let kedua = tempfile::tempdir().unwrap();
+    env.file("a.bin", 10);
+    std::fs::write(kedua.path().join("b.bin"), vec![0u8; 7]).unwrap();
+    let (r1, r2) = (s(env.tmp.path()), s(kedua.path()));
+    c::start_scan(&env.st, &r1).unwrap();
+    env.em.tunggu_n("scan://done", 1);
+    c::start_scan(&env.st, &r2).unwrap();
+    env.em.tunggu_n("scan://done", 2);
+    let daftar = c::list_scans(&env.st);
+    assert_eq!(daftar.len(), 2);
+    assert_eq!(bytes_root(&env, &r1), Some(10));
+    assert_eq!(bytes_root(&env, &r2), Some(7));
+    assert!(daftar.iter().all(|x| x.terluar));
+}
+
+#[test]
+fn r6_ac3_pindai_dibatalkan_mempertahankan_hasil_lama_dan_membebaskan_slot() {
+    let env = Lingkungan::baru();
+    env.file("a.bin", 10);
+    let akar = s(env.tmp.path());
+    c::start_scan(&env.st, &akar).unwrap();
+    env.em.tunggu_n("scan://done", 1);
+    assert_eq!(bytes_root(&env, &akar), Some(10));
+
+    env.file("b.bin", 90);
+    // Batalkan dari dalam progres pertama: pindaian kedua pasti berhenti dengan Cancelled.
+    let st = env.st.clone();
+    env.em.pada("scan://progress", move |_| {
+        c::cancel_scan(&st);
+    });
+    let id2 = c::start_scan(&env.st, &akar).unwrap().id;
+    let semua = env.em.tunggu_n("scan://done", 2);
+    assert_eq!(semua[1]["id"], id2);
+    assert_eq!(semua[1]["ok"], false);
+    assert_eq!(semua[1]["dibatalkan"], true);
+    assert_eq!(bytes_root(&env, &akar), Some(10), "hasil lama tetap bila pindaian dibatalkan");
+
+    // Slot bebas: pindaian berikutnya bisa langsung mulai dan menggantikan.
+    env.em.pada("scan://progress", |_| {});
+    assert!(c::start_scan(&env.st, &akar).is_ok());
+}
+
+#[test]
+fn r6_pindai_gagal_mempertahankan_hasil_lama() {
+    let env = Lingkungan::baru();
+    let sub = env.p("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("x.bin"), vec![0u8; 33]).unwrap();
+    c::start_scan(&env.st, &s(&sub)).unwrap();
+    env.em.tunggu_n("scan://done", 1);
+    assert_eq!(bytes_root(&env, &s(&sub)), Some(33));
+
+    std::fs::remove_dir_all(&sub).unwrap(); // folder uji milik test ini
+    c::start_scan(&env.st, &s(&sub)).unwrap();
+    let d = env.em.tunggu_n("scan://done", 2).remove(1);
+    assert_eq!(d["ok"], false);
+    assert_eq!(d["dibatalkan"], false);
+    assert!(d["pesan"].as_str().is_some_and(|p| !p.is_empty()), "pesan galat Indonesia untuk UI");
+    assert_eq!(bytes_root(&env, &s(&sub)), Some(33), "hasil lama tetap bila pindaian gagal");
+}
+
+#[test]
+fn hanya_satu_pindaian_berjalan_dan_yang_kedua_ditolak_dengan_jelas() {
+    let env = Lingkungan::baru();
+    env.file("a.bin", 10);
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    env.em.pada("scan://progress", move |_| g2.tahan());
+    let akar = s(env.tmp.path());
+    c::start_scan(&env.st, &akar).unwrap();
+    g.tunggu_sampai();
+    let e = c::start_scan(&env.st, &akar).unwrap_err();
+    assert_eq!(e.kode, "pindai_berjalan");
+    assert!(!e.pesan.is_empty());
+    g.buka();
+    env.em.tunggu("scan://done");
+    assert!(c::start_scan(&env.st, &akar).is_ok(), "slot dilepas setelah pindaian selesai");
+}
+
+#[test]
+fn start_scan_menolak_path_bukan_absolut() {
+    let env = Lingkungan::baru();
+    for buruk in ["", "relatif\\folder", "\\\\.\\C:", "C:folder"] {
+        assert_eq!(c::start_scan(&env.st, buruk).unwrap_err().kode, "path_tidak_valid", "{buruk:?}");
+    }
+}
+
+#[test]
+fn pindaian_yang_tumpang_tindih_dengan_operasi_berkas_ditandai_perlu_pindai_ulang() {
+    let env = Lingkungan::baru();
+    env.file("a.bin", 10);
+    env.st.pasang_pohon(pohon_sintetis("Q:\\lain", &[("x.txt", 5), ("y.txt", 6)]));
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    env.em.pada("scan://progress", move |_| g2.tahan());
+    let akar = s(env.tmp.path());
+    c::start_scan(&env.st, &akar).unwrap();
+    g.tunggu_sampai();
+    // Operasi berkas selesai selagi pindaian berjalan: hasil pindaian itu bisa sudah usang.
+    c::delete_items(&env.st, &["Q:\\lain\\x.txt".to_string()]).unwrap();
+    g.buka();
+    env.em.tunggu("scan://done");
+    let info = c::list_scans(&env.st).into_iter().find(|x| x.root == akar).unwrap();
+    assert!(info.perlu_pindai_ulang);
+}

@@ -1,0 +1,863 @@
+//! Logika perintah: fungsi biasa di atas `AppState`. Pembungkus `#[tauri::command]` ada di `bridge.rs` dan hanya
+//! menerjemahkan argumen, memindahkan kerja disk ke `spawn_blocking`, dan meneruskan hasilnya.
+//!
+//! Batas data ke frontend (R-U7): tidak ada perintah yang mengirim seluruh pohon.
+//! - `view_children`: paling banyak [`MAKS_ITEM_TAMPILAN`] baris (R-7 sudah menggabung anak < 0,5% jadi "Lainnya",
+//!   jadi biasanya <= 201; batas hanya melindungi folder berisi file 0 B).
+//! - `top_files`: paling banyak 500 (R-11), `total` = semua yang lolos filter.
+//! - `search`: halaman `offset`/`limit` (bawaan 500, paling banyak 2000), `total` dan hitungan per kelompok.
+//! - `dup_groups`: halaman `offset`/`limit` (paling banyak 200 grup), tiap grup paling banyak 500 salinan.
+//! - `history`: halaman `offset`/`limit` (paling banyak 500), tiap entri membawa 5 item contoh; sisanya lewat
+//!   `history_items`.
+
+use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use lega_core::archive::TGZ_LIMIT_BAWAAN;
+use lega_core::dupes::MIN_SIZE_BAWAAN;
+use lega_core::ops::Target;
+use lega_core::ops::movefs::Dest;
+use lega_core::preview::Preview;
+use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts};
+use lega_core::shell::{self, BukaGalat};
+use lega_core::{Cancelled, DupCtl, DupGroup, FileKind, KeepRule, OpKind, OpStatus, ScanError, SortKey, Tree, find_duplicates, is_protected, pick_keep, removal_targets};
+use serde_json::json;
+
+use crate::aset::keputusan_aset;
+use crate::dto::*;
+use crate::error::AppError;
+use crate::events::*;
+use crate::jalur::{self, di_bawah_atau_sama};
+use crate::state::{AppState, JobArsip, JobDup, JobPindai};
+
+pub const MAKS_ITEM_TAMPILAN: usize = 1000;
+pub const BATAS_TOP_FILES: usize = 500;
+pub const HIT_BAWAAN: usize = 500;
+pub const HIT_MAKS: usize = 2000;
+pub const GRUP_MAKS: usize = 200;
+pub const RIWAYAT_MAKS: usize = 500;
+const BATCH_HIT_ARSIP: usize = 200;
+
+type St = Arc<AppState>;
+
+fn sekarang() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drive
+// ---------------------------------------------------------------------------------------------
+
+/// Daftar drive dari hasil polling terakhir (R-1). Tidak menunggu drive yang lambat.
+pub fn list_drives(st: &St) -> Result<Vec<lega_core::drives::DriveInfo>, AppError> {
+    st.drives.daftar_atau_tunggu()
+}
+
+/// Baca ulang sekarang (menunggu sebentar); bila ada drive yang lambat, mengembalikan hasil terakhir.
+pub fn refresh_drives(st: &St) -> Result<Vec<lega_core::drives::DriveInfo>, AppError> {
+    st.drives.segarkan()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pindai (R-2, R-5, R-6)
+// ---------------------------------------------------------------------------------------------
+
+/// Mulai pindaian di latar. Hanya satu pindaian sekali jalan. Hasil lama untuk root yang sama diganti hanya bila
+/// pindaian baru berhasil; dibatalkan atau gagal = hasil lama tetap (R-6).
+pub fn start_scan(st: &St, path: &str) -> Result<IdDto, AppError> {
+    let root = jalur::dari_frontend(path)?;
+    let id = st.id_baru();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut g = st.kunci();
+        if g.pindai.is_some() {
+            return Err(AppError::new("pindai_berjalan", "Pemindaian lain sedang berjalan. Tunggu sampai selesai atau batalkan dulu."));
+        }
+        g.pindai = Some(JobPindai { id, cancel: cancel.clone() });
+    }
+    let epoch = st.epoch_sekarang();
+    let sibuk_awal = st.operasi_sibuk();
+    let st2 = st.clone();
+    let mulai = std::thread::Builder::new().name("lega-pindai".into()).spawn(move || jalankan_pindai(&st2, id, &root, &cancel, epoch, sibuk_awal));
+    if mulai.is_err() {
+        st.kunci().pindai = None;
+        return Err(AppError::new("gagal", "Pemindaian tidak bisa dimulai. Coba lagi."));
+    }
+    Ok(IdDto { id })
+}
+
+fn jalankan_pindai(st: &St, id: u64, root: &Path, cancel: &AtomicBool, epoch: u64, sibuk_awal: bool) {
+    let gerbang = GerbangProgres::standar();
+    let em = st.em.clone();
+    let hasil = catch_unwind(AssertUnwindSafe(|| {
+        lega_core::scan(
+            root,
+            &|p| {
+                if gerbang.boleh() {
+                    em.emit(
+                        SCAN_PROGRESS,
+                        json!({ "id": id, "files": p.files, "bytes": p.bytes, "current": teks(&p.current), "elapsed_ms": p.elapsed_ms }),
+                    );
+                }
+            },
+            cancel,
+        )
+    }));
+    let (ok, dibatalkan, pesan, files, bytes) = match hasil {
+        Ok(Ok(tree)) => {
+            let (files, bytes) = (tree.node(tree.root).files, tree.node(tree.root).size);
+            // Operasi berkas yang berjalan selama pindaian membuat hasilnya mungkin sudah usang.
+            let usang = sibuk_awal || st.epoch_sekarang() != epoch || st.operasi_sibuk();
+            st.pasang_pohon_dengan(tree, usang);
+            (true, false, None, Some(files), Some(bytes))
+        }
+        Ok(Err(ScanError::Cancelled)) => (false, true, Some("Pemindaian dibatalkan".to_string()), None, None),
+        Ok(Err(e)) => (false, false, Some(e.to_string()), None, None),
+        Err(_) => (false, false, Some("Pemindaian berhenti tak terduga. Hasil lama tetap dipakai.".to_string()), None, None),
+    };
+    // Slot dilepas SEBELUM `done` dipancarkan: penerima `done` boleh langsung memulai pindaian baru.
+    {
+        let mut g = st.kunci();
+        if g.pindai.as_ref().is_some_and(|j| j.id == id) {
+            g.pindai = None;
+        }
+    }
+    em.emit(SCAN_DONE, json!({ "id": id, "ok": ok, "dibatalkan": dibatalkan, "pesan": pesan, "root": teks(root), "files": files, "bytes": bytes }));
+}
+
+pub fn cancel_scan(st: &St) -> bool {
+    match &st.kunci().pindai {
+        Some(j) => {
+            j.cancel.store(true, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn list_scans(st: &St) -> Vec<ScanInfoDto> {
+    let g = st.kunci();
+    g.slots
+        .iter()
+        .map(|s| ScanInfoDto {
+            root: teks(&s.tree.root_path),
+            files: s.tree.node(s.tree.root).files,
+            bytes: s.tree.node(s.tree.root).size,
+            perlu_pindai_ulang: s.perlu_pindai_ulang,
+            terluar: !g.slots.iter().any(|o| jalur::di_bawah_ketat(&s.key, &o.key)),
+            tidak_terbaca: s.tree.unreadable.len(),
+            waktu: s.waktu,
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Peta Disk dan File Besar (R-7, R-10, R-11)
+// ---------------------------------------------------------------------------------------------
+
+fn urutan(s: &str) -> Result<SortKey, AppError> {
+    match s {
+        "size" => Ok(SortKey::Size),
+        "name" => Ok(SortKey::Name),
+        "files" => Ok(SortKey::Files),
+        "mtime" => Ok(SortKey::Mtime),
+        _ => Err(AppError::new("urutan_tidak_dikenal", format!("Urutan tidak dikenal: {s}"))),
+    }
+}
+
+pub fn view_children(st: &St, root: &str, node: Option<u32>, sort: &str, desc: bool) -> Result<ChildrenViewDto, AppError> {
+    let kunci_urut = urutan(sort)?;
+    let (tree, _) = st.pohon_menurut_root(root)?;
+    let id = match node {
+        None => tree.root,
+        Some(n) => {
+            let id = lega_core::NodeId(n);
+            if (n as usize) >= tree.nodes.len() || tree.is_removed(id) || !tree.node(id).is_dir {
+                return Err(AppError::new("node_tidak_ada", "Folder ini sudah tidak ada di hasil pindaian."));
+            }
+            id
+        }
+    };
+    let mut crumbs: Vec<(u32, String)> = Vec::new();
+    let mut cur = id;
+    loop {
+        let nama = if cur == tree.root { teks(&tree.root_path) } else { tree.node(cur).name.to_string() };
+        crumbs.push((cur.0, nama));
+        match tree.node(cur).parent {
+            Some(p) if cur != tree.root => cur = p,
+            _ => break,
+        }
+    }
+    crumbs.reverse();
+    let kunci_node = jalur::kunci(&tree.path_of(id));
+    let tidak_terbaca = tree.unreadable.iter().filter(|u| di_bawah_atau_sama(&jalur::kunci(&u.path), &kunci_node)).count() as u32;
+    let semua = tree.view_children(id, kunci_urut, desc);
+    let items_total = semua.len();
+    let items = semua
+        .into_iter()
+        .take(MAKS_ITEM_TAMPILAN)
+        .map(|c| {
+            let (link, unreadable, protected) = match c.id {
+                Some(cid) => {
+                    let n = tree.node(cid);
+                    (n.link, n.unreadable, is_protected(&tree.path_of(cid), &st.protect))
+                }
+                None => (false, false, false),
+            };
+            ChildDto {
+                id: c.id.map(|i| i.0),
+                name: c.name,
+                is_dir: c.is_dir,
+                size: c.size,
+                files: c.files,
+                mtime: waktu(c.mtime),
+                category: serde_json::to_value(c.category).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+                share: c.share,
+                other_count: c.other_count,
+                link,
+                unreadable,
+                protected,
+            }
+        })
+        .collect();
+    Ok(ChildrenViewDto {
+        root: teks(&tree.root_path),
+        crumbs,
+        node: id.0,
+        total: tree.node(id).size,
+        unreadable: tidak_terbaca,
+        node_unreadable: tree.node(id).unreadable,
+        items,
+        items_total,
+        terpotong: items_total > MAKS_ITEM_TAMPILAN,
+    })
+}
+
+fn jenis_file(s: Option<&str>) -> Result<Option<FileKind>, AppError> {
+    let Some(s) = s else { return Ok(None) };
+    let k: String = s.chars().filter(|c| !matches!(c, '_' | ' ' | '-')).collect::<String>().to_lowercase();
+    Ok(Some(match k.as_str() {
+        "" | "semua" => return Ok(None),
+        "video" => FileKind::Video,
+        "arsip" => FileKind::Arsip,
+        "imagedisk" => FileKind::ImageDisk,
+        "installer" => FileKind::Installer,
+        "gambar" => FileKind::Gambar,
+        "dokumen" => FileKind::Dokumen,
+        "teks" => FileKind::Teks,
+        "audio" => FileKind::Audio,
+        "lainnya" => FileKind::Lainnya,
+        _ => return Err(AppError::new("jenis_tidak_dikenal", format!("Jenis file tidak dikenal: {s}"))),
+    }))
+}
+
+/// File terbesar dari semua pohon terluar (R-11). `limit` bawaan dan batas atas 500.
+pub fn top_files(st: &St, min_size: u64, kind: Option<&str>, limit: Option<usize>) -> Result<TopFilesDto, AppError> {
+    let kind = jenis_file(kind)?;
+    let pohon = st.pohon_terluar();
+    let refs: Vec<&Tree> = pohon.iter().map(|(_, t)| &**t).collect();
+    let n = limit.unwrap_or(BATAS_TOP_FILES).min(BATAS_TOP_FILES);
+    let items = lega_core::top_files(&refs, n, min_size, kind, &st.protect)
+        .into_iter()
+        .map(|b| BigFileDto {
+            root: pohon[b.tree_idx].0.clone(),
+            id: b.id.0,
+            path: teks(&b.path),
+            size: b.size,
+            kind: serde_json::to_value(b.kind).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+            mtime: waktu(b.mtime),
+            protected: b.protected,
+        })
+        .collect();
+    let mut total = 0u64;
+    for t in &refs {
+        for (i, n) in t.nodes.iter().enumerate() {
+            if n.is_dir || n.link || n.size < min_size || t.is_removed(lega_core::NodeId(i as u32)) {
+                continue;
+            }
+            if kind.is_some_and(|k| lega_core::file_kind_of(&n.name) != k) {
+                continue;
+            }
+            total += 1;
+        }
+    }
+    Ok(TopFilesDto { total, items })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Duplikat (R-13 sampai R-17)
+// ---------------------------------------------------------------------------------------------
+
+fn hex(h: &[u8; 32]) -> String {
+    h.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn dto_grup(st: &AppState, g: &DupGroup) -> DupGroupDto {
+    let nama = |i: usize| g.files.get(i).map(|f| teks(&f.path)).unwrap_or_default();
+    DupGroupDto {
+        id: hex(&g.hash),
+        size: g.size,
+        savings: g.savings,
+        files_total: g.files.len(),
+        files: g
+            .files
+            .iter()
+            .take(MAKS_FILE_PER_GRUP)
+            .map(|f| DupFileDto { path: teks(&f.path), size: f.size, mtime: waktu(f.mtime), created: waktu(f.created), protected: is_protected(&f.path, &st.protect) })
+            .collect(),
+        keep: SaranSimpanDto {
+            terlama: nama(pick_keep(g, KeepRule::Terlama)),
+            terbaru: nama(pick_keep(g, KeepRule::Terbaru)),
+            path_terpendek: nama(pick_keep(g, KeepRule::PathTerpendek)),
+        },
+    }
+}
+
+/// Mulai pencarian duplikat di latar (hanya pohon terluar). Hasil sebelumnya dikosongkan.
+pub fn start_dupes(st: &St, min_size: Option<u64>) -> Result<IdDto, AppError> {
+    let pohon = st.pohon_terluar();
+    if pohon.is_empty() {
+        return Err(AppError::new("tidak_ada_pindaian", "Belum ada hasil pindaian. Pindai drive atau folder dulu."));
+    }
+    let id = st.id_baru();
+    let ctl = Arc::new(DupCtl::default());
+    #[cfg(test)]
+    ctl.vertraging_ms.store(st.uji_vertraging_dup_ms.load(Ordering::Relaxed), Ordering::Relaxed);
+    {
+        let mut g = st.kunci();
+        if g.dup.job.is_some() {
+            return Err(AppError::new("duplikat_berjalan", "Pencarian duplikat sedang berjalan. Tunggu sampai selesai atau batalkan dulu."));
+        }
+        let gen_mulai = g.tree_gen;
+        g.dup.job = Some(JobDup { id, ctl: ctl.clone(), gen_mulai });
+        g.dup.mengalir.clear();
+        g.dup.akhir.clear();
+        g.dup.dihapus.clear();
+    }
+    let min = min_size.unwrap_or(MIN_SIZE_BAWAAN).max(1);
+    let st2 = st.clone();
+    let mulai = std::thread::Builder::new().name("lega-duplikat".into()).spawn(move || jalankan_dupes(&st2, id, &pohon, min, &ctl));
+    if mulai.is_err() {
+        st.kunci().dup.job = None;
+        return Err(AppError::new("gagal", "Pencarian duplikat tidak bisa dimulai. Coba lagi."));
+    }
+    Ok(IdDto { id })
+}
+
+fn jalankan_dupes(st: &St, id: u64, pohon: &[(String, Arc<Tree>)], min: u64, ctl: &DupCtl) {
+    let refs: Vec<&Tree> = pohon.iter().map(|(_, t)| &**t).collect();
+    let gerbang = GerbangProgres::standar();
+    let em = st.em.clone();
+    let hasil = catch_unwind(AssertUnwindSafe(|| {
+        find_duplicates(
+            &refs,
+            min,
+            &st.protect,
+            ctl,
+            &|p| {
+                if gerbang.boleh() {
+                    let mut v = serde_json::to_value(p).unwrap_or_else(|_| json!({}));
+                    v["id"] = json!(id);
+                    em.emit(DUPES_PROGRESS, v);
+                }
+            },
+            &|g| {
+                st.kunci().dup.mengalir.push(g.clone());
+                em.emit(DUPES_GROUP, json!({ "id": id, "group": dto_grup(st, g) }));
+            },
+        )
+    }));
+    let (ok, dibatalkan, basi, jumlah, pesan) = {
+        let mut g = st.kunci();
+        let gen_mulai = g.dup.job.as_ref().map_or(0, |j| j.gen_mulai);
+        let basi = g.tree_gen != gen_mulai;
+        let r = match hasil {
+            Ok(Ok(mut akhir)) if !basi => {
+                // Salinan yang dihapus selagi pencarian berjalan tidak boleh muncul lagi.
+                let dihapus = std::mem::take(&mut g.dup.dihapus);
+                for gr in &mut akhir {
+                    gr.files.retain(|f| !dihapus.contains(&jalur::kunci(&f.path)));
+                    gr.savings = gr.size.saturating_mul(gr.files.len().saturating_sub(1) as u64);
+                }
+                akhir.retain(|gr| gr.files.len() >= 2);
+                let n = akhir.len();
+                g.dup.akhir = akhir;
+                (true, false, false, n, None)
+            }
+            Ok(Ok(_)) => (false, false, true, 0, Some("Hasil pindaian berubah selama pencarian. Cari duplikat lagi.".to_string())),
+            Ok(Err(Cancelled)) => (false, true, false, 0, Some("Pencarian duplikat dibatalkan".to_string())),
+            Err(_) => (false, false, false, 0, Some("Pencarian duplikat berhenti tak terduga".to_string())),
+        };
+        // Grup yang dialirkan sebelum pembatalan dibuang (find_duplicates mewajibkannya).
+        g.dup.mengalir.clear();
+        g.dup.dihapus.clear();
+        if g.dup.job.as_ref().is_some_and(|j| j.id == id) {
+            g.dup.job = None;
+        }
+        r
+    };
+    em.emit(DUPES_DONE, json!({ "id": id, "ok": ok, "dibatalkan": dibatalkan, "basi": basi, "groups": jumlah, "pesan": pesan }));
+}
+
+pub fn pause_dupes(st: &St, paused: bool) -> bool {
+    match &st.kunci().dup.job {
+        Some(j) => {
+            j.ctl.paused.store(paused, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
+}
+
+pub fn cancel_dupes(st: &St) -> bool {
+    match &st.kunci().dup.job {
+        Some(j) => {
+            j.ctl.cancel.store(true, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Halaman grup duplikat, terurut penghematan terbesar (R-16). Selagi pencarian berjalan, yang tampil hanya grup
+/// yang sudah pasti (R-15) dan urutannya bisa berubah.
+pub fn dup_groups(st: &St, offset: usize, limit: usize) -> DupPageDto {
+    let (mut grup, berjalan) = {
+        let g = st.kunci();
+        let berjalan = g.dup.job.is_some();
+        (if berjalan { g.dup.mengalir.clone() } else { g.dup.akhir.clone() }, berjalan)
+    };
+    grup.sort_by(|a, b| b.savings.cmp(&a.savings).then(b.size.cmp(&a.size)).then_with(|| a.files.first().map(|f| &f.path).cmp(&b.files.first().map(|f| &f.path))));
+    let limit = limit.clamp(1, GRUP_MAKS);
+    DupPageDto {
+        total: grup.len(),
+        total_savings: grup.iter().map(|g| g.savings).sum(),
+        berjalan,
+        groups: grup.iter().skip(offset).take(limit).map(|g| dto_grup(st, g)).collect(),
+    }
+}
+
+/// Buang duplikat dengan menyimpan tepat satu salinan per grup (R-17). Lewat `removal_targets` di lega-core; layar
+/// Duplikat wajib memakai ini, bukan `delete_items`.
+pub fn delete_duplicates(st: &St, pilihan: &[PilihanDuplikat]) -> Result<OpReportDto, AppError> {
+    let j = st.jurnal()?.clone();
+    let _kunci = st.ambil_kunci_operasi()?;
+    if pilihan.is_empty() {
+        return Err(AppError::new("tidak_ada_pilihan", "Pilih salinan yang disimpan dulu."));
+    }
+    let grup = st.semua_grup();
+    let mut terlihat: HashSet<&str> = HashSet::new();
+    let mut targets: Vec<Target> = Vec::new();
+    let mut simpan: Vec<Vec<String>> = Vec::new();
+    for p in pilihan {
+        if !terlihat.insert(p.group.as_str()) {
+            return Err(AppError::new("grup_ganda", "Satu grup tidak boleh muncul dua kali dalam satu permintaan."));
+        }
+        let Some(g) = grup.iter().find(|g| hex(&g.hash) == p.group) else {
+            return Err(AppError::new("grup_tidak_ada", "Grup duplikat ini sudah tidak ada. Muat ulang daftar."));
+        };
+        let k = jalur::dari_frontend(&p.keep).map(|x| jalur::kunci(&x)).ok();
+        let Some(idx) = k.as_ref().and_then(|k| g.files.iter().position(|f| &jalur::kunci(&f.path) == k)) else {
+            return Err(AppError::new("salinan_tidak_dikenal", "Salinan yang disimpan bukan bagian dari grup ini."));
+        };
+        simpan.push(jalur::kunci(&g.files[idx].path));
+        targets.extend(removal_targets(g, idx)?);
+    }
+    // Pagar terakhir R-17: salinan yang disimpan tidak boleh ikut jadi target.
+    let kunci_target: HashSet<Vec<String>> = targets.iter().map(|t| jalur::kunci(&t.path)).collect();
+    if simpan.iter().any(|k| kunci_target.contains(k)) {
+        return Err(AppError::new("salinan_semua", "Salinan yang disimpan tidak boleh ikut dihapus."));
+    }
+    let refs: Vec<&Path> = targets.iter().map(|t| t.path.as_path()).collect();
+    st.tolak_terlindungi(&refs)?;
+    let rep = st.berkas.recycle(targets, &st.protect, &j)?;
+    Ok(selesai_operasi(st, &rep, &[]))
+}
+
+/// R-17: permintaan hapus yang memuat semua salinan satu grup ditolak (untuk `delete_items` dan karantina).
+fn tolak_semua_salinan(st: &AppState, targets: &[Target]) -> Result<(), AppError> {
+    let dipilih: HashSet<Vec<String>> = targets.iter().map(|t| jalur::kunci(&t.path)).collect();
+    for g in st.semua_grup() {
+        if g.files.len() >= 2 && g.files.iter().all(|f| dipilih.contains(&jalur::kunci(&f.path))) {
+            return Err(AppError::new(
+                "salinan_semua",
+                "Pilihan ini akan menghapus semua salinan dari satu grup duplikat. Sisakan satu salinan, atau pakai layar Duplikat.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cari (R-19 sampai R-22)
+// ---------------------------------------------------------------------------------------------
+
+fn opsi_inti(o: &SearchOptsDto) -> SearchOpts {
+    SearchOpts {
+        fuzzy: o.fuzzy,
+        archives: o.archives,
+        drives: o.drives.as_ref().map(|d| d.iter().map(PathBuf::from).collect()),
+        kind: match o.kind {
+            KindDto::Semua => KindFilter::Semua,
+            KindDto::File => KindFilter::File,
+            KindDto::Folder => KindFilter::Folder,
+        },
+    }
+}
+
+fn dto_hit(roots: &[(String, Arc<Tree>)], h: &Hit) -> HitDto {
+    HitDto {
+        root: roots[h.tree_idx].0.clone(),
+        id: h.id.0,
+        path: teks(&h.path),
+        is_dir: h.is_dir,
+        size: h.size,
+        group: match h.group {
+            MatchGroup::Nama => "nama",
+            MatchGroup::Mirip => "mirip",
+            MatchGroup::Arsip => "arsip",
+        }
+        .to_string(),
+        score: h.score,
+        archive_hits: h.archive_hits,
+        archive_note: h.archive_note.clone(),
+        relevant: h.relevant,
+    }
+}
+
+/// Cari nama (kelompok 1 dan 2). Hasil dihalaman; `id` naik tiap panggilan supaya hasil lama bisa dibedakan.
+pub fn search(st: &St, kw: &str, opts: SearchOptsDto, offset: Option<usize>, limit: Option<usize>) -> Result<SearchResultDto, AppError> {
+    let id = st.id_baru();
+    let pohon = st.pohon_terluar();
+    let refs: Vec<&Tree> = pohon.iter().map(|(_, t)| &**t).collect();
+    let hits = lega_core::search::search_names(&refs, kw, &opsi_inti(&opts));
+    let hitung = |g: MatchGroup| hits.iter().filter(|h| h.group == g).count();
+    let per_kelompok = PerKelompokDto { nama: hitung(MatchGroup::Nama), mirip: hitung(MatchGroup::Mirip), arsip: hitung(MatchGroup::Arsip) };
+    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(HIT_BAWAAN).clamp(1, HIT_MAKS);
+    Ok(SearchResultDto {
+        id,
+        total: hits.len(),
+        per_kelompok,
+        offset,
+        hits: hits.iter().skip(offset).take(limit).map(|h| dto_hit(&pohon, h)).collect(),
+    })
+}
+
+/// Periksa isi arsip di latar (kelompok 3, R-21). Pencarian baru membatalkan yang lama; semua event membawa `id`.
+pub fn start_archive_search(st: &St, kw: &str, opts: SearchOptsDto) -> Result<IdDto, AppError> {
+    let pohon = st.pohon_terluar();
+    if pohon.is_empty() {
+        return Err(AppError::new("tidak_ada_pindaian", "Belum ada hasil pindaian. Pindai drive atau folder dulu."));
+    }
+    if !opts.archives {
+        return Err(AppError::new("opsi_arsip_mati", "Nyalakan opsi periksa isi arsip dulu."));
+    }
+    let id = st.id_baru();
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut g = st.kunci();
+        if let Some(lama) = g.arsip.take() {
+            lama.cancel.store(true, Ordering::SeqCst);
+        }
+        g.arsip = Some(JobArsip { id, cancel: cancel.clone() });
+    }
+    let (st2, kw, o) = (st.clone(), kw.to_string(), opsi_inti(&opts));
+    let mulai = std::thread::Builder::new().name("lega-arsip".into()).spawn(move || jalankan_arsip(&st2, id, &pohon, &kw, &o, &cancel));
+    if mulai.is_err() {
+        let mut g = st.kunci();
+        if g.arsip.as_ref().is_some_and(|j| j.id == id) {
+            g.arsip = None;
+        }
+        return Err(AppError::new("gagal", "Pencarian arsip tidak bisa dimulai. Coba lagi."));
+    }
+    Ok(IdDto { id })
+}
+
+fn jalankan_arsip(st: &St, id: u64, pohon: &[(String, Arc<Tree>)], kw: &str, o: &SearchOpts, cancel: &AtomicBool) {
+    let refs: Vec<&Tree> = pohon.iter().map(|(_, t)| &**t).collect();
+    let gerbang = GerbangProgres::standar();
+    let em = st.em.clone();
+    let hasil = catch_unwind(AssertUnwindSafe(|| {
+        lega_core::archive::search_archives(
+            &refs,
+            kw,
+            o,
+            TGZ_LIMIT_BAWAAN,
+            &|selesai, total| {
+                if gerbang.boleh() {
+                    em.emit(ARCHIVE_PROGRESS, json!({ "id": id, "selesai": selesai, "total": total }));
+                }
+            },
+            cancel,
+        )
+    }));
+    let dibatalkan = cancel.load(Ordering::SeqCst);
+    {
+        let mut g = st.kunci();
+        if g.arsip.as_ref().is_some_and(|j| j.id == id) {
+            g.arsip = None;
+        }
+    }
+    match hasil {
+        Ok(hits) if !dibatalkan => {
+            for batch in hits.chunks(BATCH_HIT_ARSIP) {
+                let v: Vec<HitDto> = batch.iter().map(|h| dto_hit(pohon, h)).collect();
+                em.emit(ARCHIVE_HIT, json!({ "id": id, "hits": v }));
+            }
+            em.emit(ARCHIVE_DONE, json!({ "id": id, "ok": true, "dibatalkan": false, "total": hits.len(), "pesan": null }));
+        }
+        Ok(_) => em.emit(ARCHIVE_DONE, json!({ "id": id, "ok": false, "dibatalkan": true, "total": 0, "pesan": "Pencarian arsip dibatalkan" })),
+        Err(_) => em.emit(ARCHIVE_DONE, json!({ "id": id, "ok": false, "dibatalkan": false, "total": 0, "pesan": "Pencarian arsip berhenti tak terduga" })),
+    }
+}
+
+pub fn cancel_archive_search(st: &St) -> bool {
+    match &st.kunci().arsip {
+        Some(j) => {
+            j.cancel.store(true, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Operasi berkas (R-23 sampai R-35)
+// ---------------------------------------------------------------------------------------------
+
+fn tujuan_inti(d: DestDto) -> Result<Dest, AppError> {
+    Ok(match d {
+        DestDto::Ada { path } => Dest::Existing(jalur::dari_frontend(&path)?),
+        DestDto::Baru { induk, nama } => Dest::New { parent: jalur::dari_frontend(&induk)?, name: nama },
+    })
+}
+
+/// Hasil operasi: pohon diperbarui, drive dibaca ulang di latar, laporan ke frontend.
+fn selesai_operasi(st: &AppState, rep: &lega_core::ops::OpReport, tandai: &[PathBuf]) -> OpReportDto {
+    let perlu = st.terapkan_laporan(rep, tandai);
+    st.drives.poll_sekali();
+    OpReportDto::dari(rep, perlu)
+}
+
+/// Rencana pindah untuk dialog (R-26). Hanya membaca.
+pub fn plan_move(st: &St, paths: &[String], dest: DestDto) -> Result<lega_core::ops::movefs::MovePlan, AppError> {
+    let targets = st.resolve_targets(paths)?;
+    let refs: Vec<&Path> = targets.iter().map(|t| t.path.as_path()).collect();
+    st.tolak_terlindungi(&refs)?;
+    let d = tujuan_inti(dest)?;
+    st.tolak_terlindungi(&[d.dir().as_path()])?;
+    Ok(lega_core::ops::movefs::plan_move(&targets, &d, &st.protect))
+}
+
+/// Pindahkan item (R-23 sampai R-27). Bisa dibatalkan lewat [`cancel_move`]; progres lewat `move://progress`.
+pub fn move_items(st: &St, paths: &[String], dest: DestDto) -> Result<OpReportDto, AppError> {
+    let j = st.jurnal()?.clone();
+    let _kunci = st.ambil_kunci_operasi()?;
+    let targets = st.resolve_targets(paths)?;
+    let refs: Vec<&Path> = targets.iter().map(|t| t.path.as_path()).collect();
+    st.tolak_terlindungi(&refs)?;
+    let d = tujuan_inti(dest)?;
+    let dir = d.dir();
+    st.tolak_terlindungi(&[dir.as_path()])?;
+    let batal = Arc::new(AtomicBool::new(false));
+    st.pasang_bendera_batal_pindah(batal.clone());
+    let gerbang = GerbangProgres::standar();
+    let em = st.em.clone();
+    let rep = st.berkas.move_items(
+        targets,
+        &d,
+        &st.protect,
+        &j,
+        &|selesai, total| {
+            if gerbang.boleh() {
+                em.emit(MOVE_PROGRESS, json!({ "selesai": selesai, "total": total }));
+            }
+        },
+        &batal,
+    )?;
+    let ada_pindah = !rep.done.is_empty();
+    if ada_pindah {
+        st.terakhir.tambah(&teks(&dir));
+    }
+    // Tujuan kini berisi item baru yang tidak ada di pohon manapun yang memuatnya.
+    let tandai: Vec<PathBuf> = if ada_pindah { vec![dir] } else { Vec::new() };
+    Ok(selesai_operasi(st, &rep, &tandai))
+}
+
+pub fn cancel_move(st: &St) -> bool {
+    match &st.kunci().batal_pindah {
+        Some(b) => {
+            b.store(true, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
+}
+
+fn hapus_umum(st: &St, paths: &[String], karantina: bool) -> Result<OpReportDto, AppError> {
+    let j = st.jurnal()?.clone();
+    let _kunci = st.ambil_kunci_operasi()?;
+    let targets = st.resolve_targets(paths)?;
+    let refs: Vec<&Path> = targets.iter().map(|t| t.path.as_path()).collect();
+    st.tolak_terlindungi(&refs)?;
+    tolak_semua_salinan(st, &targets)?;
+    let rep = if karantina { st.berkas.quarantine(targets, &st.protect, &j, sekarang())? } else { st.berkas.recycle(targets, &st.protect, &j)? };
+    // Karantina menaruh item di `.lega-karantina` pada root drive: pohon pindaian drive itu tidak memuatnya.
+    let tandai: Vec<PathBuf> = if karantina { rep.done.iter().filter_map(|i| crate::sistem::akar_drive(&i.from)).collect() } else { Vec::new() };
+    Ok(selesai_operasi(st, &rep, &tandai))
+}
+
+/// Hapus ke Recycle Bin (R-28). Path terlindungi menolak seluruh permintaan (R-12).
+pub fn delete_items(st: &St, paths: &[String]) -> Result<OpReportDto, AppError> {
+    hapus_umum(st, paths, false)
+}
+
+/// Karantina (R-32): untuk drive tanpa Recycle Bin atau file yang terlalu besar untuknya (R-28a).
+pub fn quarantine_items(st: &St, paths: &[String]) -> Result<OpReportDto, AppError> {
+    hapus_umum(st, paths, true)
+}
+
+/// Kosongkan seluruh Recycle Bin satu drive (R-31a, permanen; dialog konfirmasi ada di UI).
+pub fn empty_recycle_bin(st: &St, drive: &str) -> Result<FreedDto, AppError> {
+    let root = jalur::root_drive(drive).ok_or_else(|| AppError::path_tidak_valid("pilih root drive, misalnya D:\\"))?;
+    let j = st.jurnal()?.clone();
+    let _kunci = st.ambil_kunci_operasi()?;
+    let h = st.berkas.empty_recycle(&root, &j)?;
+    st.drives.poll_sekali();
+    Ok(FreedDto { freed: h.freed, bytes: h.bytes, peringatan: h.peringatan })
+}
+
+/// Kosongkan karantina satu operasi (R-31, permanen; dialog konfirmasi ada di UI).
+pub fn empty_quarantine(st: &St, op_id: u64) -> Result<FreedDto, AppError> {
+    let j = st.jurnal()?.clone();
+    let _kunci = st.ambil_kunci_operasi()?;
+    let h = st.berkas.empty_quarantine(op_id, &st.protect, &j)?;
+    if let Some(OpKind::Karantina { root }) = j.get(op_id).ok().flatten().map(|e| e.kind) {
+        st.tandai_perlu_pindai(&[root]);
+    }
+    st.drives.poll_sekali();
+    Ok(FreedDto { freed: h.freed, bytes: h.bytes, peringatan: h.peringatan })
+}
+
+pub fn history(st: &St, offset: usize, limit: usize) -> Result<HistoryPageDto, AppError> {
+    let j = st.jurnal()?;
+    let semua = j.list().map_err(|e| AppError::new("riwayat_tidak_terbaca", format!("Riwayat tidak terbaca ({})", e.raw_os_error().map_or("kode tidak diketahui".into(), |c| format!("kode {c}")))))?;
+    let limit = limit.clamp(1, RIWAYAT_MAKS);
+    Ok(HistoryPageDto { total: semua.len(), items: semua.iter().skip(offset).take(limit).map(HistoryRowDto::dari).collect() })
+}
+
+pub fn history_items(st: &St, op_id: u64, offset: usize, limit: usize) -> Result<ItemsPageDto, AppError> {
+    let j = st.jurnal()?;
+    let e = j
+        .get(op_id)
+        .map_err(|_| AppError::new("riwayat_tidak_terbaca", "Riwayat tidak terbaca"))?
+        .ok_or_else(|| AppError::new("entri_tidak_ada", format!("Entri riwayat {op_id} tidak ditemukan")))?;
+    let limit = limit.clamp(1, RIWAYAT_MAKS);
+    Ok(ItemsPageDto { total: e.items.len(), items: e.items.iter().skip(offset).take(limit).map(OpItemDto::from).collect() })
+}
+
+/// Urungkan satu entri, atau (`None`) entri terbaru yang masih bisa diurungkan (R-35). Tidak ada Redo.
+pub fn undo(st: &St, op_id: Option<u64>) -> Result<OpReportDto, AppError> {
+    let j = st.jurnal()?.clone();
+    let _kunci = st.ambil_kunci_operasi()?;
+    let id = match op_id {
+        Some(i) => i,
+        None => j
+            .list()
+            .map_err(|_| AppError::new("riwayat_tidak_terbaca", "Riwayat tidak terbaca"))?
+            .iter()
+            .find(|e| matches!(e.status, OpStatus::Selesai | OpStatus::TidakSelesai))
+            .map(|e| e.id)
+            .ok_or_else(|| AppError::new("tidak_ada_yang_diurungkan", "Tidak ada operasi yang bisa diurungkan."))?,
+    };
+    let rep = st.berkas.undo(id, &j)?;
+    // File kembali ke tempat asalnya: pohon yang memuatnya tidak lagi cocok dengan disk.
+    let tandai: Vec<PathBuf> = rep.done.iter().flat_map(|i| i.to.clone().into_iter().chain(std::iter::once(i.from.clone()))).collect();
+    Ok(selesai_operasi(st, &rep, &tandai))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pratinjau dan Shell (R-36 sampai R-38)
+// ---------------------------------------------------------------------------------------------
+
+/// Pratinjau satu file yang ada di pohon pindaian. Menunggu paling lama beberapa detik: panggil dari thread pekerja.
+/// File foto, PDF, atau media yang lolos validasi diizinkan satu per satu di protokol aset (lihat `aset`).
+pub fn preview(st: &St, path: &str, kw: Option<&str>, entry: Option<&str>) -> Result<PreviewResultDto, AppError> {
+    let t = st.selesaikan(&[path.to_string()])?.remove(0);
+    let hasil = lega_core::preview::preview(&t.path, kw, entry);
+    let hasil = match keputusan_aset(&hasil) {
+        Some(file) if !st.aset.izinkan(&file) => Preview::Meta { note: "Batas pratinjau foto dan media untuk sesi ini sudah tercapai. Tutup Lega lalu buka lagi untuk melihat yang lain.".to_string() },
+        _ => hasil,
+    };
+    Ok(PreviewResultDto {
+        preview: hasil,
+        ukuran: t.size,
+        mtime: waktu(t.mtime),
+        jenis: serde_json::to_value(lega_core::file_kind_of(&t.name)).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+    })
+}
+
+/// Path yang boleh dibuka atau ditampilkan: node di pohon (juga akar pindaian) atau path yang tercatat di Riwayat
+/// (supaya file yang sudah dipindah bisa ditunjukkan di tempat barunya).
+fn izinkan_buka(st: &AppState, path: &str) -> Result<PathBuf, AppError> {
+    let p = jalur::dari_frontend(path)?;
+    match st.selesaikan(&[path.to_string()]) {
+        Ok(mut v) => return Ok(v.remove(0).path),
+        Err(e) if e.kode == "akar_pindaian" => return Ok(p),
+        Err(e) if e.kode == "path_tidak_dipindai" => {}
+        Err(e) => return Err(e),
+    }
+    let k = jalur::kunci(&p);
+    if let Ok(j) = st.jurnal()
+        && let Ok(entri) = j.list()
+    {
+        let cocok = |x: &Path| jalur::kunci(x) == k;
+        for e in &entri {
+            // `to` entri Recycle adalah id Recycle Bin, bukan path.
+            let to_path = !matches!(e.kind, OpKind::Recycle);
+            for it in &e.items {
+                if cocok(&it.from) || (to_path && it.to.as_deref().is_some_and(cocok)) || it.dipulihkan.as_deref().is_some_and(cocok) {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+    Err(AppError::new("path_tidak_dikenal", "File ini tidak ada di hasil pindaian maupun Riwayat, jadi tidak dibuka."))
+}
+
+/// Buka dengan aplikasi bawaan Windows (R-38). Jenis yang bisa menjalankan kode butuh `konfirmasi = true`
+/// (galat `perlu_konfirmasi`).
+pub fn open_path(st: &St, path: &str, konfirmasi: bool) -> Result<(), AppError> {
+    let p = izinkan_buka(st, path)?;
+    shell::open_default(&p, konfirmasi).map_err(|e| match e {
+        BukaGalat::PerluKonfirmasi(t) => AppError::new("perlu_konfirmasi", t),
+        BukaGalat::Gagal(t) => AppError::new("gagal_buka", t),
+    })
+}
+
+/// Tampilkan terpilih di Explorer (R-38).
+pub fn reveal_path(st: &St, path: &str) -> Result<(), AppError> {
+    let p = izinkan_buka(st, path)?;
+    shell::reveal(&p).map_err(|t| AppError::new("gagal_buka", t))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lain-lain
+// ---------------------------------------------------------------------------------------------
+
+/// Tujuan "Terakhir dipakai" (R-23), paling banyak 5, terbaru di atas.
+pub fn recent_destinations(st: &St) -> Vec<String> {
+    st.terakhir.daftar()
+}
+
+pub fn app_status(st: &St) -> StatusDto {
+    StatusDto {
+        versi: lega_core::versi().to_string(),
+        riwayat_tersedia: st.journal.is_ok(),
+        riwayat_pesan: st.journal.as_ref().err().cloned(),
+    }
+}

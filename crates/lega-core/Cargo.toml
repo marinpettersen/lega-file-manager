@@ -3,6 +3,8 @@ name = "lega-core"
 version = "0.1.0"
 description = "Logika murni Lega (tanpa Tauri)"
 edition = "2024"
+# Penguncian file (Journal::open) butuh std::fs::File::try_lock, stabil sejak Rust 1.89.
+rust-version = "1.89"
 
 [lib]
 name = "lega_core"

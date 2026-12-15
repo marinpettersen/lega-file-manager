@@ -2,6 +2,13 @@
 
 Entri terbaru di atas.
 
+## 2026-12-14 — Pemeriksaan arsip: putaran perbaikan 2 (Tugas 12)
+- **Apa:**
+  1. **Memori path:** satu path entri > 64 KiB = `Rusak` (di penelusur tar, jadi juga untuk `read_entry`); total byte path yang disimpan per arsip > 64 MiB (`MAKS_BYTE_PATH`) = `TerlaluBesar`, untuk zip, tar, tar.gz, dan 7z (bisa diturunkan lewat `test-hooks`: parameter `byte_path` pada `list_entries_batas` dan `search_archives_batas`). `read_entry` tidak mengumpulkan path. Catatan: zip dan 7z sudah memuat semua namanya sendiri saat header diurai; batas ini membatasi salinan yang disimpan Lega.
+  2. **tar GNU sparse (typeflag `S`):** blok perluasan 512 byte di antara header dan data dilewati (byte 482 = ada perluasan, byte 504 tiap blok = masih ada lagi; `cancel` dicek tiap blok, file terpotong = `Rusak`). Ukuran terdaftar = ukuran asli (offset 483). `read_entry` entri jarang mengembalikan `ArchiveError::EntriJarang` ("Entri jarang (sparse) di arsip tar belum bisa dibaca"), tidak pernah potongan terkemas sebagai isi file.
+  3. Checksum tar bertanda diterima selain yang tak bertanda. Entri terakhir yang datanya lengkap tetapi padding 512 byte-nya hilang dianggap valid (datanya terpotong tetap `Rusak`). 7z: `cancel` dicek sebelum membuka, sesudah header, dan per entri; API sevenz-rust2 tidak punya titik batal, jadi pembacaan header dan dekode blok tidak bisa dihentikan di tengah.
+- **Verifikasi:** `cargo test -p lega-core`, clippy bersih, `cargo build -p lega` lulus. RED nyata: lima test baru (sparse, checksum bertanda, padding hilang, path 64 KiB, total path bawaan) ditulis dan dijalankan sebelum kode berubah, dan gagal (sparse hanya terdaftar satu entri berukuran 10, yaitu tersinkron salah; lainnya `Rusak`/`Ok` yang salah). Mutasi (dikembalikan) menggagalkan test: checksum bertanda, padding hilang, blok perluasan tidak dilewati, ukuran asli diabaikan, batas path di penelusur, pembukuan total di zip/7z/tar, penolakan baca entri jarang. Test yang bisa menggantung memakai `dengan_batas` (thread dengan batas waktu); unit test pembatalan memakai sumber tak berujung dengan `assert!` agar gagal, bukan menggantung.
+
 ## 2026-12-14 — Pemeriksaan arsip: putaran perbaikan 1 (Tugas 12)
 - **Apa (SPEC menang atas keputusan awal):**
   1. **R-21 tampil dan keterangan:** arsip terlalu besar, terkunci, atau rusak selalu tampil di kelompok 3 (nama cocok atau tidak), dengan `archive_hits` nyata bila entrinya terbaca (zip terkunci). Keterangan persis SPEC: "Tidak diperiksa: terlalu besar", "Terkunci", "Rusak". Urutan: arsip Ok dulu (hit menurun, path), lalu yang tidak diperiksa (hit menurun, path).

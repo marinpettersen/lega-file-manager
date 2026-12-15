@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use common::Fixture;
 use lega_core::archive::{
-    ArchiveError, ArchiveStatus, BOM_DEKOMPRESI_BAWAAN, TGZ_LIMIT_BAWAAN, list_entries, list_entries_batas, read_entry,
+    ArchiveError, ArchiveStatus, BOM_DEKOMPRESI_BAWAAN, MAKS_BYTE_PATH, TGZ_LIMIT_BAWAAN, list_entries, list_entries_batas, read_entry,
     read_entry_batas, search_archives, search_archives_batas,
 };
 use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts};
@@ -342,7 +342,7 @@ fn r21_bom_tgz_berhenti_cepat_tanpa_alokasi_penuh() {
     tulis_tgz(&f.p("bom.tar.gz"), &[("bom.bin", &nol)]);
     assert!(fs::metadata(f.p("bom.tar.gz")).unwrap().len() < 1024 * 1024);
     let t0 = Instant::now();
-    let l = list_entries_batas(&f.p("bom.tar.gz"), TGZ_LIMIT_BAWAAN, usize::MAX, 1024 * 1024, &tak_batal());
+    let l = list_entries_batas(&f.p("bom.tar.gz"), TGZ_LIMIT_BAWAAN, usize::MAX, 1024 * 1024, MAKS_BYTE_PATH, &tak_batal());
     assert_eq!(l.status, ArchiveStatus::TerlaluBesar);
     assert!(l.entries.is_empty());
     assert!(t0.elapsed().as_secs() < 5, "terlalu lama: {:?}", t0.elapsed());
@@ -361,13 +361,13 @@ fn r21_batas_jumlah_entri() {
     tulis_tgz(&f.p("c.tgz"), &v);
     tulis_7z(&f.p("d.7z"), &r);
     for n in ["a.zip", "b.tar", "c.tgz", "d.7z"] {
-        assert_eq!(list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 6, BOM, &tak_batal()).status, ArchiveStatus::Ok, "{n}");
-        let l = list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 5, BOM, &tak_batal());
+        assert_eq!(list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 6, BOM, MAKS_BYTE_PATH, &tak_batal()).status, ArchiveStatus::Ok, "{n}");
+        let l = list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 5, BOM, MAKS_BYTE_PATH, &tak_batal());
         assert_eq!(l.status, ArchiveStatus::TerlaluBesar, "{n}");
         assert!(l.entries.is_empty());
     }
     let t = pindai(&f);
-    let h = search_archives_batas(&[&t], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, 5, BOM, &|_, _| {}, &tak_batal());
+    let h = search_archives_batas(&[&t], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, 5, BOM, MAKS_BYTE_PATH, &|_, _| {}, &tak_batal());
     assert_eq!(h.len(), 4, "terlalu besar tetap tampil");
     assert!(h.iter().all(|h| catatan(h) == Some("Tidak diperiksa: terlalu besar") && h.archive_hits == 0));
 }
@@ -644,5 +644,250 @@ fn r21_progres_dan_batal() {
     for n in ["b.tgz", "c.tar"] {
         let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &batal);
         assert!(l.entries.is_empty(), "{n}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Putaran perbaikan 2: penelusur tar
+// ---------------------------------------------------------------------------------------------
+
+/// Jalankan `f` di thread lain dengan batas waktu: penelusur yang macet menggagalkan test, bukan menggantungnya.
+fn dengan_batas<T: Send + 'static>(detik: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(detik)).expect("melewati batas waktu: penelusur macet?")
+}
+
+fn okt(b: &mut [u8], n: u64) {
+    let w = b.len() - 1;
+    let s = format!("{:0w$o}", n, w = w);
+    b[..w].copy_from_slice(s.as_bytes());
+    b[w] = 0;
+}
+
+/// Blok header tar GNU mentah. `tipe` = typeflag; checksum tak bertanda.
+fn blok_gnu(nama: &[u8], size: u64, tipe: u8) -> [u8; 512] {
+    let mut b = [0u8; 512];
+    b[..nama.len()].copy_from_slice(nama);
+    b[100..107].copy_from_slice(b"0000644");
+    okt(&mut b[124..136], size);
+    b[156] = tipe;
+    b[257..265].copy_from_slice(b"ustar  \0");
+    tulis_cksum(&mut b, false);
+    b
+}
+
+fn tulis_cksum(b: &mut [u8; 512], bertanda: bool) {
+    b[148..156].fill(b' ');
+    let jumlah: i64 = b.iter().map(|&x| if bertanda { i64::from(x as i8) } else { i64::from(x) }).sum();
+    let s = format!("{:06o}\0 ", jumlah);
+    b[148..156].copy_from_slice(s.as_bytes());
+}
+
+fn padding(v: &mut Vec<u8>) {
+    v.resize(v.len().next_multiple_of(512), 0);
+}
+
+fn tambah_entri(v: &mut Vec<u8>, nama: &[u8], isi: &[u8]) {
+    v.extend_from_slice(&blok_gnu(nama, isi.len() as u64, b'0'));
+    v.extend_from_slice(isi);
+    padding(v);
+}
+
+fn akhiri(v: &mut Vec<u8>) {
+    v.extend_from_slice(&[0u8; 1024]);
+}
+
+/// Entri jarang GNU (typeflag `S`): `n_ext` blok perluasan, data terkemas `isi`, ukuran asli `asli`.
+fn tambah_sparse(v: &mut Vec<u8>, nama: &[u8], isi: &[u8], asli: u64, n_ext: usize) {
+    let mut h = blok_gnu(nama, isi.len() as u64, b'S');
+    if n_ext > 0 {
+        h[482] = 1;
+    }
+    okt(&mut h[483..495], asli);
+    tulis_cksum(&mut h, false);
+    v.extend_from_slice(&h);
+    for i in 0..n_ext {
+        let mut e = [0u8; 512];
+        e[504] = u8::from(i + 1 < n_ext);
+        v.extend_from_slice(&e);
+    }
+    v.extend_from_slice(isi);
+    padding(v);
+}
+
+fn tulis_tar_mentah(path: &Path, b: &[u8], gz: bool) {
+    if gz {
+        gz_ke_file(path, b);
+    } else {
+        fs::write(path, b).unwrap();
+    }
+}
+
+fn sparse_dan_normal() -> Vec<u8> {
+    let mut v = Vec::new();
+    tambah_sparse(&mut v, b"x/jarang.bin", b"0123456789", 100_000, 2);
+    tambah_entri(&mut v, b"x/zeta-normal.txt", b"isi normal");
+    akhiri(&mut v);
+    v
+}
+
+#[test]
+fn r21_tar_gnu_sparse_dengan_blok_perluasan_terdaftar() {
+    let f = Fixture::new();
+    tulis_tar_mentah(&f.p("a.tar"), &sparse_dan_normal(), false);
+    tulis_tar_mentah(&f.p("b.tgz"), &sparse_dan_normal(), true);
+    for n in ["a.tar", "b.tgz"] {
+        let p = f.p(n);
+        let l = dengan_batas(10, move || list_entries(&p, TGZ_LIMIT_BAWAAN, &tak_batal()));
+        assert_eq!(l.status, ArchiveStatus::Ok, "{n}");
+        let v: Vec<(&str, u64)> = l.entries.iter().map(|e| (e.path.as_str(), e.size)).collect();
+        assert_eq!(v, [("x/jarang.bin", 100_000), ("x/zeta-normal.txt", 10)], "{n}");
+        let p = f.p(n);
+        let r = dengan_batas(10, move || read_entry(&p, "x/zeta-normal.txt", 1024));
+        assert_eq!(r.unwrap(), b"isi normal", "{n}");
+    }
+}
+
+#[test]
+fn r21_tar_checksum_bertanda_diterima() {
+    let f = Fixture::new();
+    let mut b = blok_gnu(b"caf\xe9-zeta.txt", 3, b'0');
+    tulis_cksum(&mut b, true);
+    assert!(b.iter().any(|&x| x >= 128), "harus ada byte non-ASCII agar checksum bertanda berbeda");
+    let mut v = b.to_vec();
+    v.extend_from_slice(b"abc");
+    padding(&mut v);
+    akhiri(&mut v);
+    tulis_tar_mentah(&f.p("a.tar"), &v, false);
+    let l = list_entries(&f.p("a.tar"), TGZ_LIMIT_BAWAAN, &tak_batal());
+    assert_eq!(l.status, ArchiveStatus::Ok);
+    assert_eq!(l.entries.len(), 1);
+    assert_eq!(read_entry(&f.p("a.tar"), &l.entries[0].path, 10).unwrap(), b"abc");
+}
+
+#[test]
+fn r21_tar_padding_terakhir_hilang_tetap_valid() {
+    let f = Fixture::new();
+    let mut v = Vec::new();
+    tambah_entri(&mut v, b"x/zeta-a.txt", b"12345");
+    v.truncate(512 + 5); // data lengkap, padding 507 byte dan blok penutup hilang
+    tulis_tar_mentah(&f.p("a.tar"), &v, false);
+    tulis_tar_mentah(&f.p("b.tgz"), &v, true);
+    for n in ["a.tar", "b.tgz"] {
+        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::Ok, "{n}");
+        assert_eq!(l.entries.len(), 1, "{n}");
+        assert_eq!(read_entry(&f.p(n), "x/zeta-a.txt", 10).unwrap(), b"12345", "{n}");
+    }
+    // Terpotong di dalam data tetap rusak.
+    v.truncate(512 + 3);
+    tulis_tar_mentah(&f.p("c.tar"), &v, false);
+    assert_eq!(list_entries(&f.p("c.tar"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
+}
+
+fn tar_satu_nama(nama: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    let mut rek = nama.as_bytes().to_vec();
+    rek.push(0);
+    v.extend_from_slice(&blok_gnu(b"././@LongLink", rek.len() as u64, b'L'));
+    v.extend_from_slice(&rek);
+    padding(&mut v);
+    tambah_entri(&mut v, b"pengganti", b"isi");
+    akhiri(&mut v);
+    v
+}
+
+#[test]
+fn r21_path_entri_dibatasi_64_kib() {
+    let f = Fixture::new();
+    let aman = "a".repeat(65_000);
+    let lebih = "b".repeat(65_537);
+    tulis_tar_mentah(&f.p("aman.tar"), &tar_satu_nama(&aman), false);
+    tulis_tar_mentah(&f.p("lebih.tar"), &tar_satu_nama(&lebih), false);
+    tulis_tar_mentah(&f.p("lebih.tgz"), &tar_satu_nama(&lebih), true);
+    let l = list_entries(&f.p("aman.tar"), TGZ_LIMIT_BAWAAN, &tak_batal());
+    assert_eq!(l.status, ArchiveStatus::Ok);
+    assert_eq!(l.entries[0].path, aman);
+    assert_eq!(read_entry(&f.p("aman.tar"), &aman, 10).unwrap(), b"isi");
+    for n in ["lebih.tar", "lebih.tgz"] {
+        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::Rusak, "{n}");
+        assert_eq!(read_entry(&f.p(n), &lebih, 10), Err(ArchiveError::Rusak), "{n}");
+    }
+}
+
+#[test]
+fn r21_total_path_bawaan_64_mib_menghentikan_tgz() {
+    // 1.100 entri berpath ~64.000 byte = ~70 MB path, terkompresi kecil di disk.
+    let f = Fixture::new();
+    let mut v = Vec::new();
+    for i in 0..1100 {
+        let nama = format!("{i:05}{}", "n".repeat(64_000));
+        let mut rek = nama.into_bytes();
+        rek.push(0);
+        v.extend_from_slice(&blok_gnu(b"././@LongLink", rek.len() as u64, b'L'));
+        v.extend_from_slice(&rek);
+        padding(&mut v);
+        tambah_entri(&mut v, b"p", b"");
+    }
+    akhiri(&mut v);
+    tulis_tar_mentah(&f.p("a.tgz"), &v, true);
+    let p = f.p("a.tgz");
+    let l = dengan_batas(60, move || list_entries(&p, TGZ_LIMIT_BAWAAN, &tak_batal()));
+    assert_eq!(l.status, ArchiveStatus::TerlaluBesar);
+    assert!(l.entries.is_empty());
+}
+
+#[test]
+fn r21_total_path_dibatasi_di_keempat_format() {
+    let f = Fixture::new();
+    let isi: Vec<(String, String)> = (0..4).map(|i| (format!("zeta/{i}-{}", "p".repeat(40)), "x".into())).collect();
+    let r: Vec<(&str, &str)> = isi.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let total: u64 = isi.iter().map(|(a, _)| a.len() as u64).sum();
+    tulis_zip(&f.p("a.zip"), &r);
+    tulis_tar(&f.p("b.tar"), &r);
+    let v: Vec<(&str, &[u8])> = r.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+    tulis_tgz(&f.p("c.tgz"), &v);
+    tulis_7z(&f.p("d.7z"), &r);
+    for n in ["a.zip", "b.tar", "c.tgz", "d.7z"] {
+        let l = list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, usize::MAX, BOM, total, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::Ok, "{n}: tepat di batas");
+        let l = list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, usize::MAX, BOM, total - 1, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::TerlaluBesar, "{n}");
+        assert!(l.entries.is_empty());
+    }
+    let t = pindai(&f);
+    let h = search_archives_batas(&[&t], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, usize::MAX, BOM, total - 1, &|_, _| {}, &tak_batal());
+    assert_eq!(h.len(), 4);
+    assert!(h.iter().all(|h| catatan(h) == Some("Tidak diperiksa: terlalu besar")));
+}
+
+#[test]
+fn r21_tar_gnu_sparse_tidak_bisa_dibaca_sebagai_file() {
+    let f = Fixture::new();
+    tulis_tar_mentah(&f.p("a.tar"), &sparse_dan_normal(), false);
+    tulis_tar_mentah(&f.p("b.tgz"), &sparse_dan_normal(), true);
+    for n in ["a.tar", "b.tgz"] {
+        let p = f.p(n);
+        let r = dengan_batas(10, move || read_entry(&p, "x/jarang.bin", 1_000_000));
+        assert_eq!(r, Err(ArchiveError::EntriJarang), "{n}");
+    }
+    assert_eq!(ArchiveError::EntriJarang.to_string(), "Entri jarang (sparse) di arsip tar belum bisa dibaca");
+}
+
+#[test]
+fn r21_tar_sparse_terpotong_di_blok_perluasan_rusak() {
+    let f = Fixture::new();
+    let mut v = sparse_dan_normal();
+    v.truncate(512 + 512); // header + satu blok perluasan, blok kedua hilang
+    tulis_tar_mentah(&f.p("a.tar"), &v, false);
+    tulis_tar_mentah(&f.p("b.tgz"), &v, true);
+    for n in ["a.tar", "b.tgz"] {
+        let p = f.p(n);
+        let l = dengan_batas(10, move || list_entries(&p, TGZ_LIMIT_BAWAAN, &tak_batal()));
+        assert_eq!(l.status, ArchiveStatus::Rusak, "{n}");
     }
 }

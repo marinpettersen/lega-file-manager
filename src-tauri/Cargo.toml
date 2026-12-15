@@ -17,3 +17,11 @@ tauri = { version = "2", features = [] }
 lega-core = { path = "../crates/lega-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Hanya untuk kotak pesan galat saat aplikasi salah dibangun dengan perekam uji (lihat `periksa_mode`).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# Test perintah (Tugas 14) memakai perekam `test-hooks`, bukan Shell sungguhan. Tidak ikut build biasa.
+lega-core = { path = "../crates/lega-core", features = ["test-hooks"] }

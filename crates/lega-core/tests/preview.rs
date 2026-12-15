@@ -1959,6 +1959,13 @@ fn shell_open_default_dan_thumbnail_menolak_tautan_dan_reveal_hanya_hanya_online
     tandai_hanya_online(&f.p("o.png"));
     assert_eq!(shell::thumbnail(&f.p("o.png"), 128), None);
     assert!(panggilan(&f.p("o.png")).is_empty(), "hanya-online tidak sampai ke Shell");
+    // `reveal` menerima file hanya-online (memilihnya di Explorer tidak mengunduh); `open_default` juga,
+    // karena pengguna sengaja membukanya.
+    let o = f.p("o.png");
+    assert_eq!(shell::reveal(&o), Ok(()));
+    assert_eq!(panggilan(&o), [shell::Peluncuran::Tampilkan(shell::untuk_shell(&o))]);
+    assert_eq!(shell::open_default(&o, false), Ok(()));
+    assert_eq!(panggilan(&o).len(), 2);
 }
 
 #[cfg(windows)]
@@ -1976,4 +1983,23 @@ fn shell_aliran_data_nyata_ditolak_oleh_penjaga_jalur() {
     assert_eq!(shell::thumbnail(&ads, 128), None);
     assert!(panggilan(&ads).is_empty(), "tidak boleh sampai ke langkah akhir");
     harus_meta_cepat(&ads, CATATAN_BUKAN_BIASA);
+}
+
+#[test]
+fn shell_mode_uji_aktif_di_test_jadi_peluncuran_hanya_dicatat() {
+    const { assert!(lega_core::MODE_UJI, "test lega-core harus berjalan dengan perekam, bukan Shell sungguhan") };
+}
+
+#[test]
+fn r36_jalur_normalisasi_titik_dan_spasi_ditolak() {
+    for buruk in [
+        r"\\localhost\.\pipe\x.txt", r"\\localhost\x\..\pipe\x.txt", r"\\localhost\pipe.\x.txt", r"\\localhost\pipe \x.txt", r"\\localhost\\pipe\x.txt",
+        r"\\?\UNC\localhost\.\pipe\x", r"\\?\UNC\localhost\pipe.\x", r"C:\a\..\b.txt", r"C:\a\.\b.txt", r"\\?\C:\a\..\b.txt", r"C:\a\b.txt.", r"C:\a\b.txt ",
+        r"C:\a.\b.txt", r"C:\a \b.txt", r"\\?\C:\a\b.", r"C:/a/../b.txt", r"\\server\share\..\x",
+    ] {
+        assert!(!jalur_biasa(Path::new(buruk)), "{buruk}");
+    }
+    for ok in [r"C:\a\laporan.v1.2.txt", r"C:\a\.tmpAbC\x.txt", r"C:\a\b..c.txt", r"\\?\C:\a\laporan.v1.2.txt", r"\\server\share\a.b.c", r"C:\a b\c d.txt"] {
+        assert!(jalur_biasa(Path::new(ok)), "{ok}");
+    }
 }

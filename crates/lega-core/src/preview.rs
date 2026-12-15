@@ -557,8 +557,17 @@ fn unc_biasa(sisa: &str) -> bool {
     !sisa.is_empty() && komponen_biasa(sisa)
 }
 
+/// Komponen path yang dipakai apa adanya. Windows menormalkan path tanpa `\\?\`: `.` dan `..` dihilangkan,
+/// titik dan spasi di ujung nama dibuang (`pipe.` menjadi `pipe`), jadi `\\localhost\.\pipe\x` dan
+/// `\\localhost\x\..\pipe\x` sampai ke pipa. Semua komponen `.`/`..` dan komponen berakhir titik atau
+/// spasi ditolak di semua bentuk path. Nama file yang benar-benar berakhir titik/spasi memang ada, tetapi
+/// path biasa Lega tidak bisa membukanya tanpa `\\?\` (yang tidak menormalkan); tetap ditolak karena
+/// tidak jelas aman, dan file seperti itu jarang. Titik di dalam nama (`laporan.v1.2.txt`) tidak apa-apa.
 fn komponen_biasa(sisa: &str) -> bool {
-    sisa.split(['\\', '/']).all(|k| k.is_empty() || (!k.contains([':', '?', '*', '<', '>', '|', '"']) && !nama_perangkat(k)))
+    sisa.split(['\\', '/']).all(|k| {
+        k.is_empty()
+            || (k != "." && k != ".." && !k.ends_with(['.', ' ']) && !k.contains([':', '?', '*', '<', '>', '|', '"']) && !nama_perangkat(k))
+    })
 }
 
 /// Hanya path file biasa: huruf drive (`C:\...`) atau UNC (`\\server\share\...`), dengan atau tanpa

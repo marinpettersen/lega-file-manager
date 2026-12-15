@@ -144,6 +144,8 @@ pub enum ArchiveError {
     TidakBisaDibuka,
     /// Entri jarang (sparse) GNU: data di arsip hanya potongan terkemas, bukan isi file.
     EntriJarang,
+    /// Pembacaan dihentikan lewat `cancel` (`read_entry_cancel`).
+    Dibatalkan,
 }
 
 impl fmt::Display for ArchiveError {
@@ -158,6 +160,7 @@ impl fmt::Display for ArchiveError {
             ArchiveError::HanyaOnline => "Arsip hanya tersimpan online dan tidak dibuka",
             ArchiveError::TidakBisaDibuka => "Arsip tidak bisa dibuka",
             ArchiveError::EntriJarang => "Entri jarang (sparse) di arsip tar belum bisa dibaca",
+            ArchiveError::Dibatalkan => "Pembacaan entri dibatalkan",
         })
     }
 }
@@ -684,30 +687,65 @@ pub fn read_entry(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, Archive
 /// Seperti [`read_entry`] dengan `tgz_limit` sendiri (ukuran file tar.gz di disk). Untuk 7z solid,
 /// data yang harus didekompresi sebelum entri target dibatasi 2 GiB.
 pub fn read_entry_limit(path: &Path, entry: &str, max: u64, tgz_limit: u64) -> Result<Vec<u8>, ArchiveError> {
-    baca_impl(path, entry, max, tgz_limit, BOM_DEKOMPRESI_BAWAAN)
+    baca_impl(path, entry, max, tgz_limit, BOM_DEKOMPRESI_BAWAAN, &TAK_PERNAH_BATAL)
+}
+
+/// Seperti [`read_entry_limit`] dengan `cancel`: dicek tiap entri yang dilewati dan tiap blok yang
+/// dibaca, dan bila menyala hasilnya `Dibatalkan`. Dipakai pratinjau agar pembacaan yang melewati
+/// anggaran waktu berhenti sendiri. Batasan: untuk 7z solid, dekompresi blok di dalam pustaka hanya
+/// berhenti di batas entri.
+pub fn read_entry_cancel(path: &Path, entry: &str, max: u64, tgz_limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
+    baca_impl(path, entry, max, tgz_limit, BOM_DEKOMPRESI_BAWAAN, cancel)
+}
+
+static TAK_PERNAH_BATAL: AtomicBool = AtomicBool::new(false);
+
+/// Pembungkus pembaca yang berhenti (galat, bukan `Interrupted` yang diulang `read_exact`) saat `cancel` menyala.
+struct ReadBatal<'a> {
+    r: &'a mut dyn Read,
+    cancel: &'a AtomicBool,
+}
+
+impl Read for ReadBatal<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("dibatalkan"));
+        }
+        self.r.read(buf)
+    }
+}
+
+fn cek_batal(cancel: &AtomicBool) -> Result<(), ArchiveError> {
+    if cancel.load(Ordering::Relaxed) { Err(ArchiveError::Dibatalkan) } else { Ok(()) }
 }
 
 /// Seperti [`read_entry_limit`] dengan batas bom dekompresi yang bisa diubah (uji).
 #[cfg(feature = "test-hooks")]
 pub fn read_entry_batas(path: &Path, entry: &str, max: u64, tgz_limit: u64, bom: u64) -> Result<Vec<u8>, ArchiveError> {
-    baca_impl(path, entry, max, tgz_limit, bom)
+    baca_impl(path, entry, max, tgz_limit, bom, &TAK_PERNAH_BATAL)
 }
 
-fn baca_impl(path: &Path, entry: &str, max: u64, tgz_limit: u64, bom: u64) -> Result<Vec<u8>, ArchiveError> {
+fn baca_impl(path: &Path, entry: &str, max: u64, tgz_limit: u64, bom: u64, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
     let nama = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let kind = archive_kind(&nama).ok_or(ArchiveError::TidakDidukung)?;
     prakiraan(path, kind, tgz_limit).map_err(galat_dari_status)?;
+    cek_batal(cancel)?;
     let entry = norm_path(entry);
-    catch_unwind(AssertUnwindSafe(|| {
+    let hasil = catch_unwind(AssertUnwindSafe(|| {
         picu_panik(path);
         match kind {
-            ArchiveKind::Zip => baca_zip(path, &entry, max),
-            ArchiveKind::Tar => baca_tar(path, &entry, max),
-            ArchiveKind::Tgz => baca_tgz(path, &entry, max, bom),
-            ArchiveKind::SevenZ => baca_7z(path, &entry, max),
+            ArchiveKind::Zip => baca_zip(path, &entry, max, cancel),
+            ArchiveKind::Tar => baca_tar(path, &entry, max, cancel),
+            ArchiveKind::Tgz => baca_tgz(path, &entry, max, bom, cancel),
+            ArchiveKind::SevenZ => baca_7z(path, &entry, max, cancel),
         }
     }))
-    .unwrap_or(Err(ArchiveError::Rusak))
+    .unwrap_or(Err(ArchiveError::Rusak));
+    // Galat baca akibat pembatalan muncul sebagai Rusak/TidakDitemukan: nyatakan sebagai Dibatalkan.
+    match hasil {
+        Err(_) if cancel.load(Ordering::Relaxed) => Err(ArchiveError::Dibatalkan),
+        h => h,
+    }
 }
 
 /// Baca paling banyak `max` byte; lebih dari itu = `TerlaluBesar`. Galat baca = `rusak`.
@@ -720,11 +758,11 @@ fn baca_terbatas(r: &mut dyn Read, max: u64, rusak: ArchiveError) -> Result<Vec<
     Ok(buf)
 }
 
-fn baca_zip(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> {
+fn baca_zip(path: &Path, entry: &str, max: u64, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
     let f = buka(path).map_err(|_| ArchiveError::TidakBisaDibuka)?;
     let mut z = zip::ZipArchive::new(f).map_err(|_| ArchiveError::Rusak)?;
     let idx = (0..z.len())
-        .find(|&i| z.by_index_data(i).is_ok_and(|e| nama_zip(&e) == entry))
+        .find(|&i| !cancel.load(Ordering::Relaxed) && z.by_index_data(i).is_ok_and(|e| nama_zip(&e) == entry))
         .ok_or(ArchiveError::TidakDitemukan)?;
     {
         let meta = z.by_index_data(idx).map_err(|_| ArchiveError::Rusak)?;
@@ -743,13 +781,12 @@ fn baca_zip(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError>
         zip::result::ZipError::CompressionMethodNotSupported(_) => ArchiveError::TidakDidukung,
         _ => ArchiveError::Rusak,
     })?;
-    baca_terbatas(&mut zf, max, ArchiveError::Rusak)
+    baca_terbatas(&mut ReadBatal { r: &mut zf, cancel }, max, ArchiveError::Rusak)
 }
 
-fn cari_tar<R: Sumber>(r: &mut R, entry: &str, max: u64, sebab: &Cell<Sebab>) -> Result<Vec<u8>, ArchiveError> {
-    let tak_batal = AtomicBool::new(false);
+fn cari_tar<R: Sumber>(r: &mut R, entry: &str, max: u64, sebab: &Cell<Sebab>, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
     let mut hasil: Option<Result<Vec<u8>, ArchiveError>> = None;
-    let j = jelajah(r, &tak_batal, sebab, |m, r| {
+    let j = jelajah(r, cancel, sebab, |m, r| {
         if m.path != entry {
             return Ok(Aksi::Lewati);
         }
@@ -772,23 +809,23 @@ fn cari_tar<R: Sumber>(r: &mut R, entry: &str, max: u64, sebab: &Cell<Sebab>) ->
         (Some(h), _) => h,
         (None, Err(Gagal::Besar)) => Err(ArchiveError::TerlaluBesar),
         (None, Err(Gagal::Rusak)) => Err(ArchiveError::Rusak),
-        (None, Err(Gagal::Batal) | Ok(())) => Err(ArchiveError::TidakDitemukan),
+        (None, Err(Gagal::Batal)) => Err(ArchiveError::Dibatalkan),
+        (None, Ok(())) => Err(ArchiveError::TidakDitemukan),
     }
 }
 
-fn baca_tar(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> {
+fn baca_tar(path: &Path, entry: &str, max: u64, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
     let mut p = buka_polos(path).map_err(|_| ArchiveError::TidakBisaDibuka)?;
-    cari_tar(&mut p, entry, max, &Cell::new(Sebab::Tidak))
+    cari_tar(&mut p, entry, max, &Cell::new(Sebab::Tidak), cancel)
 }
 
-fn baca_tgz(path: &Path, entry: &str, max: u64, bom: u64) -> Result<Vec<u8>, ArchiveError> {
+fn baca_tgz(path: &Path, entry: &str, max: u64, bom: u64, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
     let sebab = Rc::new(Cell::new(Sebab::Tidak));
-    let tak_batal = AtomicBool::new(false);
-    let mut r = buka_tgz(path, bom, &tak_batal, &sebab).map_err(|_| ArchiveError::TidakBisaDibuka)?;
-    cari_tar(&mut r, entry, max, &sebab)
+    let mut r = buka_tgz(path, bom, cancel, &sebab).map_err(|_| ArchiveError::TidakBisaDibuka)?;
+    cari_tar(&mut r, entry, max, &sebab, cancel)
 }
 
-fn baca_7z(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> {
+fn baca_7z(path: &Path, entry: &str, max: u64, cancel: &AtomicBool) -> Result<Vec<u8>, ArchiveError> {
     use sevenz_rust2::{Archive, BlockDecoder, Password};
     let galat = |e: &sevenz_rust2::Error| match status_7z(e) {
         ArchiveStatus::Terkunci => ArchiveError::Terkunci,
@@ -826,10 +863,13 @@ fn baca_7z(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> 
     let target: *const sevenz_rust2::ArchiveEntry = file;
     let dec = BlockDecoder::new_with_memory_limit(1, BATAS_MEM_7Z_KB, blok, &ar, &pw, &mut f);
     dec.for_each_entries(&mut |e, r| {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("dibatalkan").into());
+        }
         if !std::ptr::eq(e, target) {
             return Ok(true); // dekoder menguras dan memverifikasi sisanya sendiri
         }
-        hasil = Some(baca_terbatas(r, max, ArchiveError::Rusak));
+        hasil = Some(baca_terbatas(&mut ReadBatal { r, cancel }, max, ArchiveError::Rusak));
         Ok(false)
     })
     .map_err(|e| galat(&e))?;
@@ -1068,5 +1108,18 @@ mod uji {
         assert_eq!(l.entries.len(), 1, "entri terdaftar sebelum datanya dilewati");
         assert!(r.inner.total < 64 * 1024, "membaca {} byte setelah dibatalkan", r.inner.total);
         assert_eq!(sebab.get(), Sebab::Batal);
+    }
+
+    #[test]
+    fn read_batal_berhenti_saat_cancel_menyala() {
+        let cancel = AtomicBool::new(false);
+        let mut sumber = io::Cursor::new(vec![7u8; 1024]);
+        let mut r = ReadBatal { r: &mut sumber, cancel: &cancel };
+        let mut b = [0u8; 16];
+        assert_eq!(r.read(&mut b).unwrap(), 16);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(r.read(&mut b).is_err());
+        // `read_exact` tidak boleh mengulang tanpa akhir: galatnya bukan Interrupted.
+        assert!(r.read_exact(&mut b).is_err());
     }
 }

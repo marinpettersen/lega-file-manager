@@ -7,9 +7,11 @@ pub mod drives;
 pub mod dupes;
 pub mod journal;
 pub mod ops;
+pub mod preview;
 pub mod protect;
 pub mod scan;
 pub mod search;
+pub mod shell;
 pub mod tree;
 
 pub use dupes::{Cancelled, DupCtl, DupFile, DupGroup, DupProgress, KeepRule, find_duplicates, pick_keep, removal_targets};

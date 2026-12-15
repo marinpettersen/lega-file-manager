@@ -12,16 +12,13 @@ use std::path::{Path, PathBuf};
 /// (id, alasan). Hapus entri begitu ID-nya punya test.
 const PENDING: &[(&str, &str)] = &[
     ("AC-17b", "backend siap (empty_recycle_bin mengembalikan selisih ruang kosong, entri ditandai; uji r31a_*); teks toast \"dipindahkan ke Recycle Bin\"/\"dibebaskan\" di UI Tugas 18"),
-    ("AC-20", "belum dibangun"),
     ("AC-21", "belum dibangun"),
     ("AC-22", "belum dibangun"),
     ("R-18", "belum dibangun"),
     ("R-29", "belum dibangun"),
     ("R-30", "belum dibangun"),
     ("R-35", "belum dibangun"),
-    ("R-36", "belum dibangun"),
-    ("R-37", "pratinjau per jenis file dibangun di Tugas 13; baru pembacaan satu entri arsip (`archive::read_entry`, uji `baca_entri_*`) yang ada"),
-    ("R-38", "belum dibangun"),
+    ("R-38", "backend siap (`shell::open_default`, `shell::reveal`: ShellExecuteW \"open\" dan SHOpenFolderAndSelectItems) tetapi hanya galat file hilang dan fungsi murni yang diuji otomatis, karena membuka aplikasi/Explorer tidak boleh terjadi di test; tombol \"Buka\" dan \"Buka di Explorer\" di UI (Tugas 14, 18)"),
     ("R-6", "status aplikasi: ganti hasil lama & simpan banyak drive di AppState (Tugas 14)"),
     ("R-8", "navigasi UI (drill-down, Backspace) diverifikasi di Tugas 16"),
     ("R-U1", "belum dibangun"),

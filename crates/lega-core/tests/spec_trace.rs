@@ -18,7 +18,7 @@ const PENDING: &[(&str, &str)] = &[
     ("R-29", "belum dibangun"),
     ("R-30", "belum dibangun"),
     ("R-35", "belum dibangun"),
-    ("R-38", "backend siap (`shell::open_default`, `shell::reveal`: ShellExecuteW \"open\" dan SHOpenFolderAndSelectItems) tetapi hanya galat file hilang dan fungsi murni yang diuji otomatis, karena membuka aplikasi/Explorer tidak boleh terjadi di test; tombol \"Buka\" dan \"Buka di Explorer\" di UI (Tugas 14, 18)"),
+    ("R-38", "backend siap (`shell::open_default`, `shell::reveal`: ShellExecuteW \"open\" dan SHOpenFolderAndSelectItems) tetapi test hanya memeriksa penjaga jalur, konfirmasi, dan path yang sampai ke langkah akhir (perekam `shell::rekaman`, bukan Windows sungguhan), karena membuka aplikasi/Explorer tidak boleh terjadi di test; tombol \"Buka\" dan \"Buka di Explorer\" di UI (Tugas 14, 18)"),
     ("R-6", "status aplikasi: ganti hasil lama & simpan banyak drive di AppState (Tugas 14)"),
     ("R-8", "navigasi UI (drill-down, Backspace) diverifikasi di Tugas 16"),
     ("R-U1", "belum dibangun"),

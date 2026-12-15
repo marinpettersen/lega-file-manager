@@ -496,8 +496,15 @@ fn kerjakan(path: &Path, kw: Option<&str>, entry: Option<&str>, cancel: &AtomicB
     }
     match jenis_dari_nama(&nama) {
         Jenis::Gambar => gambar(path, &ekstensi(&nama), cancel),
-        Jenis::Pdf => Preview::Pdf { path: path.to_path_buf() },
-        Jenis::Media => Preview::Media { path: path.to_path_buf() },
+        // Foto, PDF, dan media dikirim sebagai path ke penampil; tetap dipastikan file biasa yang bisa dibuka.
+        Jenis::Pdf => match buka_file(path) {
+            Ok(_) => Preview::Pdf { path: path.to_path_buf() },
+            Err(_) => meta("File tidak bisa dibuka"),
+        },
+        Jenis::Media => match buka_file(path) {
+            Ok(_) => Preview::Media { path: path.to_path_buf() },
+            Err(_) => meta("File tidak bisa dibuka"),
+        },
         Jenis::Teks => match buka_file(path) {
             Ok(f) => teks_dari_pembaca(Terkendali::bebas(f, cancel), kw),
             Err(_) => meta("File tidak bisa dibuka"),
@@ -537,6 +544,19 @@ fn nama_perangkat(komponen: &str) -> bool {
             && dasar.chars().nth(3).is_some_and(|c| matches!(c, '0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')))
 }
 
+/// UNC: server dan share; share `pipe` dan `mailslot` (mis. `\\localhost\pipe\x`) adalah pipa/mailslot lokal.
+fn unc_biasa(sisa: &str) -> bool {
+    let mut komp = sisa.split(['\\', '/']).filter(|k| !k.is_empty());
+    komp.next();
+    if let Some(share) = komp.next() {
+        let l = share.to_lowercase();
+        if l == "pipe" || l == "mailslot" {
+            return false;
+        }
+    }
+    !sisa.is_empty() && komponen_biasa(sisa)
+}
+
 fn komponen_biasa(sisa: &str) -> bool {
     sisa.split(['\\', '/']).all(|k| k.is_empty() || (!k.contains([':', '?', '*', '<', '>', '|', '"']) && !nama_perangkat(k)))
 }
@@ -550,13 +570,13 @@ pub fn jalur_biasa(p: &Path) -> bool {
         return false;
     }
     if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-        return !unc.is_empty() && komponen_biasa(unc);
+        return unc_biasa(unc);
     }
     let sisa = match s.strip_prefix(r"\\?\") {
         Some(r) => r,
         None => {
             if let Some(unc) = s.strip_prefix(r"\\") {
-                return !unc.is_empty() && komponen_biasa(unc);
+                return unc_biasa(unc);
             }
             &s
         }
@@ -1150,6 +1170,8 @@ enum FormatSel {
     Tanggal,
     Jam,
     TanggalJam,
+    /// Waktu berlalu (`[h]:mm`): total jam, bisa lebih dari 24.
+    Durasi,
 }
 
 fn dari_penanda(tanggal: bool, jam: bool) -> FormatSel {
@@ -1165,30 +1187,45 @@ fn dari_penanda(tanggal: bool, jam: bool) -> FormatSel {
 fn format_sel(id: u32, kode: Option<&str>) -> FormatSel {
     match id {
         14..=17 | 27..=31 | 36 | 50..=58 => return FormatSel::Tanggal,
-        18..=21 | 45..=47 => return FormatSel::Jam,
-        22 | 32..=35 => return dari_penanda(true, true),
+        18..=21 | 32..=35 | 45 | 47 => return FormatSel::Jam,
+        46 => return FormatSel::Durasi,
+        22 => return FormatSel::TanggalJam,
         _ => {}
     }
     let Some(kode) = kode else { return FormatSel::Biasa };
-    let (mut tgl, mut jam, mut bulan) = (false, false, false);
+    let (mut tgl, mut jam, mut bulan, mut durasi) = (false, false, false, false);
     let mut dalam_kutip = false;
-    let mut dalam_siku = false;
     let mut lompat = false;
-    for c in kode.chars() {
+    let c: Vec<char> = kode.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        i += 1;
         if lompat {
             lompat = false;
             continue;
         }
-        match c {
+        match ch {
             '\\' | '_' | '*' if !dalam_kutip => lompat = true,
             '"' => dalam_kutip = !dalam_kutip,
-            '[' if !dalam_kutip => dalam_siku = true,
-            ']' if !dalam_kutip => dalam_siku = false,
-            'd' | 'y' | 'D' | 'Y' if !dalam_kutip && !dalam_siku => tgl = true,
+            // Kurung: kode waktu berlalu (`[h]`, `[mm]`, `[ss]`) menandai durasi; mata uang (`[$CHF]`),
+            // lokal (`[$-421]`), warna (`[Red]`), dan syarat (`[>=100]`) bukan waktu.
+            '[' if !dalam_kutip => {
+                let tutup = c[i..].iter().position(|&x| x == ']').map_or(c.len(), |p| i + p);
+                let isi: String = c[i..tutup].iter().collect::<String>().to_lowercase();
+                if matches!(isi.as_str(), "h" | "hh" | "m" | "mm" | "s" | "ss") {
+                    durasi = true;
+                }
+                i = (tutup + 1).min(c.len());
+            }
+            'd' | 'y' | 'D' | 'Y' if !dalam_kutip => tgl = true,
             'h' | 's' | 'H' | 'S' if !dalam_kutip => jam = true,
-            'm' | 'M' if !dalam_kutip && !dalam_siku => bulan = true,
+            'm' | 'M' if !dalam_kutip => bulan = true,
             _ => {}
         }
+    }
+    if durasi {
+        return FormatSel::Durasi;
     }
     // `m` tanpa `d`/`y`/`h`/`s` berarti bulan.
     dari_penanda(tgl || (bulan && !jam), jam)
@@ -1232,6 +1269,9 @@ fn serial_ke_teks(v: f64, f: FormatSel) -> Option<String> {
     }
     let detik = (v * 86400.0).round() as i64;
     let (hari, sisa) = (detik.div_euclid(86400), detik.rem_euclid(86400));
+    if f == FormatSel::Durasi {
+        return Some(format!("{}:{:02}:{:02}", detik / 3600, detik % 3600 / 60, detik % 60));
+    }
     let jam = format!("{:02}:{:02}:{:02}", sisa / 3600, sisa % 3600 / 60, sisa % 60);
     if f == FormatSel::Jam {
         return Some(jam);
@@ -1407,7 +1447,8 @@ fn nilai_sel(s: &Sel, bersama: &std::collections::BTreeMap<usize, String>, gaya:
 // ---------------------------------------------------------------------------------------------
 
 fn gambar(path: &Path, ext: &str, cancel: &AtomicBool) -> Preview {
-    let dims = buka_file(path).ok().and_then(|f| dimensi_dari(&mut BufReader::new(Terkendali::dibatasi(f, cancel, MAKS_BACA_EXIF))));
+    let Ok(f) = buka_file(path) else { return meta("File tidak bisa dibuka") };
+    let dims = dimensi_dari(&mut BufReader::new(Terkendali::dibatasi(f, cancel, MAKS_BACA_EXIF)));
     let ex = if matches!(ext, "jpg" | "jpeg" | "png" | "webp") {
         buka_file(path).ok().and_then(|f| exif_dari(&mut BufReader::new(Terkendali::dibatasi(f, cancel, MAKS_BACA_EXIF)), ext))
     } else {
@@ -1607,6 +1648,14 @@ mod tests {
             assert_eq!(buang_ekor_utf8(&e[..n]), b"");
         }
         assert_eq!(buang_ekor_utf8(e), e);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn buka_file_menolak_perangkat_lewat_gettype() {
+        // `NUL` bisa dibuka `File::open` tetapi bukan file disk: hanya cek `GetFileType` yang menolaknya.
+        assert!(std::fs::File::open("NUL").is_ok());
+        assert!(buka_file(Path::new("NUL")).is_err());
     }
 
     #[test]

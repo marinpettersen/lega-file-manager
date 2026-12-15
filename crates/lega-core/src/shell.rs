@@ -50,17 +50,59 @@ pub fn tanpa_thumbnail(nama: impl AsRef<Path>) -> bool {
     JENIS_PINTASAN.contains(&ekstensi_kecil(nama.as_ref()).as_str())
 }
 
-/// Jenis yang menjalankan kode (atau memuat skrip/makro) saat dibuka dengan aplikasi bawaan.
-const JENIS_BISA_JALAN: &[&str] = &[
-    "exe", "com", "bat", "cmd", "ps1", "ps1xml", "ps2", "psc1", "psc2", "psm1", "vbs", "vbe", "vb", "js", "jse", "wsf", "wsh", "ws", "msi", "msp", "mst", "scr", "pif", "cpl",
-    "hta", "reg", "jar", "lnk", "url", "scf", "inf", "sct", "msc", "msh", "msh1", "msh2", "mshxml", "application", "gadget", "appref-ms", "library-ms", "search-ms",
-    "searchconnector-ms", "website", "settingcontent-ms", "chm", "py", "pyw", "sh", "msix", "appx", "msixbundle", "appxbundle", "appinstaller", "diagcab", "docm", "dotm",
-    "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "sldm", "glk", "xnk", "shb", "shs", "desklink", "mydocs", "zfsendtotarget", "theme", "themepack",
+/// Daftar izin: hanya jenis yang dikenal tidak menjalankan kode yang dibuka tanpa konfirmasi. Yang lain
+/// (jenis tak dikenal, tanpa ekstensi, makro, dan sumber/skrip yang bisa dijalankan Windows) perlu konfirmasi.
+const JENIS_AMAN: &[&str] = &[
+    // gambar
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "tif", "tiff", "ico",
+    // audio dan video
+    "mp3", "wav", "flac", "aac", "ogg", "opus", "m4a", "wma", "aiff", "mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "mpg", "mpeg", "3gp", "flv",
+    // teks dan data non-skrip
+    "txt", "md", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "ini", "cfg", "conf", "toml", "nfo",
+    // dokumen
+    "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "doc", "xls", "ppt", "html", "htm",
+    // arsip
+    "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "zst",
 ];
 
-/// `true` bila membuka file ini dengan aplikasi bawaan bisa menjalankan kode, jadi perlu konfirmasi.
+/// `true` bila path memuat nama aliran data (`:` setelah huruf drive atau awalan `\\?\`).
+fn ada_aliran(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let b = s.as_bytes();
+    let sisa = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { &s[2..] } else { s };
+    sisa.contains(':')
+}
+
+/// `true` bila membuka file ini dengan aplikasi bawaan perlu konfirmasi pengguna: semua yang tidak ada
+/// di daftar izin [`JENIS_AMAN`], dan path berisi aliran data (`:`).
 pub fn perlu_konfirmasi(path: impl AsRef<Path>) -> bool {
-    JENIS_BISA_JALAN.contains(&ekstensi_kecil(path.as_ref()).as_str())
+    let p = path.as_ref();
+    ada_aliran(p) || !JENIS_AMAN.contains(&ekstensi_kecil(p).as_str())
+}
+
+/// Penjaga untuk semua pintu publik (perintah Tauri tidak boleh melewatinya): hanya path file biasa
+/// (`preview::jalur_biasa`). `file_saja`: wajib file biasa, bukan folder dan bukan tautan (R-2).
+/// `boleh_online`: file hanya-online lolos (hanya untuk `open_default`, tempat pengguna sengaja membuka).
+fn cek_jalur(path: &Path, file_saja: bool, boleh_online: bool) -> Result<(), String> {
+    if !crate::preview::jalur_biasa(path) {
+        return Err("Jalur ini bukan file biasa, jadi tidak dibuka".to_string());
+    }
+    let md = std::fs::symlink_metadata(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound { "File atau foldernya tidak ditemukan".to_string() } else { "File tidak bisa dibaca".to_string() }
+    })?;
+    if file_saja {
+        if md.file_type().is_symlink() {
+            return Err("Tautan tidak dibuka".to_string());
+        }
+        if !md.is_file() {
+            return Err("Ini bukan file biasa".to_string());
+        }
+    }
+    if !boleh_online && hanya_online(atribut(&md)) {
+        return Err("File hanya tersimpan online".to_string());
+    }
+    Ok(())
 }
 
 /// Kegagalan `open_default`.
@@ -147,10 +189,6 @@ fn potongan(out: &mut Vec<u8>, jenis: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(!crc).to_be_bytes());
 }
 
-fn tidak_ada(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_err()
-}
-
 // ---------------------------------------------------------------------------------------------
 // Windows
 // ---------------------------------------------------------------------------------------------
@@ -159,24 +197,115 @@ fn tidak_ada(p: &Path) -> bool {
 /// thumbnail, file tidak ada, file hanya tersimpan online (membukanya mengunduh), atau Shell gagal.
 /// Tidak pernah menampilkan UI.
 pub fn thumbnail(path: &Path, px: u32) -> Option<Vec<u8>> {
-    let md = std::fs::metadata(path).ok()?;
-    if hanya_online(atribut(&md)) {
-        return None;
-    }
+    cek_jalur(path, true, false).ok()?;
     if tanpa_thumbnail(path) {
         return None;
     }
     let px = px.clamp(16, MAKS_PX);
+    akhir_thumbnail(untuk_shell(path), px)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Langkah akhir ke Shell (satu-satunya tempat yang menjalankan atau menampilkan sesuatu)
+// ---------------------------------------------------------------------------------------------
+//
+// Dengan fitur `test-hooks` (selalu aktif untuk test `lega-core`), langkah akhir TIDAK PERNAH sampai ke
+// Windows: ia hanya mencatat panggilan ke `rekaman()`. Kode peluncuran sungguhan hanya dikompilasi tanpa
+// fitur itu, jadi biner test tidak bisa membuka aplikasi atau jendela Explorer, bahkan bila penjaga
+// jalur di atasnya rusak atau dimutasi. Satu-satunya pengecualian adalah thumbnail untuk test `#[ignore]`
+// lewat `izinkan_thumbnail_nyata` (tidak menampilkan jendela).
+
+/// Panggilan akhir ke Shell yang dicatat (hanya `test-hooks`).
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Peluncuran {
+    /// `ShellExecuteExW` "open" untuk path ini (sesudah `untuk_shell`).
+    Buka(String),
+    /// `SHOpenFolderAndSelectItems` untuk path ini.
+    Tampilkan(String),
+    /// Thumbnail Shell untuk path ini.
+    Thumbnail(String),
+}
+
+#[cfg(feature = "test-hooks")]
+static REKAMAN: std::sync::Mutex<Vec<Peluncuran>> = std::sync::Mutex::new(Vec::new());
+#[cfg(feature = "test-hooks")]
+static THUMBNAIL_NYATA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Semua panggilan akhir yang tercatat sejak proses mulai (dibagi antar test: cocokkan per path unik).
+#[cfg(feature = "test-hooks")]
+pub fn rekaman() -> Vec<Peluncuran> {
+    REKAMAN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Izinkan thumbnail Shell sungguhan (untuk test `#[ignore]` yang memverifikasi PNG dari Shell).
+#[cfg(feature = "test-hooks")]
+pub fn izinkan_thumbnail_nyata(ya: bool) {
+    THUMBNAIL_NYATA.store(ya, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "test-hooks")]
+fn catat(p: Peluncuran) {
+    REKAMAN.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+}
+
+#[cfg(feature = "test-hooks")]
+fn akhir_buka(w: String) -> Result<(), String> {
+    catat(Peluncuran::Buka(w));
+    Ok(())
+}
+
+#[cfg(feature = "test-hooks")]
+fn akhir_tampilkan(w: String) -> Result<(), String> {
+    catat(Peluncuran::Tampilkan(w));
+    Ok(())
+}
+
+#[cfg(feature = "test-hooks")]
+fn akhir_thumbnail(w: String, px: u32) -> Option<Vec<u8>> {
+    catat(Peluncuran::Thumbnail(w.clone()));
+    if !THUMBNAIL_NYATA.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
     #[cfg(windows)]
     {
-        let w = untuk_shell(path);
         win::di_thread_sta(move || win::thumbnail_png(&w, px)).flatten()
     }
     #[cfg(not(windows))]
     {
-        let _ = px;
+        let _ = (w, px);
         None
     }
+}
+
+#[cfg(all(windows, not(feature = "test-hooks")))]
+fn akhir_buka(w: String) -> Result<(), String> {
+    win::di_thread_sta(move || win::buka(&w)).unwrap_or_else(|| Err("Windows tidak bisa membuka file ini".to_string()))
+}
+
+#[cfg(all(windows, not(feature = "test-hooks")))]
+fn akhir_tampilkan(w: String) -> Result<(), String> {
+    win::di_thread_sta(move || win::tampilkan(&w)).unwrap_or_else(|| Err("Explorer tidak bisa dibuka".to_string()))
+}
+
+#[cfg(all(windows, not(feature = "test-hooks")))]
+fn akhir_thumbnail(w: String, px: u32) -> Option<Vec<u8>> {
+    win::di_thread_sta(move || win::thumbnail_png(&w, px)).flatten()
+}
+
+#[cfg(all(not(windows), not(feature = "test-hooks")))]
+fn akhir_buka(_: String) -> Result<(), String> {
+    Err("Membuka file hanya tersedia di Windows".to_string())
+}
+
+#[cfg(all(not(windows), not(feature = "test-hooks")))]
+fn akhir_tampilkan(_: String) -> Result<(), String> {
+    Err("Membuka Explorer hanya tersedia di Windows".to_string())
+}
+
+#[cfg(all(not(windows), not(feature = "test-hooks")))]
+fn akhir_thumbnail(_: String, _: u32) -> Option<Vec<u8>> {
+    None
 }
 
 /// Buka file dengan aplikasi bawaan Windows (`ShellExecuteExW` "open", R-38) tanpa UI Shell dan dengan
@@ -184,40 +313,18 @@ pub fn thumbnail(path: &Path, px: u32) -> Option<Vec<u8>> {
 /// (lihat [`perlu_konfirmasi`]) ditolak dengan `PerluKonfirmasi` kecuali `konfirmasi` = `true`; UI
 /// menampilkan dialog dan memanggil ulang dengan `true`.
 pub fn open_default(path: &Path, konfirmasi: bool) -> Result<(), BukaGalat> {
-    if tidak_ada(path) {
-        return Err(BukaGalat::Gagal("File atau foldernya tidak ditemukan".to_string()));
-    }
+    cek_jalur(path, true, true).map_err(BukaGalat::Gagal)?;
     if !konfirmasi && perlu_konfirmasi(path) {
         return Err(BukaGalat::PerluKonfirmasi("File ini bisa menjalankan program di komputer. Konfirmasi dulu sebelum membukanya.".to_string()));
     }
-    #[cfg(windows)]
-    {
-        let w = untuk_shell(path);
-        win::di_thread_sta(move || win::buka(&w))
-            .unwrap_or_else(|| Err("Windows tidak bisa membuka file ini".to_string()))
-            .map_err(BukaGalat::Gagal)
-    }
-    #[cfg(not(windows))]
-    {
-        Err(BukaGalat::Gagal("Membuka file hanya tersedia di Windows".to_string()))
-    }
+    akhir_buka(untuk_shell(path)).map_err(BukaGalat::Gagal)
 }
 
 /// Tampilkan file atau folder dalam keadaan terpilih di Explorer (R-38) lewat `SHOpenFolderAndSelectItems`,
 /// bukan baris perintah `explorer /select,`, jadi path berisi koma, spasi, atau tanda kutip aman.
 pub fn reveal(path: &Path) -> Result<(), String> {
-    if tidak_ada(path) {
-        return Err("File atau foldernya tidak ditemukan".to_string());
-    }
-    #[cfg(windows)]
-    {
-        let w = untuk_shell(path);
-        win::di_thread_sta(move || win::tampilkan(&w)).unwrap_or_else(|| Err("Explorer tidak bisa dibuka".to_string()))
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Membuka Explorer hanya tersedia di Windows".to_string())
-    }
+    cek_jalur(path, false, true)?;
+    akhir_tampilkan(untuk_shell(path))
 }
 
 #[cfg(windows)]
@@ -327,6 +434,7 @@ mod win {
         bgra_ke_png(w, h, &piksel, true)
     }
 
+    #[cfg_attr(feature = "test-hooks", allow(dead_code))]
     pub fn buka(path: &str) -> Result<(), String> {
         let w = lebar(path);
         let aksi = lebar("open");
@@ -364,6 +472,7 @@ mod win {
         }
     }
 
+    #[cfg_attr(feature = "test-hooks", allow(dead_code))]
     pub fn tampilkan(path: &str) -> Result<(), String> {
         let w = lebar(path);
         let mut pidl = Pidl(std::ptr::null_mut());

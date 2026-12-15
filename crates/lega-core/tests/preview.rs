@@ -1065,22 +1065,84 @@ fn r36_jenis_pintasan_tanpa_thumbnail_dan_jenis_yang_perlu_konfirmasi() {
     ] {
         assert!(shell::perlu_konfirmasi(n), "{n}");
     }
-    for n in ["a.txt", "a.png", "a.pdf", "a.docx", "a.xlsx", "a.zip", "a.mp4", "tanpa_ekstensi", "a.exe.txt", "exe", ""] {
+    for n in ["a.txt", "a.png", "a.pdf", "a.docx", "a.xlsx", "a.zip", "a.mp4", "a.TXT", "a.txt ", "a.pdf.", "C:/x/Foto.JPG"] {
         assert!(!shell::perlu_konfirmasi(n), "{n}");
     }
 }
 
 #[test]
+fn r36_open_default_daftar_izin_hanya_jenis_yang_dikenal_aman() {
+    // Aman tanpa konfirmasi: gambar, audio, video, teks/data non-skrip, pdf, dokumen kantor tanpa makro, html, arsip.
+    for e in [
+        "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "tif", "tiff", "ico", "mp3", "wav", "flac", "m4a", "ogg", "mp4", "mkv", "webm", "avi", "mov", "txt", "md", "csv", "tsv", "json",
+        "xml", "log", "yaml", "yml", "ini", "toml", "pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "doc", "xls", "ppt", "html", "htm", "zip", "7z", "rar", "tar", "gz", "tgz",
+    ] {
+        assert!(!shell::perlu_konfirmasi(format!("C:/x/a.{e}")), "{e} aman");
+    }
+    // Perlu konfirmasi: jenis tak dikenal, tanpa ekstensi, makro, dan sumber/skrip yang bisa dijalankan Windows.
+    for e in [
+        "jnlp", "xll", "mdb", "accdb", "job", "vsto", "docm", "xlsm", "xlsb", "pptm", "js", "vbs", "py", "ps1", "exe", "dll", "svg", "iso", "xyz", "zzz123", "application", "settingcontent-ms", "rb", "pl", "lnk",
+    ] {
+        assert!(shell::perlu_konfirmasi(format!("C:/x/a.{e}")), "{e} perlu konfirmasi");
+    }
+    for n in ["C:/x/tanpa_ekstensi", "C:/x/exe", "", "C:/x/.txt_bukan", "C:/x/a."] {
+        assert!(shell::perlu_konfirmasi(n), "{n:?} perlu konfirmasi");
+    }
+    // Aliran data (`:` setelah huruf drive) selalu perlu konfirmasi, juga untuk jenis aman.
+    for n in [r"C:\x\a.txt:aliran", r"C:\x\a.txt:aliran:$DATA", r"\\?\C:\x\a.txt:z.exe", "a.txt:aliran", r"C:\x\a:b.txt", r"C:\x\a.exe:b.pdf"] {
+        assert!(shell::perlu_konfirmasi(n), "{n}");
+    }
+    assert!(!shell::perlu_konfirmasi(r"\\?\C:\x\a.txt"));
+}
+
+/// Panggilan akhir ke Shell yang tercatat untuk path ini. Di test, langkah akhir hanya mencatat (lihat
+/// `shell::rekaman`): tidak ada test yang bisa membuka aplikasi atau Explorer.
+fn panggilan(p: &Path) -> Vec<shell::Peluncuran> {
+    let w = shell::untuk_shell(p);
+    shell::rekaman()
+        .into_iter()
+        .filter(|c| matches!(c, shell::Peluncuran::Buka(x) | shell::Peluncuran::Tampilkan(x) | shell::Peluncuran::Thumbnail(x) if *x == w))
+        .collect()
+}
+
+#[test]
 fn r36_open_default_file_berbahaya_tanpa_konfirmasi_ditolak_sebelum_shell() {
     let f = Fixture::new();
-    for nama in ["a.bat", "a.exe", "a.ps1", "a.lnk"] {
+    for nama in ["a.bat", "a.exe", "a.ps1", "a.lnk", "tanpa_ekstensi"] {
         let p = f.p(nama);
         fs::write(&p, "echo x").unwrap();
         let r = shell::open_default(&p, false);
         assert!(matches!(r, Err(shell::BukaGalat::PerluKonfirmasi(ref t)) if t.contains("Konfirmasi")), "{nama}: {r:?}");
+        assert!(panggilan(&p).is_empty(), "{nama}: ditolak, tidak boleh sampai ke langkah akhir");
+        // Sudah dikonfirmasi: tepat satu panggilan akhir dengan path yang benar (hanya dicatat).
+        assert_eq!(shell::open_default(&p, true), Ok(()), "{nama}");
+        assert_eq!(panggilan(&p), [shell::Peluncuran::Buka(shell::untuk_shell(&p))], "{nama}");
     }
-    // File hilang: galat biasa meskipun berbahaya (tidak ada yang dibuka).
-    assert!(matches!(shell::open_default(&f.p("hilang.exe"), true), Err(shell::BukaGalat::Gagal(_))));
+    // Jenis aman tidak perlu konfirmasi.
+    let t = f.p("a.txt");
+    fs::write(&t, "x").unwrap();
+    assert_eq!(shell::open_default(&t, false), Ok(()));
+    assert_eq!(panggilan(&t), [shell::Peluncuran::Buka(shell::untuk_shell(&t))]);
+    // File hilang: galat, tanpa panggilan akhir.
+    let h = f.p("hilang.exe");
+    assert!(matches!(shell::open_default(&h, true), Err(shell::BukaGalat::Gagal(_))));
+    assert!(panggilan(&h).is_empty());
+}
+
+#[test]
+fn shell_reveal_dan_thumbnail_yang_diizinkan_tercatat_satu_kali() {
+    let f = Fixture::new();
+    let a = f.p("a.png");
+    fs::write(&a, png_polos(4, 4)).unwrap();
+    let d = f.dir("folder");
+    assert_eq!(shell::reveal(&a), Ok(()));
+    assert_eq!(panggilan(&a), [shell::Peluncuran::Tampilkan(shell::untuk_shell(&a))]);
+    assert_eq!(shell::reveal(&d), Ok(()), "reveal menerima folder");
+    assert_eq!(panggilan(&d), [shell::Peluncuran::Tampilkan(shell::untuk_shell(&d))]);
+    // Thumbnail: langkah akhir hanya mencatat (tanpa Shell sungguhan, jadi None).
+    assert_eq!(shell::thumbnail(&a, 128), None);
+    assert_eq!(panggilan(&a).len(), 2);
+    assert_eq!(panggilan(&a)[1], shell::Peluncuran::Thumbnail(shell::untuk_shell(&a)));
 }
 fn nama_di_folder(d: &Path) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -1482,10 +1544,11 @@ fn shell_galat_shellexecute_berbahasa_indonesia() {
 #[test]
 fn shell_file_hilang_galat_tanpa_menyentuh_shell() {
     let f = Fixture::new();
-    let hilang = f.p("tidak ada, \"x\".txt");
+    let hilang = f.p("tidak ada, x.txt");
     assert_eq!(shell::open_default(&hilang, true), Err(shell::BukaGalat::Gagal("File atau foldernya tidak ditemukan".to_string())));
     assert_eq!(shell::reveal(&hilang), Err("File atau foldernya tidak ditemukan".to_string()));
     assert_eq!(shell::thumbnail(&hilang, 512), None);
+    assert!(panggilan(&hilang).is_empty());
 }
 
 /// Baca potongan PNG: (jenis, data), CRC diverifikasi.
@@ -1580,7 +1643,10 @@ fn shell_thumbnail_nyata_png_valid() {
         }
     }
     fs::write(&p, shell::bgra_ke_png(64, 64, &piksel, false).unwrap()).unwrap();
-    let png = shell::thumbnail(&p, 128).expect("thumbnail Shell");
+    shell::izinkan_thumbnail_nyata(true);
+    let png = shell::thumbnail(&p, 128);
+    shell::izinkan_thumbnail_nyata(false);
+    let png = png.expect("thumbnail Shell");
     let (w, h, rgba) = urai_png(&png);
     assert!(w <= 128 && h <= 128 && w > 0 && h > 0, "{w}x{h}");
     // Orientasi dan urutan kanal: merah naik ke kanan, hijau naik ke bawah.
@@ -1760,3 +1826,154 @@ fn r37_xlsx_waktu_saja_dan_angka_15_digit() {
 const GAYA_WAKTU: &str = "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
     <numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"dd/mm/yyyy\"/><numFmt numFmtId=\"165\" formatCode=\"yyyy\\-mm\\-dd\\ hh:mm\"/></numFmts>\
     <cellXfs count=\"5\"><xf numFmtId=\"0\"/><xf numFmtId=\"14\"/><xf numFmtId=\"164\"/><xf numFmtId=\"21\"/><xf numFmtId=\"165\"/></cellXfs></styleSheet>";
+
+// ---------------------------------------------------------------------------------------------
+// Putaran perbaikan 2
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn r36_jalur_unc_pipa_dan_mailslot_ditolak() {
+    for buruk in [
+        r"\\localhost\pipe\x", r"\\127.0.0.1\pipe\x", r"\\?\UNC\localhost\pipe\x", r"\\LOCALHOST\PIPE\x", r"\\?\UNC\127.0.0.1\Pipe\a\b", r"\\localhost\mailslot\x",
+        r"\\?\UNC\localhost\MailSlot\x", r"\\server\pipe", r"\\server\PIPE\",
+    ] {
+        assert!(!jalur_biasa(Path::new(buruk)), "{buruk}");
+    }
+    for ok in [r"\\server\share\pipe.txt", r"\\server\share\pipe\a.txt", r"\\?\UNC\server\data\mailslot.txt", r"\\server\pipes\a.txt"] {
+        assert!(jalur_biasa(Path::new(ok)), "{ok}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn r36_pratinjau_unc_pipa_adalah_meta_cepat() {
+    for p in [r"\\localhost\pipe\lega-uji", r"\\127.0.0.1\pipe\lega-uji", r"\\?\UNC\localhost\pipe\lega-uji", r"\\localhost\mailslot\lega-uji"] {
+        harus_meta_cepat(Path::new(p), CATATAN_BUKAN_BIASA);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn r36_foto_pdf_media_gagal_dibuka_adalah_meta() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fixture::new();
+    let mut kunci = vec![];
+    for (nama, isi) in [("a.png", png_polos(4, 4)), ("a.jpg", jpeg_polos(4, 4, 0)), ("a.pdf", b"%PDF-1.4".to_vec()), ("a.mp4", b"xxxxftypmp42".to_vec()), ("a.mp3", b"ID3".to_vec())] {
+        let p = f.p(nama);
+        fs::write(&p, isi).unwrap();
+        // Dibuka eksklusif (share_mode 0): pembukaan oleh pratinjau gagal dengan pelanggaran berbagi.
+        kunci.push(fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap());
+        let r = pv(&p, None, None);
+        assert_eq!(r, Preview::Meta { note: "File tidak bisa dibuka".into() }, "{nama}");
+    }
+    drop(kunci);
+    assert!(matches!(pv(&f.p("a.png"), None, None), Preview::Gambar { .. }));
+    assert!(matches!(pv(&f.p("a.pdf"), None, None), Preview::Pdf { .. }));
+    assert!(matches!(pv(&f.p("a.mp4"), None, None), Preview::Media { .. }));
+}
+
+fn xlsx_format(kode: &str, nilai: &str, gaya_id: u32) -> String {
+    let f = Fixture::new();
+    let p = f.p("fmt.xlsx");
+    let kode = kode.replace('&', "&amp;").replace('"', "&quot;");
+    let gaya = format!(
+        "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"1\"><numFmt numFmtId=\"170\" formatCode=\"{kode}\"/></numFmts>\
+         <cellXfs count=\"2\"><xf numFmtId=\"{gaya_id}\"/><xf numFmtId=\"{gaya_id}\"/></cellXfs></styleSheet>"
+    );
+    let sheet = lembar(&format!("<row><c s=\"1\"><v>{nilai}</v></c></row>"));
+    tulis_zip(
+        &p,
+        &[
+            ("xl/workbook.xml", buku("rId1", "rId2").as_bytes()),
+            ("xl/_rels/workbook.xml.rels", RELASI.as_bytes()),
+            ("xl/styles.xml", gaya.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+        ],
+    );
+    let Preview::Sheet { rows, .. } = pv(&p, None, None) else { panic!("harus Sheet") };
+    rows[0][0].clone()
+}
+
+#[test]
+fn r37_xlsx_kurung_mata_uang_dan_warna_bukan_waktu() {
+    for kode in ["[$USD] #,##0.00", "[$SEK] #,##0.00", "[$CHF] #,##0.00", "[$-421]#,##0.00", "[White]0.00", "[Red]0.00", "[Blue]#,##0", "[Color10]0.00", "[$CHF-807] #,##0.00", "[>=100]0.0;0.00"] {
+        assert_eq!(xlsx_format(kode, "1500", 170), "1500", "{kode}");
+    }
+}
+
+#[test]
+fn r37_xlsx_kurung_waktu_berlalu_dan_id_bawaan_waktu() {
+    // [h]:mm di atas 24 jam menampilkan total jam.
+    assert_eq!(xlsx_format("[h]:mm", "1.5", 170), "36:00:00");
+    assert_eq!(xlsx_format("[hh]:mm:ss", "2.25", 170), "54:00:00");
+    // Semua kode waktu berlalu ditampilkan sebagai total jam `J:MM:DD` (bukan total menit/detik).
+    assert_eq!(xlsx_format("[mm]:ss", "0.5", 170), "12:00:00");
+    assert_eq!(xlsx_format("[h]:mm", "0.5", 170), "12:00:00");
+    // Id bawaan 32-35 hanya waktu, 46 elapsed.
+    for id in [32, 33, 34, 35] {
+        assert_eq!(xlsx_format("General", "45000.5", id), "12:00:00", "id {id}");
+    }
+    assert_eq!(xlsx_format("General", "1.5", 46), "36:00:00");
+    // Format tanggal-jam kustom dan tanggal saja tidak berubah.
+    assert_eq!(xlsx_format("yyyy-mm-dd hh:mm", "45000.5", 170), "2023-03-15 12:00:00");
+    assert_eq!(xlsx_format("[Red]dd/mm/yyyy", "45000.5", 170), "2023-03-15");
+}
+
+#[test]
+fn shell_semua_pintu_publik_menolak_jalur_bukan_file_biasa() {
+    let f = Fixture::new();
+    fs::write(f.p("a.txt"), "x").unwrap();
+    let buruk = [r"\\.\pipe\x", r"\\localhost\pipe\x", r"\\?\UNC\localhost\mailslot\x", r"\\.\NUL", "relatif.txt"];
+    for b in buruk {
+        let p = Path::new(b);
+        assert!(matches!(shell::open_default(p, true), Err(shell::BukaGalat::Gagal(_))), "open_default {b}");
+        assert!(shell::reveal(p).is_err(), "reveal {b}");
+        assert_eq!(shell::thumbnail(p, 128), None, "thumbnail {b}");
+        assert!(panggilan(p).is_empty(), "{b}: tidak boleh sampai ke langkah akhir");
+    }
+    for nama in ["NUL", "con.txt", "a.txt:aliran"] {
+        let p = f.p(nama);
+        assert!(matches!(shell::open_default(&p, true), Err(shell::BukaGalat::Gagal(_))), "open_default {nama}");
+        assert!(shell::reveal(&p).is_err(), "reveal {nama}");
+        assert_eq!(shell::thumbnail(&p, 128), None, "thumbnail {nama}");
+        assert!(panggilan(&p).is_empty(), "{nama}: tidak boleh sampai ke langkah akhir");
+    }
+    // Folder: open_default dan thumbnail butuh file biasa.
+    let d = f.dir("folder");
+    assert!(matches!(shell::open_default(&d, true), Err(shell::BukaGalat::Gagal(_))));
+    assert_eq!(shell::thumbnail(&d, 128), None);
+    assert!(panggilan(&d).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn shell_open_default_dan_thumbnail_menolak_tautan_dan_reveal_hanya_hanya_online_tanpa_unduh() {
+    let f = Fixture::new();
+    f.dir("asli");
+    let j = f.junction("tautan", "asli");
+    assert!(matches!(shell::open_default(&j, true), Err(shell::BukaGalat::Gagal(_))), "junction tidak dibuka");
+    assert_eq!(shell::thumbnail(&j, 128), None);
+    assert!(panggilan(&j).is_empty());
+    // Hanya-online: thumbnail menolak (tidak mengunduh).
+    fs::write(f.p("o.png"), png_polos(4, 4)).unwrap();
+    tandai_hanya_online(&f.p("o.png"));
+    assert_eq!(shell::thumbnail(&f.p("o.png"), 128), None);
+    assert!(panggilan(&f.p("o.png")).is_empty(), "hanya-online tidak sampai ke Shell");
+}
+
+#[cfg(windows)]
+#[test]
+fn shell_aliran_data_nyata_ditolak_oleh_penjaga_jalur() {
+    // Aliran NTFS sungguhan: ada di disk dan `is_file()`, jadi hanya `jalur_biasa` yang menolaknya.
+    let f = Fixture::new();
+    let utama = f.p("a.txt");
+    fs::write(&utama, "x").unwrap();
+    let ads = f.p("a.txt:aliran.txt");
+    fs::write(&ads, "tersembunyi").unwrap();
+    assert!(fs::symlink_metadata(&ads).unwrap().is_file(), "aliran harus tampak sebagai file");
+    assert!(matches!(shell::open_default(&ads, true), Err(shell::BukaGalat::Gagal(_))));
+    assert!(shell::reveal(&ads).is_err());
+    assert_eq!(shell::thumbnail(&ads, 128), None);
+    assert!(panggilan(&ads).is_empty(), "tidak boleh sampai ke langkah akhir");
+    harus_meta_cepat(&ads, CATATAN_BUKAN_BIASA);
+}

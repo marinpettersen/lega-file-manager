@@ -1,29 +1,27 @@
-//! Pemeriksaan isi arsip (R-20, R-21, R-37, AC-12). Semua fixture dibuat dalam kode di folder sementara.
+//! Pemeriksaan isi arsip (R-20, R-21, AC-12). Semua fixture dibuat dalam kode di folder sementara.
 
 mod common;
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use common::Fixture;
 use lega_core::archive::{
-    ArchiveError, ArchiveStatus, TGZ_LIMIT_BAWAAN, list_entries, list_entries_batas, read_entry, search_archives,
-    search_archives_batas,
+    ArchiveError, ArchiveStatus, BOM_DEKOMPRESI_BAWAAN, TGZ_LIMIT_BAWAAN, list_entries, list_entries_batas, read_entry,
+    read_entry_batas, search_archives, search_archives_batas,
 };
-use lega_core::search::{KindFilter, MatchGroup, SearchOpts};
-use lega_core::{ProtectCtx, Tree, scan};
+use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts};
+use lega_core::{Tree, scan};
+
+const BOM: u64 = BOM_DEKOMPRESI_BAWAAN;
 
 const ISI: &[(&str, &str)] = &[("x/zeta/a.json", "{\"a\":1}"), ("x/b.txt", "halo b"), ("x/zeta-sum.csv", "1,2,3")];
 
 fn tak_batal() -> AtomicBool {
     AtomicBool::new(false)
-}
-
-fn ctx_bebas() -> ProtectCtx {
-    ProtectCtx::new(Path::new("Q:\\"), Path::new("Q:\\Windows"), Path::new("Q:\\Users\\uji"), Path::new("Q:\\Users"))
 }
 
 fn opsi() -> SearchOpts {
@@ -108,12 +106,12 @@ fn pindai(f: &Fixture) -> Tree {
     scan(f.path(), &|_| {}, &tak_batal()).expect("pindai")
 }
 
-fn cari(f: &Fixture, kw: &str) -> Vec<lega_core::search::Hit> {
+fn cari(f: &Fixture, kw: &str) -> Vec<Hit> {
     let t = pindai(f);
-    search_archives(&[&t], kw, &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal())
+    search_archives(&[&t], kw, &opsi(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal())
 }
 
-fn nama(h: &lega_core::search::Hit) -> String {
+fn nama(h: &Hit) -> String {
     h.path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
@@ -166,146 +164,6 @@ fn r20_urut_hit_menurun_lalu_path_dan_tanpa_cocok_dibuang() {
 }
 
 #[test]
-fn r21_ac12_arsip_rusak() {
-    let f = Fixture::new();
-    let acak: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-    for n in ["a.zip", "b.7z", "c.tar", "d.tar.gz", "e.tgz"] {
-        fs::write(f.p(n), &acak).unwrap();
-        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
-        assert_eq!(l.status, ArchiveStatus::Rusak, "{n}");
-        assert!(l.entries.is_empty());
-    }
-    // File tidak ada dan file kosong: Rusak, bukan panik.
-    assert_eq!(list_entries(&f.p("hilang.zip"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
-    fs::write(f.p("kosong.zip"), b"").unwrap();
-    assert_eq!(list_entries(&f.p("kosong.zip"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
-    // Zip terpotong.
-    tulis_zip(&f.p("potong.zip"), ISI);
-    let b = fs::read(f.p("potong.zip")).unwrap();
-    fs::write(f.p("potong.zip"), &b[..b.len() / 2]).unwrap();
-    assert_eq!(list_entries(&f.p("potong.zip"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
-    // Tar terpotong di tengah entri.
-    let isi = vec![0x61u8; 5000];
-    let tar = bangun_tar(Vec::new(), &[("x/zeta/besar.bin", &isi)]);
-    fs::write(f.p("potong.tar"), &tar[..1024]).unwrap();
-    assert_eq!(list_entries(&f.p("potong.tar"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
-
-    // Arsip rusak tampil hanya bila namanya cocok, dengan keterangan.
-    let hits = cari(&f, "rusakzeta");
-    assert!(hits.is_empty());
-    fs::write(f.p("zeta-rusak.zip"), &acak).unwrap();
-    let hits = cari(&f, "zeta");
-    assert_eq!(hits.len(), 1);
-    assert_eq!(nama(&hits[0]), "zeta-rusak.zip");
-    assert_eq!(hits[0].archive_note.as_deref(), Some("Arsip rusak"));
-    assert_eq!(hits[0].archive_hits, 0);
-}
-
-#[test]
-fn r21_ac12_zip_terenkripsi() {
-    let f = Fixture::new();
-    tulis_zip(&f.p("kunci.zip"), ISI);
-    nyalakan_bit_enkripsi(&f.p("kunci.zip"));
-    let l = list_entries(&f.p("kunci.zip"), TGZ_LIMIT_BAWAAN, &tak_batal());
-    assert_eq!(l.status, ArchiveStatus::Terkunci);
-    assert_eq!(l.entries.len(), 3, "nama entri tetap terbaca");
-    assert_eq!(read_entry(&f.p("kunci.zip"), "x/b.txt", 1024), Err(ArchiveError::Terkunci));
-
-    // Nama arsip tidak cocok: tidak tampil. Nama cocok: tampil dengan keterangan.
-    assert!(cari(&f, "zeta").is_empty());
-    tulis_zip(&f.p("zeta-kunci.zip"), ISI);
-    nyalakan_bit_enkripsi(&f.p("zeta-kunci.zip"));
-    let hits = cari(&f, "zeta");
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].archive_note.as_deref(), Some("Arsip terkunci (berkata sandi)"));
-}
-
-#[test]
-fn r21_ac12_7z_terenkripsi() {
-    let f = Fixture::new();
-    tulis_7z_sandi(&f.p("isi-kunci.7z"), false);
-    tulis_7z_sandi(&f.p("header-kunci.7z"), true);
-    for n in ["isi-kunci.7z", "header-kunci.7z"] {
-        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
-        assert_eq!(l.status, ArchiveStatus::Terkunci, "{n}");
-        assert_eq!(read_entry(&f.p(n), "x/b.txt", 1024), Err(ArchiveError::Terkunci), "{n}");
-    }
-}
-
-#[test]
-fn r21_tgz_terlalu_besar() {
-    let f = Fixture::new();
-    let v: Vec<(&str, &[u8])> = ISI.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
-    tulis_tgz(&f.p("zeta.tgz"), &v);
-    let l = list_entries(&f.p("zeta.tgz"), 10, &tak_batal());
-    assert_eq!(l.status, ArchiveStatus::TerlaluBesar);
-    assert!(l.entries.is_empty());
-    // Di atas ambang: normal.
-    assert_eq!(list_entries(&f.p("zeta.tgz"), 1 << 20, &tak_batal()).status, ArchiveStatus::Ok);
-    // Lewat pencarian: catatan Indonesia, hanya karena nama cocok.
-    let t = pindai(&f);
-    let hits = search_archives(&[&t], "zeta", &opsi(), &ctx_bebas(), 10, &|_, _| {}, &tak_batal());
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].archive_note.as_deref(), Some("Arsip terlalu besar untuk diperiksa"));
-    assert!(search_archives(&[&t], "b.txt", &opsi(), &ctx_bebas(), 10, &|_, _| {}, &tak_batal()).is_empty());
-}
-
-#[test]
-fn r21_bom_tgz_berhenti_cepat_tanpa_alokasi_penuh() {
-    let f = Fixture::new();
-    // 64 MiB nol: terkompresi kecil, tetapi melewati ambang 1 MiB.
-    let nol = vec![0u8; 64 * 1024 * 1024];
-    tulis_tgz(&f.p("bom.tar.gz"), &[("bom.bin", &nol)]);
-    let ukuran = fs::metadata(f.p("bom.tar.gz")).unwrap().len();
-    assert!(ukuran < 1024 * 1024, "fixture harus kecil: {ukuran}");
-    let t0 = Instant::now();
-    let l = list_entries(&f.p("bom.tar.gz"), 1024 * 1024, &tak_batal());
-    assert_eq!(l.status, ArchiveStatus::TerlaluBesar);
-    assert!(l.entries.is_empty());
-    assert!(t0.elapsed().as_secs() < 5, "terlalu lama: {:?}", t0.elapsed());
-    // read_entry juga berhenti di ambang yang sama.
-    let r = lega_core::archive::read_entry_limit(&f.p("bom.tar.gz"), "tidak/ada", 10, 1024 * 1024);
-    assert_eq!(r, Err(ArchiveError::TerlaluBesar));
-}
-
-#[test]
-fn r21_batas_jumlah_entri() {
-    let f = Fixture::new();
-    let isi: Vec<(String, String)> = (0..6).map(|i| (format!("zeta/{i}.txt"), "x".into())).collect();
-    let r: Vec<(&str, &str)> = isi.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    tulis_zip(&f.p("a.zip"), &r);
-    tulis_tar(&f.p("b.tar"), &r);
-    let v: Vec<(&str, &[u8])> = r.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
-    tulis_tgz(&f.p("c.tgz"), &v);
-    tulis_7z(&f.p("d.7z"), &r);
-    for n in ["a.zip", "b.tar", "c.tgz", "d.7z"] {
-        assert_eq!(list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 6, &tak_batal()).status, ArchiveStatus::Ok, "{n}");
-        let l = list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 5, &tak_batal());
-        assert_eq!(l.status, ArchiveStatus::TerlaluBesar, "{n}");
-        assert!(l.entries.is_empty());
-    }
-    let t = pindai(&f);
-    let h = search_archives_batas(&[&t], "zeta", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, 5, &|_, _| {}, &tak_batal());
-    assert!(h.is_empty(), "nama arsip tidak cocok, jadi tidak tampil");
-    let h = search_archives_batas(&[&t], "d.7z", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, 5, &|_, _| {}, &tak_batal());
-    assert_eq!(h.len(), 1);
-    assert_eq!(h[0].archive_note.as_deref(), Some("Arsip terlalu besar untuk diperiksa"));
-}
-
-#[test]
-fn r21_format_tidak_didukung() {
-    let f = Fixture::new();
-    fs::write(f.p("zeta.rar"), b"Rar!\x1a\x07\x00 isi").unwrap();
-    fs::write(f.p("lain.rar"), b"Rar!").unwrap();
-    assert_eq!(list_entries(&f.p("zeta.rar"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::TidakDidukung);
-    let hits = cari(&f, "zeta");
-    assert_eq!(hits.len(), 1);
-    assert_eq!(nama(&hits[0]), "zeta.rar");
-    assert_eq!(hits[0].archive_note.as_deref(), Some("Format arsip belum didukung"));
-    assert_eq!(read_entry(&f.p("zeta.rar"), "a", 10), Err(ArchiveError::TidakDidukung));
-}
-
-#[test]
 fn r21_path_aneh_hanya_ditampilkan() {
     let f = Fixture::new();
     tulis_zip(&f.p("a.zip"), &[("..\\..\\zeta\\x.txt", "1"), ("/abs/zeta.txt", "2"), ("C:\\zeta\\y", "3")]);
@@ -322,7 +180,389 @@ fn r21_path_aneh_hanya_ditampilkan() {
 }
 
 #[test]
-fn r37_baca_satu_entri() {
+fn r21_pencarian_menghormati_opsi_dan_node_terhapus() {
+    let f = Fixture::new();
+    tulis_zip(&f.p("a.zip"), ISI);
+    tulis_zip(&f.p("b.zip"), ISI);
+    let mut t = pindai(&f);
+    let o = SearchOpts { archives: false, ..opsi() };
+    assert!(search_archives(&[&t], "zeta", &o, TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
+    let o = SearchOpts { kind: KindFilter::Folder, ..opsi() };
+    assert!(search_archives(&[&t], "zeta", &o, TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
+    let o = SearchOpts { drives: Some(vec![]), ..opsi() };
+    assert!(search_archives(&[&t], "zeta", &o, TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
+    assert!(search_archives(&[&t], "  ", &opsi(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
+    let id = (0..t.nodes.len()).map(|i| lega_core::NodeId(i as u32)).find(|&i| &*t.node(i).name == "a.zip").unwrap();
+    t.apply_removed(&[id]);
+    let h = search_archives(&[&t], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal());
+    assert_eq!(h.len(), 1);
+    assert_eq!(nama(&h[0]), "b.zip");
+}
+
+#[test]
+fn r21_hit_berasal_dari_pohon_yang_benar() {
+    let f1 = Fixture::new();
+    let f2 = Fixture::new();
+    tulis_zip(&f2.p("dua.zip"), ISI);
+    let (t1, t2) = (pindai(&f1), pindai(&f2));
+    let h = search_archives(&[&t1, &t2], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal());
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].tree_idx, 1);
+    assert_eq!(h[0].path, t2.path_of(h[0].id));
+    assert_eq!(h[0].size, fs::metadata(f2.p("dua.zip")).unwrap().len());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Putaran perbaikan 1
+// ---------------------------------------------------------------------------------------------
+
+fn acak() -> Vec<u8> {
+    (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect()
+}
+
+fn catatan(h: &Hit) -> Option<&str> {
+    h.archive_note.as_deref()
+}
+
+fn kumpul(hits: &[Hit]) -> Vec<(String, u32, Option<String>)> {
+    hits.iter().map(|h| (nama(h), h.archive_hits, h.archive_note.clone())).collect()
+}
+
+#[test]
+fn r21_ac12_arsip_rusak() {
+    let f = Fixture::new();
+    let acak = acak();
+    for n in ["a.zip", "b.7z", "c.tar", "d.tar.gz", "e.tgz"] {
+        fs::write(f.p(n), &acak).unwrap();
+        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::Rusak, "{n}");
+        assert!(l.entries.is_empty());
+    }
+    fs::write(f.p("kosong.zip"), b"").unwrap();
+    assert_eq!(list_entries(&f.p("kosong.zip"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
+    tulis_zip(&f.p("potong.zip"), ISI);
+    let b = fs::read(f.p("potong.zip")).unwrap();
+    fs::write(f.p("potong.zip"), &b[..b.len() / 2]).unwrap();
+    assert_eq!(list_entries(&f.p("potong.zip"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
+    let isi = vec![0x61u8; 5000];
+    let tar = bangun_tar(Vec::new(), &[("x/zeta/besar.bin", &isi)]);
+    fs::write(f.p("potong.tar"), &tar[..1024]).unwrap();
+    assert_eq!(list_entries(&f.p("potong.tar"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
+
+    // R-21: arsip rusak selalu tampil dengan keterangan "Rusak", cocok namanya atau tidak.
+    let hits = cari(&f, "zeta");
+    assert_eq!(hits.len(), 8);
+    for h in &hits {
+        assert_eq!(catatan(h), Some("Rusak"), "{}", nama(h));
+        assert_eq!(h.archive_hits, 0);
+    }
+}
+
+#[test]
+fn r21_file_hilang_atau_terkunci_proses_lain_bukan_rusak() {
+    let f = Fixture::new();
+    assert_eq!(list_entries(&f.p("hilang.zip"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::TidakBisaDibuka);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        tulis_zip(&f.p("dipakai.zip"), ISI);
+        let _kunci = std::fs::OpenOptions::new().read(true).share_mode(0).open(f.p("dipakai.zip")).unwrap();
+        let l = list_entries(&f.p("dipakai.zip"), TGZ_LIMIT_BAWAAN, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::TidakBisaDibuka);
+        assert_eq!(read_entry(&f.p("dipakai.zip"), "x/b.txt", 100), Err(ArchiveError::TidakBisaDibuka));
+        let hits = cari(&f, "zeta");
+        assert_eq!(kumpul(&hits), [("dipakai.zip".into(), 0, Some("Tidak bisa dibuka".into()))]);
+    }
+}
+
+#[test]
+fn r21_ac12_zip_terenkripsi() {
+    let f = Fixture::new();
+    tulis_zip(&f.p("kunci.zip"), ISI);
+    nyalakan_bit_enkripsi(&f.p("kunci.zip"));
+    let l = list_entries(&f.p("kunci.zip"), TGZ_LIMIT_BAWAAN, &tak_batal());
+    assert_eq!(l.status, ArchiveStatus::Terkunci);
+    assert_eq!(l.entries.len(), 3, "nama entri tetap terbaca");
+    assert_eq!(read_entry(&f.p("kunci.zip"), "x/b.txt", 1024), Err(ArchiveError::Terkunci));
+    // Tampil walau nama arsip tidak cocok, dengan jumlah entri nyata dan keterangan "Terkunci".
+    let hits = cari(&f, "zeta");
+    assert_eq!(kumpul(&hits), [("kunci.zip".into(), 2, Some("Terkunci".into()))]);
+}
+
+#[test]
+fn r21_ac12_7z_terenkripsi() {
+    let f = Fixture::new();
+    tulis_7z_sandi(&f.p("isi-kunci.7z"), false);
+    tulis_7z_sandi(&f.p("header-kunci.7z"), true);
+    for n in ["isi-kunci.7z", "header-kunci.7z"] {
+        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::Terkunci, "{n}");
+        assert_eq!(read_entry(&f.p(n), "x/b.txt", 1024), Err(ArchiveError::Terkunci), "{n}");
+    }
+    let hits = cari(&f, "zeta");
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().all(|h| catatan(h) == Some("Terkunci")));
+}
+
+#[test]
+fn r21_ambang_tgz_adalah_ukuran_file_di_disk() {
+    let f = Fixture::new();
+    let v: Vec<(&str, &[u8])> = ISI.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+    tulis_tgz(&f.p("zeta.tgz"), &v);
+    let l = list_entries(&f.p("zeta.tgz"), 10, &tak_batal());
+    assert_eq!(l.status, ArchiveStatus::TerlaluBesar);
+    assert!(l.entries.is_empty());
+    assert_eq!(list_entries(&f.p("zeta.tgz"), 1 << 20, &tak_batal()).status, ArchiveStatus::Ok);
+    // Lewat pencarian: tampil walau nama tidak cocok, dengan keterangan SPEC.
+    let t = pindai(&f);
+    let hits = search_archives(&[&t], "b.txt", &opsi(), 10, &|_, _| {}, &tak_batal());
+    assert_eq!(kumpul(&hits), [("zeta.tgz".into(), 0, Some("Tidak diperiksa: terlalu besar".into()))]);
+    // Ukuran file dicek dari metadata, bukan setelah dibuka: zip tidak terkena ambang tgz.
+    tulis_zip(&f.p("a.zip"), ISI);
+    assert_eq!(list_entries(&f.p("a.zip"), 10, &tak_batal()).status, ArchiveStatus::Ok);
+}
+
+#[test]
+fn r21_tgz_kecil_yang_mengembang_lewat_ambang_tetap_diperiksa() {
+    // File 8 MiB nol terkompresi jadi kecil (< ambang 1 MiB di disk) tetapi mengembang jauh di atasnya.
+    let f = Fixture::new();
+    let nol = vec![0u8; 8 * 1024 * 1024];
+    tulis_tgz(&f.p("a.tar.gz"), &[("x/zeta/nol.bin", &nol)]);
+    assert!(fs::metadata(f.p("a.tar.gz")).unwrap().len() < 1024 * 1024);
+    let l = list_entries(&f.p("a.tar.gz"), 1024 * 1024, &tak_batal());
+    assert_eq!(l.status, ArchiveStatus::Ok);
+    assert_eq!(l.entries.len(), 1);
+}
+
+#[test]
+fn r21_bom_tgz_berhenti_cepat_tanpa_alokasi_penuh() {
+    let f = Fixture::new();
+    assert_eq!(BOM, 16 * 1024 * 1024 * 1024);
+    let nol = vec![0u8; 64 * 1024 * 1024];
+    tulis_tgz(&f.p("bom.tar.gz"), &[("bom.bin", &nol)]);
+    assert!(fs::metadata(f.p("bom.tar.gz")).unwrap().len() < 1024 * 1024);
+    let t0 = Instant::now();
+    let l = list_entries_batas(&f.p("bom.tar.gz"), TGZ_LIMIT_BAWAAN, usize::MAX, 1024 * 1024, &tak_batal());
+    assert_eq!(l.status, ArchiveStatus::TerlaluBesar);
+    assert!(l.entries.is_empty());
+    assert!(t0.elapsed().as_secs() < 5, "terlalu lama: {:?}", t0.elapsed());
+    let r = read_entry_batas(&f.p("bom.tar.gz"), "tidak/ada", 10, TGZ_LIMIT_BAWAAN, 1024 * 1024);
+    assert_eq!(r, Err(ArchiveError::TerlaluBesar));
+}
+
+#[test]
+fn r21_batas_jumlah_entri() {
+    let f = Fixture::new();
+    let isi: Vec<(String, String)> = (0..6).map(|i| (format!("zeta/{i}.txt"), "x".into())).collect();
+    let r: Vec<(&str, &str)> = isi.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    tulis_zip(&f.p("a.zip"), &r);
+    tulis_tar(&f.p("b.tar"), &r);
+    let v: Vec<(&str, &[u8])> = r.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+    tulis_tgz(&f.p("c.tgz"), &v);
+    tulis_7z(&f.p("d.7z"), &r);
+    for n in ["a.zip", "b.tar", "c.tgz", "d.7z"] {
+        assert_eq!(list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 6, BOM, &tak_batal()).status, ArchiveStatus::Ok, "{n}");
+        let l = list_entries_batas(&f.p(n), TGZ_LIMIT_BAWAAN, 5, BOM, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::TerlaluBesar, "{n}");
+        assert!(l.entries.is_empty());
+    }
+    let t = pindai(&f);
+    let h = search_archives_batas(&[&t], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, 5, BOM, &|_, _| {}, &tak_batal());
+    assert_eq!(h.len(), 4, "terlalu besar tetap tampil");
+    assert!(h.iter().all(|h| catatan(h) == Some("Tidak diperiksa: terlalu besar") && h.archive_hits == 0));
+}
+
+#[test]
+fn r21_format_selain_empat_bukan_calon_pencarian() {
+    let f = Fixture::new();
+    for n in ["zeta.rar", "zeta.xz", "zeta.gz", "zeta.tar.xz", "zeta.cab"] {
+        fs::write(f.p(n), b"Rar!\x1a\x07\x00 isi").unwrap();
+    }
+    assert_eq!(list_entries(&f.p("zeta.rar"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::TidakDidukung);
+    assert_eq!(read_entry(&f.p("zeta.rar"), "a", 10), Err(ArchiveError::TidakDidukung));
+    assert!(cari(&f, "zeta").is_empty(), "grup 1 sudah menampilkannya lewat nama");
+}
+
+#[test]
+fn r21_arsip_terlindungi_tetap_dicocokkan() {
+    // R-12 hanya membuat item tidak bisa dipilih; pencarian nama juga menampilkan item terlindungi.
+    let f = Fixture::new();
+    f.dir("Windows");
+    f.dir("bebas");
+    tulis_zip(&f.p("Windows/zeta.zip"), ISI);
+    tulis_zip(&f.p("bebas/zeta.zip"), ISI);
+    let h = cari(&f, "zeta");
+    assert_eq!(h.len(), 2);
+}
+
+#[test]
+fn r21_urutan_ok_dulu_lalu_tidak_diperiksa() {
+    let f = Fixture::new();
+    tulis_zip(&f.p("a-dua.zip"), &[("zeta1", "1"), ("zeta2", "2")]);
+    tulis_zip(&f.p("b-satu.zip"), &[("zeta1", "1")]);
+    tulis_zip(&f.p("c-kunci.zip"), &[("zeta1", "1"), ("zeta2", "2"), ("zeta3", "3")]);
+    nyalakan_bit_enkripsi(&f.p("c-kunci.zip"));
+    fs::write(f.p("a-rusak.zip"), acak()).unwrap();
+    let hits = cari(&f, "zeta");
+    assert_eq!(
+        kumpul(&hits),
+        [
+            ("a-dua.zip".into(), 2, None),
+            ("b-satu.zip".into(), 1, None),
+            ("c-kunci.zip".into(), 3, Some("Terkunci".into())),
+            ("a-rusak.zip".into(), 0, Some("Rusak".into())),
+        ]
+    );
+}
+
+#[test]
+fn r21_jumlah_hit_tidak_bergantung_pada_rekaman_folder() {
+    let f = Fixture::new();
+    let mut w = zip::ZipWriter::new(File::create(f.p("dengan.zip")).unwrap());
+    let o = zip::write::SimpleFileOptions::default();
+    w.add_directory("x/", o).unwrap();
+    w.add_directory("x/zeta/", o).unwrap();
+    w.start_file("x/zeta/a.json", o).unwrap();
+    w.write_all(b"1").unwrap();
+    w.start_file("x/zeta-sum.csv", o).unwrap();
+    w.write_all(b"2").unwrap();
+    w.finish().unwrap();
+    tulis_zip(&f.p("tanpa.zip"), &[("x/zeta/a.json", "1"), ("x/zeta-sum.csv", "2")]);
+    // Hanya folder yang cocok (tidak ada file cocok): folder dihitung.
+    let mut w = zip::ZipWriter::new(File::create(f.p("folder.zip")).unwrap());
+    w.add_directory("zeta/", o).unwrap();
+    w.start_file("lain.txt", o).unwrap();
+    w.finish().unwrap();
+    let hits = cari(&f, "zeta");
+    assert_eq!(
+        kumpul(&hits),
+        [("dengan.zip".into(), 2, None), ("tanpa.zip".into(), 2, None), ("folder.zip".into(), 1, None)]
+    );
+}
+
+fn nama_panjang() -> String {
+    format!("x/{}/zeta-{}.txt", "d".repeat(60), "n".repeat(120))
+}
+
+fn tulis_tar_pax(w: impl Write, nama: &str, isi: &[u8]) {
+    let mut b = tar::Builder::new(w);
+    b.append_pax_extensions([("path", nama.as_bytes())]).unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_size(isi.len() as u64);
+    h.set_mode(0o644);
+    h.set_cksum();
+    b.append_data(&mut h, "pengganti", isi).unwrap();
+    b.into_inner().unwrap().flush().unwrap();
+}
+
+#[test]
+fn r21_nama_panjang_gnu_dan_pax_terbaca_benar() {
+    let f = Fixture::new();
+    let nm = nama_panjang();
+    assert!(nm.len() > 100);
+    bangun_tar(File::create(f.p("gnu.tar")).unwrap(), &[(&nm, b"isi gnu")]);
+    tulis_tgz(&f.p("gnu.tgz"), &[(&nm, b"isi gnu")]);
+    tulis_tar_pax(File::create(f.p("pax.tar")).unwrap(), &nm, b"isi pax");
+    let gz = flate2::write::GzEncoder::new(File::create(f.p("pax.tar.gz")).unwrap(), flate2::Compression::default());
+    tulis_tar_pax(gz, &nm, b"isi pax");
+    for (n, isi) in [("gnu.tar", "isi gnu"), ("gnu.tgz", "isi gnu"), ("pax.tar", "isi pax"), ("pax.tar.gz", "isi pax")] {
+        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::Ok, "{n}");
+        let p: Vec<&str> = l.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(p, [nm.as_str()], "{n}");
+        assert_eq!(l.entries[0].size, isi.len() as u64);
+        assert_eq!(read_entry(&f.p(n), &nm, 1024).unwrap(), isi.as_bytes(), "{n}");
+    }
+    assert_eq!(cari(&f, "zeta-nnnn").len(), 4);
+}
+
+/// Satu rekaman tar (header + isi) bertipe `tipe` yang mengaku berukuran `isi.len()`, diikuti blok penutup.
+fn tar_rekaman_besar(tipe: tar::EntryType, isi: &[u8]) -> Vec<u8> {
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tipe);
+    h.set_path("././@LongLink").unwrap();
+    h.set_size(isi.len() as u64);
+    h.set_cksum();
+    let mut v = h.as_bytes().to_vec();
+    v.extend_from_slice(isi);
+    v.resize(v.len().next_multiple_of(512) + 1024, 0);
+    v
+}
+
+fn gz_ke_file(path: &Path, data: &[u8]) {
+    let mut gz = flate2::write::GzEncoder::new(File::create(path).unwrap(), flate2::Compression::default());
+    gz.write_all(data).unwrap();
+    gz.finish().unwrap();
+}
+
+#[test]
+fn r21_rekaman_panjang_nama_dan_pax_dibatasi() {
+    let f = Fixture::new();
+    // 64 MiB nol mengaku sebagai nama panjang GNU / rekaman PAX: file tgz tetap kecil.
+    let nol = vec![0u8; 64 * 1024 * 1024];
+    gz_ke_file(&f.p("gnu.tgz"), &tar_rekaman_besar(tar::EntryType::GNULongName, &nol));
+    gz_ke_file(&f.p("pax.tgz"), &tar_rekaman_besar(tar::EntryType::XHeader, &nol));
+    assert!(fs::metadata(f.p("gnu.tgz")).unwrap().len() < 1024 * 1024);
+    // Tar polos dengan rekaman 2 MiB (di atas batas 1 MiB).
+    let dua = vec![b'a'; 2 * 1024 * 1024];
+    fs::write(f.p("gnu.tar"), tar_rekaman_besar(tar::EntryType::GNULongName, &dua)).unwrap();
+    fs::write(f.p("pax.tar"), tar_rekaman_besar(tar::EntryType::XHeader, &dua)).unwrap();
+    for n in ["gnu.tgz", "pax.tgz", "gnu.tar", "pax.tar"] {
+        let t0 = Instant::now();
+        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &tak_batal());
+        assert_eq!(l.status, ArchiveStatus::Rusak, "{n}");
+        assert!(l.entries.is_empty());
+        assert_eq!(read_entry(&f.p(n), "x", 10), Err(ArchiveError::Rusak), "{n}");
+        assert!(t0.elapsed().as_secs() < 5, "{n}");
+    }
+}
+
+#[test]
+fn r21_panik_di_parser_menjadi_rusak() {
+    let f = Fixture::new();
+    tulis_zip(&f.p("a__panik__.zip"), ISI);
+    assert_eq!(list_entries(&f.p("a__panik__.zip"), TGZ_LIMIT_BAWAAN, &tak_batal()).status, ArchiveStatus::Rusak);
+    assert_eq!(read_entry(&f.p("a__panik__.zip"), "x/b.txt", 100), Err(ArchiveError::Rusak));
+    let hits = cari(&f, "zeta");
+    assert_eq!(kumpul(&hits), [("a__panik__.zip".into(), 0, Some("Rusak".into()))]);
+}
+
+#[test]
+fn r21_profil_release_tidak_membatalkan_proses_saat_panik() {
+    // `catch_unwind` tidak berguna bila profil release memakai `panic = "abort"`.
+    let cargo = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml")).unwrap();
+    let release = cargo.split("[profile.release]").nth(1).expect("profil release").split("\n[").next().unwrap();
+    let panic: Vec<&str> = release.lines().map(str::trim).filter(|l| l.starts_with("panic")).collect();
+    assert_eq!(panic, ["panic = \"unwind\""], "profil release harus unwind: {release}");
+}
+
+#[cfg(windows)]
+fn tandai_hanya_online(p: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW};
+    use windows::core::PCWSTR;
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_ATTRIBUTE_OFFLINE).expect("set atribut") };
+}
+
+#[cfg(windows)]
+#[test]
+fn r21_file_hanya_online_tidak_dibuka() {
+    // FILE_ATTRIBUTE_OFFLINE sama dengan yang dibaca `scan::hanya_online`. Zip ini valid: andai dibuka,
+    // statusnya Ok dan entrinya terbaca.
+    let f = Fixture::new();
+    tulis_zip(&f.p("zeta.zip"), ISI);
+    tandai_hanya_online(&f.p("zeta.zip"));
+    let l = list_entries(&f.p("zeta.zip"), TGZ_LIMIT_BAWAAN, &tak_batal());
+    assert_eq!(l.status, ArchiveStatus::HanyaOnline);
+    assert!(l.entries.is_empty());
+    assert_eq!(read_entry(&f.p("zeta.zip"), "x/b.txt", 100), Err(ArchiveError::HanyaOnline));
+    let hits = cari(&f, "zeta");
+    assert_eq!(kumpul(&hits), [("zeta.zip".into(), 0, Some("Tidak diperiksa: hanya tersimpan online".into()))]);
+}
+
+#[test]
+fn baca_entri_satu() {
     let f = Fixture::new();
     tulis_zip(&f.p("a.zip"), ISI);
     tulis_tar(&f.p("b.tar"), ISI);
@@ -337,12 +577,11 @@ fn r37_baca_satu_entri() {
         assert_eq!(read_entry(&p, "x/b.txt", 1), Err(ArchiveError::TerlaluBesar), "{n}");
         assert_eq!(read_entry(&p, "x/tidak-ada", 1024), Err(ArchiveError::TidakDitemukan), "{n}");
     }
-    let e = ArchiveError::TerlaluBesar;
-    assert_eq!(e.to_string(), "Entri terlalu besar untuk dibaca");
+    assert_eq!(ArchiveError::TerlaluBesar.to_string(), "Entri terlalu besar untuk dibaca");
 }
 
 #[test]
-fn r37_entri_folder_dan_arsip_rusak() {
+fn baca_entri_folder_dan_arsip_rusak() {
     let f = Fixture::new();
     let mut w = zip::ZipWriter::new(File::create(f.p("a.zip")).unwrap());
     w.add_directory("x/zeta/", zip::write::SimpleFileOptions::default()).unwrap();
@@ -350,17 +589,16 @@ fn r37_entri_folder_dan_arsip_rusak() {
     assert_eq!(read_entry(&f.p("a.zip"), "x/zeta/", 10), Err(ArchiveError::BukanFile));
     fs::write(f.p("r.zip"), b"bukan zip").unwrap();
     assert_eq!(read_entry(&f.p("r.zip"), "a", 10), Err(ArchiveError::Rusak));
-    assert_eq!(read_entry(&f.p("hilang.tar"), "a", 10), Err(ArchiveError::Rusak));
+    assert_eq!(read_entry(&f.p("hilang.tar"), "a", 10), Err(ArchiveError::TidakBisaDibuka));
 }
 
 #[test]
-fn r37_ukuran_tertulis_tidak_dipercaya() {
-    // Header zip menulis ukuran kecil, data nyata besar: tidak boleh melewati `max`.
+fn baca_entri_ukuran_tertulis_tidak_dipercaya() {
+    // Header zip menulis ukuran 10, data nyata 5000: tidak boleh keluar lebih dari `max`.
     let f = Fixture::new();
     let besar = "a".repeat(5000);
     tulis_zip(&f.p("a.zip"), &[("x.txt", besar.as_str())]);
     let mut b = fs::read(f.p("a.zip")).unwrap();
-    // Perkecil "ukuran asli" di header pusat (offset 24) dan lokal (offset 22) jadi 10.
     for i in 0..b.len() - 30 {
         if b[i..i + 4] == [0x50, 0x4b, 0x01, 0x02] {
             b[i + 24..i + 28].copy_from_slice(&10u32.to_le_bytes());
@@ -369,57 +607,7 @@ fn r37_ukuran_tertulis_tidak_dipercaya() {
         }
     }
     fs::write(f.p("a.zip"), b).unwrap();
-    let r = read_entry(&f.p("a.zip"), "x.txt", 100);
-    assert!(
-        matches!(r, Err(ArchiveError::TerlaluBesar) | Err(ArchiveError::Rusak)),
-        "tidak boleh mengembalikan lebih dari max: {r:?}"
-    );
-}
-
-#[test]
-fn r21_arsip_terlindungi_dikecualikan() {
-    let f = Fixture::new();
-    f.dir("Windows");
-    f.dir("bebas");
-    tulis_zip(&f.p("Windows/zeta.zip"), ISI);
-    tulis_zip(&f.p("bebas/zeta.zip"), ISI);
-    let t = pindai(&f);
-    // Konteks yang menganggap folder "Windows" di fixture sebagai folder Windows.
-    let root = f.p("Windows");
-    let mut drive = PathBuf::new();
-    for c in root.components().take(2) {
-        drive.push(c.as_os_str());
-    }
-    // Profil aktif = profil yang memuat folder sementara (bila di bawah Users), supaya hanya
-    // "Windows" yang terlindungi.
-    let profil: PathBuf = root.components().take(4).collect();
-    let profil = if profil.starts_with(drive.join("Users")) { profil } else { drive.join("Users").join("uji") };
-    let ctx = ProtectCtx::new(&drive, &root, &profil, &drive.join("Users"));
-    let h = search_archives(&[&t], "zeta", &opsi(), &ctx, TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal());
-    assert_eq!(h.len(), 1);
-    assert!(h[0].path.ends_with("bebas\\zeta.zip") || h[0].path.ends_with("bebas/zeta.zip"));
-    let h = search_archives(&[&t], "zeta", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal());
-    assert_eq!(h.len(), 2);
-}
-
-#[test]
-fn r21_pencarian_menghormati_opsi_dan_node_terhapus() {
-    let f = Fixture::new();
-    tulis_zip(&f.p("a.zip"), ISI);
-    tulis_zip(&f.p("b.zip"), ISI);
-    let mut t = pindai(&f);
-    let o = SearchOpts { archives: false, ..opsi() };
-    assert!(search_archives(&[&t], "zeta", &o, &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
-    let o = SearchOpts { kind: KindFilter::Folder, ..opsi() };
-    assert!(search_archives(&[&t], "zeta", &o, &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
-    let o = SearchOpts { drives: Some(vec![]), ..opsi() };
-    assert!(search_archives(&[&t], "zeta", &o, &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
-    assert!(search_archives(&[&t], "  ", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal()).is_empty());
-    let id = (0..t.nodes.len()).map(|i| lega_core::NodeId(i as u32)).find(|&i| &*t.node(i).name == "a.zip").unwrap();
-    t.apply_removed(&[id]);
-    let h = search_archives(&[&t], "zeta", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal());
-    assert_eq!(h.len(), 1);
-    assert_eq!(nama(&h[0]), "b.zip");
+    assert_eq!(read_entry(&f.p("a.zip"), "x.txt", 100), Err(ArchiveError::Rusak));
 }
 
 #[test]
@@ -432,7 +620,7 @@ fn r21_progres_dan_batal() {
     let akhir = AtomicU64::new(u64::MAX);
     let total_lihat = AtomicU64::new(0);
     let panggilan = AtomicU64::new(0);
-    let h = search_archives(&[&t], "zeta", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|d, tot| {
+    let h = search_archives(&[&t], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, &|d, tot| {
         akhir.store(d, Ordering::SeqCst);
         total_lihat.store(tot, Ordering::SeqCst);
         panggilan.fetch_add(1, Ordering::SeqCst);
@@ -442,29 +630,19 @@ fn r21_progres_dan_batal() {
     assert_eq!(total_lihat.load(Ordering::SeqCst), 8);
     assert!(panggilan.load(Ordering::SeqCst) <= 2, "dibatasi 100 ms: {}", panggilan.load(Ordering::SeqCst));
 
-    // Batal sebelum mulai: tanpa hasil, tetap ada panggilan akhir.
     let batal = AtomicBool::new(true);
     akhir.store(u64::MAX, Ordering::SeqCst);
-    let h = search_archives(&[&t], "zeta", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|d, _| akhir.store(d, Ordering::SeqCst), &batal);
+    let h = search_archives(&[&t], "zeta", &opsi(), TGZ_LIMIT_BAWAAN, &|d, _| akhir.store(d, Ordering::SeqCst), &batal);
     assert!(h.is_empty());
     assert_eq!(akhir.load(Ordering::SeqCst), 0);
 
-    // list_entries berhenti saat dibatalkan (tar.gz dibatalkan di tengah pembacaan).
-    let nol = vec![0u8; 8 * 1024 * 1024];
-    tulis_tgz(&f.p("b.tgz"), &[("n", &nol)]);
-    let l = list_entries(&f.p("b.tgz"), TGZ_LIMIT_BAWAAN, &batal);
-    assert!(l.entries.is_empty());
-}
-
-#[test]
-fn r21_hit_berasal_dari_pohon_yang_benar() {
-    let f1 = Fixture::new();
-    let f2 = Fixture::new();
-    tulis_zip(&f2.p("dua.zip"), ISI);
-    let (t1, t2) = (pindai(&f1), pindai(&f2));
-    let h = search_archives(&[&t1, &t2], "zeta", &opsi(), &ctx_bebas(), TGZ_LIMIT_BAWAAN, &|_, _| {}, &tak_batal());
-    assert_eq!(h.len(), 1);
-    assert_eq!(h[0].tree_idx, 1);
-    assert_eq!(h[0].path, t2.path_of(h[0].id));
-    assert_eq!(h[0].size, fs::metadata(f2.p("dua.zip")).unwrap().len());
+    // Batal di awal: tidak satu entri pun terdaftar walau arsip punya entri. (Pembatalan di tengah
+    // satu entri raksasa diuji di unit test `archive::uji`.)
+    let v: Vec<(&str, &[u8])> = ISI.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+    tulis_tgz(&f.p("b.tgz"), &v);
+    tulis_tar(&f.p("c.tar"), ISI);
+    for n in ["b.tgz", "c.tar"] {
+        let l = list_entries(&f.p(n), TGZ_LIMIT_BAWAAN, &batal);
+        assert!(l.entries.is_empty(), "{n}");
+    }
 }

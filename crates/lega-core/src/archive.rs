@@ -1,22 +1,30 @@
-//! Pemeriksaan isi arsip (R-20 kelompok 3, R-21) dan pembacaan satu entri untuk pratinjau (R-37).
+//! Pemeriksaan isi arsip (R-20 kelompok 3, R-21) dan pembacaan satu entri arsip untuk pratinjau.
 //!
 //! Arsip adalah masukan tidak tepercaya, jadi ketahanan lebih penting daripada fitur:
 //! - **Hanya membaca daftar, tidak pernah mengekstrak** (R-21). zip dan 7z dibaca dari
 //!   direktori/header-nya; tar dilewati per header tanpa membaca isi (dengan `seek`); tar.gz
-//!   harus didekompresi berurutan sehingga dibatasi `tgz_limit` byte hasil dekompresi.
-//! - Jumlah entri per arsip dibatasi [`MAKS_ENTRI`]; lebih dari itu = `TerlaluBesar`.
+//!   harus didekompresi berurutan.
+//! - **Ambang R-21** (`tgz_limit`, bawaan 2 GiB) adalah ukuran file tar.gz di disk, dicek dari
+//!   metadata sebelum file dibuka. Penjaga terpisah melawan bom dekompresi membatasi byte hasil
+//!   dekompresi ([`BOM_DEKOMPRESI_BAWAAN`], 16 GiB); pembatalan dicek di setiap pembacaan.
+//! - Jumlah entri per arsip dibatasi [`MAKS_ENTRI`]; rekaman nama panjang GNU dan PAX dibatasi
+//!   1 MiB per rekaman sebelum dibaca ke memori. Lebih dari batas = `TerlaluBesar` / `Rusak`.
+//! - File yang hanya tersimpan online (OneDrive dan sejenisnya) tidak pernah dibuka karena
+//!   membukanya mengunduh isinya.
 //! - Tidak pernah panik dan tidak pernah `Err` dari [`list_entries`]: setiap arsip dibungkus
-//!   `catch_unwind` (parser pihak ketiga bisa panik pada masukan jahat); panik = `Rusak`.
+//!   `catch_unwind` (parser pihak ketiga bisa panik pada masukan jahat); panik = `Rusak`. Ini hanya
+//!   bekerja bila profil release memakai `panic = "unwind"` (dijaga oleh test).
 //! - Path entri hanya dinormalkan (`\` jadi `/`) dan dibandingkan sebagai teks. Tidak pernah
 //!   dipakai untuk menyentuh sistem berkas, jadi `..` dan path mutlak aman (hanya tampil).
 //!
-//! Pemetaan status: kesalahan urai apa pun = `Rusak`; zip dengan entri terenkripsi atau 7z
-//! dengan header/isi terenkripsi = `Terkunci` (zip yang namanya terbaca tetap menyertakan
-//! entrinya); format lain (rar, xz, gz tunggal, ...) = `TidakDidukung`.
+//! Pemetaan status: kesalahan urai = `Rusak`; zip dengan entri terenkripsi atau 7z dengan
+//! header/isi terenkripsi = `Terkunci` (zip yang namanya terbaca tetap menyertakan entrinya);
+//! file yang tidak bisa dibuka (dipakai proses lain, akses ditolak, hilang) = `TidakBisaDibuka`;
+//! ekstensi lain = `TidakDidukung`.
 
 use std::cell::Cell;
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -28,17 +36,20 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::category::{FileKind, file_kind_of};
-use crate::protect::{ProtectCtx, is_protected};
-use crate::search::{Hit, KindFilter, MatchGroup, SearchOpts, mulai_dengan, name_score, normalize};
+use crate::scan::{atribut, hanya_online};
+use crate::search::{Hit, KindFilter, MatchGroup, SearchOpts, mulai_dengan, normalize};
 use crate::tree::{NodeId, Tree};
 
-/// Ambang bawaan tar.gz (R-21): 2 GiB hasil dekompresi.
+/// Ambang bawaan R-21: ukuran file tar.gz di disk, 2 GiB.
 pub const TGZ_LIMIT_BAWAAN: u64 = 2 * 1024 * 1024 * 1024;
-/// Batas bawaan satu entri yang dibaca untuk pratinjau (R-37): 20 MiB.
+/// Penjaga bom dekompresi tar.gz: byte hasil dekompresi paling banyak 16 GiB.
+pub const BOM_DEKOMPRESI_BAWAAN: u64 = 16 * 1024 * 1024 * 1024;
+/// Batas bawaan satu entri yang dibaca untuk pratinjau: 20 MiB.
 pub const BACA_MAKS_BAWAAN: u64 = 20 * 1024 * 1024;
 /// Entri maksimal per arsip; lebih dari ini = `TerlaluBesar`.
 pub const MAKS_ENTRI: usize = 200_000;
+/// Rekaman tar nama panjang GNU / PAX paling besar 1 MiB.
+const BATAS_REKAMAN_TAR: u64 = 1024 * 1024;
 /// Anggaran memori header 7z (KiB). Header jahat yang meminta lebih = `TerlaluBesar`.
 const BATAS_MEM_7Z_KB: usize = 256 * 1024;
 /// Data 7z yang harus didekompresi sebelum entri target (blok solid) paling banyak sebesar ini.
@@ -52,6 +63,10 @@ pub enum ArchiveStatus {
     Terkunci,
     Rusak,
     TidakDidukung,
+    /// Placeholder cloud (OneDrive): membukanya akan mengunduh isinya, jadi tidak dibuka.
+    HanyaOnline,
+    /// Tidak bisa dibuka (dipakai proses lain, akses ditolak, atau hilang): bukan rusak.
+    TidakBisaDibuka,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,7 +80,7 @@ pub struct Entry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Listing {
     pub status: ArchiveStatus,
-    /// Terisi bila `status == Ok`, dan untuk zip `Terkunci` yang namanya terbaca. Kosong untuk
+    /// Terisi bila `status == Ok`, dan untuk zip/7z `Terkunci` yang namanya terbaca. Kosong untuk
     /// status lain.
     pub entries: Vec<Entry>,
     /// Jumlah ukuran asli (belum dikompresi) semua entri file, dalam byte.
@@ -108,7 +123,7 @@ pub fn archive_kind(name: &str) -> Option<ArchiveKind> {
     }
 }
 
-/// Kegagalan membaca satu entri (R-37).
+/// Kegagalan membaca satu entri.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArchiveError {
     /// Entri tidak ada di arsip.
@@ -120,6 +135,9 @@ pub enum ArchiveError {
     Terkunci,
     Rusak,
     TidakDidukung,
+    /// Arsip hanya tersimpan online; tidak dibuka agar tidak mengunduhnya.
+    HanyaOnline,
+    TidakBisaDibuka,
 }
 
 impl fmt::Display for ArchiveError {
@@ -131,46 +149,96 @@ impl fmt::Display for ArchiveError {
             ArchiveError::Terkunci => "Arsip terkunci (berkata sandi)",
             ArchiveError::Rusak => "Arsip rusak",
             ArchiveError::TidakDidukung => "Format arsip belum didukung",
+            ArchiveError::HanyaOnline => "Arsip hanya tersimpan online dan tidak dibuka",
+            ArchiveError::TidakBisaDibuka => "Arsip tidak bisa dibuka",
         })
     }
 }
 
 impl std::error::Error for ArchiveError {}
 
+fn galat_dari_status(s: ArchiveStatus) -> ArchiveError {
+    match s {
+        ArchiveStatus::Ok | ArchiveStatus::Rusak => ArchiveError::Rusak,
+        ArchiveStatus::TerlaluBesar => ArchiveError::TerlaluBesar,
+        ArchiveStatus::Terkunci => ArchiveError::Terkunci,
+        ArchiveStatus::TidakDidukung => ArchiveError::TidakDidukung,
+        ArchiveStatus::HanyaOnline => ArchiveError::HanyaOnline,
+        ArchiveStatus::TidakBisaDibuka => ArchiveError::TidakBisaDibuka,
+    }
+}
+
 fn norm_path(p: &str) -> String {
     p.replace('\\', "/")
 }
+
+/// Keputusan sebelum file dibuka, murni dari atribut dan ukuran: hanya-online tidak dibuka, dan
+/// tar.gz di atas `tgz_limit` (ukuran file di disk, R-21) tidak diperiksa.
+fn periksa_awal(attrs: u32, ukuran: u64, kind: ArchiveKind, tgz_limit: u64) -> Result<(), ArchiveStatus> {
+    if hanya_online(attrs) {
+        Err(ArchiveStatus::HanyaOnline)
+    } else if kind == ArchiveKind::Tgz && ukuran > tgz_limit {
+        Err(ArchiveStatus::TerlaluBesar)
+    } else {
+        Ok(())
+    }
+}
+
+/// Baca metadata (tidak mengunduh placeholder) lalu `periksa_awal`.
+fn prakiraan(path: &Path, kind: ArchiveKind, tgz_limit: u64) -> Result<(), ArchiveStatus> {
+    let md = fs::metadata(path).map_err(|_| ArchiveStatus::TidakBisaDibuka)?;
+    if !md.is_file() {
+        return Err(ArchiveStatus::TidakBisaDibuka);
+    }
+    periksa_awal(atribut(&md), md.len(), kind, tgz_limit)
+}
+
+/// Pengait uji: nama berisi penanda ini memicu panik di dalam penguraian.
+#[cfg(feature = "test-hooks")]
+fn picu_panik(path: &Path) {
+    if path.file_name().is_some_and(|n| n.to_string_lossy().contains("__panik__")) {
+        panic!("panik uji");
+    }
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn picu_panik(_: &Path) {}
 
 // ---------------------------------------------------------------------------------------------
 // Daftar entri
 // ---------------------------------------------------------------------------------------------
 
 /// Daftar isi arsip tanpa mengekstrak (R-21). Tidak pernah panik dan tidak pernah gagal: masalah
-/// dilaporkan lewat `status`. `tgz_limit` = batas byte hasil dekompresi untuk tar.gz (bawaan
-/// [`TGZ_LIMIT_BAWAAN`]). `cancel` diperiksa setiap entri; bila dibatalkan, hasil **sebagian**
-/// dengan status `Ok` dikembalikan, jadi pemanggil harus memeriksa `cancel` dan membuangnya.
-///
-/// File yang tidak bisa dibuka (hilang, terkunci proses lain) dilaporkan `Rusak`.
+/// dilaporkan lewat `status`. `tgz_limit` = ambang ukuran file tar.gz di disk (bawaan
+/// [`TGZ_LIMIT_BAWAAN`]). `cancel` diperiksa setiap entri dan setiap pembacaan tar.gz; bila
+/// dibatalkan, hasil **sebagian** dengan status `Ok` dikembalikan, jadi pemanggil harus memeriksa
+/// `cancel` dan membuangnya.
 pub fn list_entries(path: &Path, tgz_limit: u64, cancel: &AtomicBool) -> Listing {
-    list_impl(path, tgz_limit, MAKS_ENTRI, cancel)
+    list_impl(path, tgz_limit, MAKS_ENTRI, BOM_DEKOMPRESI_BAWAAN, cancel)
 }
 
-/// Seperti [`list_entries`] dengan batas entri yang bisa diubah (hanya untuk uji).
+/// Seperti [`list_entries`] dengan batas entri dan batas bom dekompresi yang bisa diubah (uji).
 #[cfg(feature = "test-hooks")]
-pub fn list_entries_batas(path: &Path, tgz_limit: u64, maks_entri: usize, cancel: &AtomicBool) -> Listing {
-    list_impl(path, tgz_limit, maks_entri, cancel)
+pub fn list_entries_batas(path: &Path, tgz_limit: u64, maks_entri: usize, bom: u64, cancel: &AtomicBool) -> Listing {
+    list_impl(path, tgz_limit, maks_entri, bom, cancel)
 }
 
-fn list_impl(path: &Path, tgz_limit: u64, maks: usize, cancel: &AtomicBool) -> Listing {
+fn list_impl(path: &Path, tgz_limit: u64, maks: usize, bom: u64, cancel: &AtomicBool) -> Listing {
     let nama = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let Some(kind) = archive_kind(&nama) else {
         return Listing::kosong(ArchiveStatus::TidakDidukung);
     };
-    let r = catch_unwind(AssertUnwindSafe(|| match kind {
-        ArchiveKind::Zip => list_zip(path, maks, cancel),
-        ArchiveKind::Tar => list_tar(path, maks, cancel),
-        ArchiveKind::Tgz => list_tgz(path, tgz_limit, maks, cancel),
-        ArchiveKind::SevenZ => list_7z(path, maks),
+    if let Err(s) = prakiraan(path, kind, tgz_limit) {
+        return Listing::kosong(s);
+    }
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        picu_panik(path);
+        match kind {
+            ArchiveKind::Zip => list_zip(path, maks, cancel),
+            ArchiveKind::Tar => list_tar(path, maks, cancel),
+            ArchiveKind::Tgz => list_tgz(path, maks, bom, cancel),
+            ArchiveKind::SevenZ => list_7z(path, maks),
+        }
     }));
     r.unwrap_or_else(|_| Listing::kosong(ArchiveStatus::Rusak))
 }
@@ -185,7 +253,7 @@ fn nama_zip(e: &zip::read::ZipFileEntry<'_>) -> String {
 }
 
 fn list_zip(path: &Path, maks: usize, cancel: &AtomicBool) -> Listing {
-    let Ok(f) = buka(path) else { return Listing::kosong(ArchiveStatus::Rusak) };
+    let Ok(f) = buka(path) else { return Listing::kosong(ArchiveStatus::TidakBisaDibuka) };
     let z = match zip::ZipArchive::new(f) {
         Ok(z) => z,
         Err(zip::result::ZipError::InvalidPassword) => return Listing::kosong(ArchiveStatus::Terkunci),
@@ -207,21 +275,27 @@ fn list_zip(path: &Path, maks: usize, cancel: &AtomicBool) -> Listing {
     Listing::dari(if terkunci { ArchiveStatus::Terkunci } else { ArchiveStatus::Ok }, entries)
 }
 
-/// Pembungkus pembaca tar.gz: menghitung byte hasil dekompresi dan menghentikan bila melewati
-/// batas atau dibatalkan. Alasan henti dititipkan di `sebab` karena `tar` hanya meneruskan `io::Error`.
+// --- tar --------------------------------------------------------------------------------------
+//
+// Header tar dibaca sendiri (hanya `tar::Header` dipakai untuk mengurai satu blok), supaya rekaman
+// nama panjang GNU dan PAX bisa dibatasi sebelum masuk memori. Perpustakaan `tar` membaca rekaman
+// itu utuh tanpa batas, dan arsip kecil tapi berpenyakit bisa meminta gigabyte.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sebab {
+    Tidak,
+    Besar,
+    Batal,
+}
+
+/// Pembungkus pembaca tar.gz: menghitung byte hasil dekompresi, berhenti bila melewati `limit`
+/// (bom) atau dibatalkan. Alasannya dititipkan di `sebab` karena `io::Error` terlalu miskin.
 struct Terbatas<'a, R> {
     inner: R,
     dibaca: u64,
     limit: u64,
     cancel: &'a AtomicBool,
     sebab: Rc<Cell<Sebab>>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sebab {
-    Tidak,
-    Besar,
-    Batal,
 }
 
 impl<R: Read> Read for Terbatas<'_, R> {
@@ -240,86 +314,222 @@ impl<R: Read> Read for Terbatas<'_, R> {
     }
 }
 
-/// Hasil menelusuri header tar: entri, atau alasan berhenti.
-enum Telusur {
-    Selesai(Vec<Entry>),
-    Status(ArchiveStatus),
+/// Sumber tar yang bisa melewati `n` byte (tar polos: `seek`; tar.gz: baca dan buang).
+trait Sumber: Read {
+    fn lewati(&mut self, n: u64) -> io::Result<()>;
 }
 
-fn tar_dir(t: tar::EntryType, path: &str) -> bool {
-    t.is_dir() || path.ends_with('/')
+struct Polos {
+    r: BufReader<File>,
+    len: u64,
+    pos: u64,
 }
 
-fn telusur_tar<'a, R: Read + 'a>(
-    iter: impl Iterator<Item = io::Result<tar::Entry<'a, R>>>,
-    maks: usize,
+impl Read for Polos {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.r.read(buf)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Sumber for Polos {
+    fn lewati(&mut self, n: u64) -> io::Result<()> {
+        // `seek` tidak gagal di luar ujung file: entri yang isinya melewati ujung = terpotong.
+        if self.pos.checked_add(n).is_none_or(|p| p > self.len) {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.r.seek_relative(n as i64)?;
+        self.pos += n;
+        Ok(())
+    }
+}
+
+impl<R: Read> Sumber for Terbatas<'_, R> {
+    fn lewati(&mut self, n: u64) -> io::Result<()> {
+        let c = io::copy(&mut Read::by_ref(self).take(n), &mut io::sink())?;
+        if c < n { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(()) }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Gagal {
+    Besar,
+    Rusak,
+    Batal,
+}
+
+#[derive(Debug)]
+struct MetaTar {
+    path: String,
+    size: u64,
+    dir: bool,
+}
+
+enum Aksi {
+    /// Lewati data entri ini dan lanjut.
+    Lewati,
+    /// Berhenti (pemanggil sudah membaca yang dibutuhkan).
+    Selesai,
+}
+
+fn gagal_io(sebab: &Cell<Sebab>) -> Gagal {
+    match sebab.get() {
+        Sebab::Besar => Gagal::Besar,
+        Sebab::Batal => Gagal::Batal,
+        Sebab::Tidak => Gagal::Rusak,
+    }
+}
+
+/// Baca satu blok 512 byte; `None` bila file berakhir tepat di batas blok.
+fn baca_blok<R: Read>(r: &mut R) -> io::Result<Option<[u8; 512]>> {
+    let mut b = [0u8; 512];
+    let mut n = 0;
+    while n < 512 {
+        let k = r.read(&mut b[n..])?;
+        if k == 0 {
+            return if n == 0 { Ok(None) } else { Err(io::ErrorKind::UnexpectedEof.into()) };
+        }
+        n += k;
+    }
+    Ok(Some(b))
+}
+
+/// Rekaman nama panjang / PAX: ukuran dibatasi 1 MiB sebelum dibaca, lalu padding dilewati.
+fn baca_rekaman<R: Sumber>(r: &mut R, size: u64, sebab: &Cell<Sebab>) -> Result<Vec<u8>, Gagal> {
+    if size > BATAS_REKAMAN_TAR {
+        return Err(Gagal::Rusak);
+    }
+    let mut v = Vec::with_capacity(size as usize);
+    Read::by_ref(r).take(size).read_to_end(&mut v).map_err(|_| gagal_io(sebab))?;
+    if v.len() as u64 != size {
+        return Err(Gagal::Rusak);
+    }
+    r.lewati(size.next_multiple_of(512) - size).map_err(|_| gagal_io(sebab))?;
+    Ok(v)
+}
+
+/// Urai rekaman PAX "LEN kunci=nilai\n": hanya `path` dan `size` yang dipakai.
+fn urai_pax(b: &[u8]) -> Result<(Option<String>, Option<u64>), Gagal> {
+    let (mut path, mut size) = (None, None);
+    let mut i = 0;
+    while i < b.len() {
+        let sp = b[i..].iter().position(|&c| c == b' ').ok_or(Gagal::Rusak)?;
+        let len: usize = std::str::from_utf8(&b[i..i + sp]).ok().and_then(|s| s.parse().ok()).ok_or(Gagal::Rusak)?;
+        if len < sp + 3 || i.checked_add(len).is_none_or(|e| e > b.len()) || b[i + len - 1] != b'\n' {
+            return Err(Gagal::Rusak);
+        }
+        let rek = &b[i + sp + 1..i + len - 1];
+        if let Some(eq) = rek.iter().position(|&c| c == b'=') {
+            match &rek[..eq] {
+                b"path" => path = Some(String::from_utf8_lossy(&rek[eq + 1..]).into_owned()),
+                b"size" => size = std::str::from_utf8(&rek[eq + 1..]).ok().and_then(|s| s.parse().ok()),
+                _ => {}
+            }
+        }
+        i += len;
+    }
+    Ok((path, size))
+}
+
+/// Telusuri header tar. `tiap` dipanggil untuk setiap entri nyata (rekaman nama panjang/PAX sudah
+/// diterapkan); ia boleh membaca datanya sendiri dan mengembalikan `Selesai`, atau `Lewati`.
+fn jelajah<R: Sumber>(
+    r: &mut R,
     cancel: &AtomicBool,
     sebab: &Cell<Sebab>,
-    panjang_file: Option<u64>,
-) -> Telusur {
-    let gagal = |sebab: &Cell<Sebab>| match sebab.get() {
-        Sebab::Besar => Telusur::Status(ArchiveStatus::TerlaluBesar),
-        _ => Telusur::Status(ArchiveStatus::Rusak),
-    };
-    let mut out = Vec::new();
-    for e in iter {
+    mut tiap: impl FnMut(&MetaTar, &mut R) -> Result<Aksi, Gagal>,
+) -> Result<(), Gagal> {
+    let (mut nama_tunda, mut size_tunda): (Option<String>, Option<u64>) = (None, None);
+    loop {
         if cancel.load(Ordering::Relaxed) {
-            break;
+            return Err(Gagal::Batal);
         }
-        let e = match e {
-            Ok(e) => e,
-            Err(_) => {
-                if sebab.get() == Sebab::Batal {
-                    break;
-                }
-                return gagal(sebab);
-            }
+        let blok = match baca_blok(r) {
+            Ok(Some(b)) => b,
+            Ok(None) => return Ok(()),
+            Err(_) => return Err(gagal_io(sebab)),
         };
-        let t = e.header().entry_type();
-        if t.is_pax_global_extensions() || t.is_pax_local_extensions() || t.is_gnu_longname() || t.is_gnu_longlink() {
-            continue;
+        if blok.iter().all(|&b| b == 0) {
+            return Ok(());
         }
-        if out.len() >= maks {
-            return Telusur::Status(ArchiveStatus::TerlaluBesar);
+        let h = tar::Header::from_byte_slice(&blok);
+        let hitung: u32 =
+            blok.iter().enumerate().map(|(i, &b)| if (148..156).contains(&i) { 32 } else { u32::from(b) }).sum();
+        if h.cksum().map_err(|_| Gagal::Rusak)? != hitung {
+            return Err(Gagal::Rusak);
         }
-        // Tar polos dilewati dengan `seek`, yang tidak gagal di luar ujung file: entri yang isinya
-        // melewati ujung file berarti terpotong.
-        if panjang_file.is_some_and(|n| e.raw_file_position().saturating_add(e.size()) > n) {
-            return Telusur::Status(ArchiveStatus::Rusak);
+        let size = h.entry_size().map_err(|_| Gagal::Rusak)?;
+        let t = h.entry_type();
+        if t.is_gnu_longname() {
+            let v = baca_rekaman(r, size, sebab)?;
+            let akhir = v.iter().position(|&c| c == 0).unwrap_or(v.len());
+            nama_tunda = Some(String::from_utf8_lossy(&v[..akhir]).into_owned());
+        } else if t.is_gnu_longlink() || t.is_pax_global_extensions() {
+            baca_rekaman(r, size, sebab)?;
+        } else if t.is_pax_local_extensions() {
+            let (p, s) = urai_pax(&baca_rekaman(r, size, sebab)?)?;
+            nama_tunda = p.or(nama_tunda);
+            size_tunda = s.or(size_tunda);
+        } else {
+            let path = nama_tunda.take().unwrap_or_else(|| String::from_utf8_lossy(&h.path_bytes()).into_owned());
+            let size = size_tunda.take().unwrap_or(size);
+            let path = norm_path(&path);
+            let meta = MetaTar { dir: t.is_dir() || path.ends_with('/'), path, size };
+            match tiap(&meta, r)? {
+                Aksi::Selesai => return Ok(()),
+                Aksi::Lewati => {
+                    let n = meta.size.checked_next_multiple_of(512).ok_or(Gagal::Rusak)?;
+                    r.lewati(n).map_err(|_| gagal_io(sebab))?;
+                }
+            }
         }
-        let path = norm_path(&String::from_utf8_lossy(&e.path_bytes()));
-        let is_dir = tar_dir(t, &path);
-        out.push(Entry { path, size: e.size(), is_dir });
     }
-    Telusur::Selesai(out)
 }
 
-fn hasil_tar(t: Telusur) -> Listing {
-    match t {
-        Telusur::Selesai(v) => Listing::dari(ArchiveStatus::Ok, v),
-        Telusur::Status(s) => Listing::kosong(s),
+fn daftar_tar<R: Sumber>(r: &mut R, maks: usize, cancel: &AtomicBool, sebab: &Cell<Sebab>) -> Listing {
+    let mut out: Vec<Entry> = Vec::new();
+    let hasil = jelajah(r, cancel, sebab, |m, _| {
+        if out.len() >= maks {
+            return Err(Gagal::Besar);
+        }
+        out.push(Entry { path: m.path.clone(), size: m.size, is_dir: m.dir });
+        Ok(Aksi::Lewati)
+    });
+    match hasil {
+        Ok(()) | Err(Gagal::Batal) => Listing::dari(ArchiveStatus::Ok, out),
+        Err(Gagal::Besar) => Listing::kosong(ArchiveStatus::TerlaluBesar),
+        Err(Gagal::Rusak) => Listing::kosong(ArchiveStatus::Rusak),
     }
+}
+
+fn buka_polos(path: &Path) -> Result<Polos, ()> {
+    let f = File::open(path).map_err(|_| ())?;
+    let len = f.metadata().map_err(|_| ())?.len();
+    Ok(Polos { r: BufReader::new(f), len, pos: 0 })
 }
 
 fn list_tar(path: &Path, maks: usize, cancel: &AtomicBool) -> Listing {
-    let Ok(f) = buka(path) else { return Listing::kosong(ArchiveStatus::Rusak) };
-    let panjang = f.get_ref().metadata().map(|m| m.len()).ok();
-    let mut ar = tar::Archive::new(f);
-    // Dengan `seek`, isi entri dilewati tanpa dibaca.
-    let Ok(it) = ar.entries_with_seek() else { return Listing::kosong(ArchiveStatus::Rusak) };
-    hasil_tar(telusur_tar(it, maks, cancel, &Cell::new(Sebab::Tidak), panjang))
+    let Ok(mut p) = buka_polos(path) else { return Listing::kosong(ArchiveStatus::TidakBisaDibuka) };
+    daftar_tar(&mut p, maks, cancel, &Cell::new(Sebab::Tidak))
 }
 
-fn list_tgz(path: &Path, limit: u64, maks: usize, cancel: &AtomicBool) -> Listing {
-    let Ok(f) = buka(path) else { return Listing::kosong(ArchiveStatus::Rusak) };
-    let sebab = Rc::new(Cell::new(Sebab::Tidak));
-    let r = Terbatas { inner: flate2::read::GzDecoder::new(f), dibaca: 0, limit, cancel, sebab: sebab.clone() };
-    let mut ar = tar::Archive::new(r);
-    let Ok(it) = ar.entries() else {
-        return Listing::kosong(if sebab.get() == Sebab::Besar { ArchiveStatus::TerlaluBesar } else { ArchiveStatus::Rusak });
-    };
-    hasil_tar(telusur_tar(it, maks, cancel, &sebab, None))
+type Tgz<'a> = Terbatas<'a, flate2::read::GzDecoder<BufReader<File>>>;
+
+fn buka_tgz<'a>(path: &Path, bom: u64, cancel: &'a AtomicBool, sebab: &Rc<Cell<Sebab>>) -> Result<Tgz<'a>, ()> {
+    let f = buka(path)?;
+    Ok(Terbatas { inner: flate2::read::GzDecoder::new(f), dibaca: 0, limit: bom, cancel, sebab: sebab.clone() })
 }
+
+fn list_tgz(path: &Path, maks: usize, bom: u64, cancel: &AtomicBool) -> Listing {
+    let sebab = Rc::new(Cell::new(Sebab::Tidak));
+    let Ok(mut r) = buka_tgz(path, bom, cancel, &sebab) else {
+        return Listing::kosong(ArchiveStatus::TidakBisaDibuka);
+    };
+    daftar_tar(&mut r, maks, cancel, &sebab)
+}
+
+// --- 7z ---------------------------------------------------------------------------------------
 
 fn status_7z(e: &sevenz_rust2::Error) -> ArchiveStatus {
     use sevenz_rust2::Error as E;
@@ -333,7 +543,7 @@ fn status_7z(e: &sevenz_rust2::Error) -> ArchiveStatus {
 }
 
 fn list_7z(path: &Path, maks: usize) -> Listing {
-    let Ok(mut f) = buka(path) else { return Listing::kosong(ArchiveStatus::Rusak) };
+    let Ok(mut f) = buka(path) else { return Listing::kosong(ArchiveStatus::TidakBisaDibuka) };
     let ar = match sevenz_rust2::Archive::read_with_memory_limit(&mut f, &sevenz_rust2::Password::empty(), BATAS_MEM_7Z_KB) {
         Ok(a) => a,
         Err(e) => return Listing::kosong(status_7z(&e)),
@@ -351,30 +561,44 @@ fn list_7z(path: &Path, maks: usize) -> Listing {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Baca satu entri (R-37)
+// Baca satu entri
 // ---------------------------------------------------------------------------------------------
 
 /// Baca isi satu entri, paling banyak `max` byte (bawaan [`BACA_MAKS_BAWAAN`]). Ukuran tertulis
 /// maupun nyata yang melebihi `max` = `TerlaluBesar`: isi dialirkan lewat `take(max + 1)` dan
 /// tidak pernah mempercayai ukuran tertulis saja. `entry` adalah `Entry::path` dari [`list_entries`].
 /// Path entri hanya dibandingkan sebagai teks, tidak pernah dipakai untuk membuka file di disk.
-/// Untuk tar.gz berlaku [`TGZ_LIMIT_BAWAAN`]; lihat [`read_entry_limit`].
+/// Arsip hanya-online tidak dibuka (`HanyaOnline`). Untuk tar.gz berlaku [`TGZ_LIMIT_BAWAAN`];
+/// lihat [`read_entry_limit`].
 pub fn read_entry(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> {
     read_entry_limit(path, entry, max, TGZ_LIMIT_BAWAAN)
 }
 
-/// Seperti [`read_entry`] dengan `tgz_limit` sendiri: penelusuran tar.gz berhenti dengan
-/// `TerlaluBesar` begitu byte hasil dekompresi melewatinya. Untuk 7z solid, blok yang harus
-/// didekompresi sebelum entri target dibatasi 2 GiB.
+/// Seperti [`read_entry`] dengan `tgz_limit` sendiri (ukuran file tar.gz di disk). Untuk 7z solid,
+/// data yang harus didekompresi sebelum entri target dibatasi 2 GiB.
 pub fn read_entry_limit(path: &Path, entry: &str, max: u64, tgz_limit: u64) -> Result<Vec<u8>, ArchiveError> {
+    baca_impl(path, entry, max, tgz_limit, BOM_DEKOMPRESI_BAWAAN)
+}
+
+/// Seperti [`read_entry_limit`] dengan batas bom dekompresi yang bisa diubah (uji).
+#[cfg(feature = "test-hooks")]
+pub fn read_entry_batas(path: &Path, entry: &str, max: u64, tgz_limit: u64, bom: u64) -> Result<Vec<u8>, ArchiveError> {
+    baca_impl(path, entry, max, tgz_limit, bom)
+}
+
+fn baca_impl(path: &Path, entry: &str, max: u64, tgz_limit: u64, bom: u64) -> Result<Vec<u8>, ArchiveError> {
     let nama = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let kind = archive_kind(&nama).ok_or(ArchiveError::TidakDidukung)?;
+    prakiraan(path, kind, tgz_limit).map_err(galat_dari_status)?;
     let entry = norm_path(entry);
-    catch_unwind(AssertUnwindSafe(|| match kind {
-        ArchiveKind::Zip => baca_zip(path, &entry, max),
-        ArchiveKind::Tar => baca_tar(path, &entry, max),
-        ArchiveKind::Tgz => baca_tgz(path, &entry, max, tgz_limit),
-        ArchiveKind::SevenZ => baca_7z(path, &entry, max),
+    catch_unwind(AssertUnwindSafe(|| {
+        picu_panik(path);
+        match kind {
+            ArchiveKind::Zip => baca_zip(path, &entry, max),
+            ArchiveKind::Tar => baca_tar(path, &entry, max),
+            ArchiveKind::Tgz => baca_tgz(path, &entry, max, bom),
+            ArchiveKind::SevenZ => baca_7z(path, &entry, max),
+        }
     }))
     .unwrap_or(Err(ArchiveError::Rusak))
 }
@@ -390,7 +614,7 @@ fn baca_terbatas(r: &mut dyn Read, max: u64, rusak: ArchiveError) -> Result<Vec<
 }
 
 fn baca_zip(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> {
-    let f = buka(path).map_err(|_| ArchiveError::Rusak)?;
+    let f = buka(path).map_err(|_| ArchiveError::TidakBisaDibuka)?;
     let mut z = zip::ZipArchive::new(f).map_err(|_| ArchiveError::Rusak)?;
     let idx = (0..z.len())
         .find(|&i| z.by_index_data(i).is_ok_and(|e| nama_zip(&e) == entry))
@@ -415,52 +639,44 @@ fn baca_zip(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError>
     baca_terbatas(&mut zf, max, ArchiveError::Rusak)
 }
 
-fn cari_tar<'a, R: Read + 'a>(
-    iter: impl Iterator<Item = io::Result<tar::Entry<'a, R>>>,
-    entry: &str,
-    max: u64,
-    sebab: &Cell<Sebab>,
-) -> Result<Vec<u8>, ArchiveError> {
-    let galat = |s: &Cell<Sebab>| if s.get() == Sebab::Besar { ArchiveError::TerlaluBesar } else { ArchiveError::Rusak };
-    for e in iter {
-        let mut e = e.map_err(|_| galat(sebab))?;
-        let t = e.header().entry_type();
-        if t.is_pax_global_extensions() || t.is_pax_local_extensions() || t.is_gnu_longname() || t.is_gnu_longlink() {
-            continue;
+fn cari_tar<R: Sumber>(r: &mut R, entry: &str, max: u64, sebab: &Cell<Sebab>) -> Result<Vec<u8>, ArchiveError> {
+    let tak_batal = AtomicBool::new(false);
+    let mut hasil: Option<Result<Vec<u8>, ArchiveError>> = None;
+    let j = jelajah(r, &tak_batal, sebab, |m, r| {
+        if m.path != entry {
+            return Ok(Aksi::Lewati);
         }
-        if norm_path(&String::from_utf8_lossy(&e.path_bytes())) != entry {
-            continue;
-        }
-        if t.is_dir() {
-            return Err(ArchiveError::BukanFile);
-        }
-        if e.size() > max {
-            return Err(ArchiveError::TerlaluBesar);
-        }
-        let r = baca_terbatas(&mut e, max, ArchiveError::Rusak);
-        return match r {
-            Err(ArchiveError::Rusak) => Err(galat(sebab)),
-            r => r,
-        };
+        hasil = Some(if m.dir {
+            Err(ArchiveError::BukanFile)
+        } else if m.size > max {
+            Err(ArchiveError::TerlaluBesar)
+        } else {
+            // Isi entri tar persis `m.size` byte; sisanya adalah header entri berikutnya.
+            baca_terbatas(&mut Read::by_ref(r).take(m.size), max, ArchiveError::Rusak)
+                .and_then(|v| if v.len() as u64 == m.size { Ok(v) } else { Err(ArchiveError::Rusak) })
+        });
+        Ok(Aksi::Selesai)
+    });
+    let besar = sebab.get() == Sebab::Besar;
+    match (hasil, j) {
+        (Some(Err(ArchiveError::Rusak)), _) => Err(if besar { ArchiveError::TerlaluBesar } else { ArchiveError::Rusak }),
+        (Some(h), _) => h,
+        (None, Err(Gagal::Besar)) => Err(ArchiveError::TerlaluBesar),
+        (None, Err(Gagal::Rusak)) => Err(ArchiveError::Rusak),
+        (None, Err(Gagal::Batal) | Ok(())) => Err(ArchiveError::TidakDitemukan),
     }
-    Err(ArchiveError::TidakDitemukan)
 }
 
 fn baca_tar(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> {
-    let f = buka(path).map_err(|_| ArchiveError::Rusak)?;
-    let mut ar = tar::Archive::new(f);
-    let it = ar.entries_with_seek().map_err(|_| ArchiveError::Rusak)?;
-    cari_tar(it, entry, max, &Cell::new(Sebab::Tidak))
+    let mut p = buka_polos(path).map_err(|_| ArchiveError::TidakBisaDibuka)?;
+    cari_tar(&mut p, entry, max, &Cell::new(Sebab::Tidak))
 }
 
-fn baca_tgz(path: &Path, entry: &str, max: u64, limit: u64) -> Result<Vec<u8>, ArchiveError> {
-    let f = buka(path).map_err(|_| ArchiveError::Rusak)?;
+fn baca_tgz(path: &Path, entry: &str, max: u64, bom: u64) -> Result<Vec<u8>, ArchiveError> {
     let sebab = Rc::new(Cell::new(Sebab::Tidak));
     let tak_batal = AtomicBool::new(false);
-    let r = Terbatas { inner: flate2::read::GzDecoder::new(f), dibaca: 0, limit, cancel: &tak_batal, sebab: sebab.clone() };
-    let mut ar = tar::Archive::new(r);
-    let it = ar.entries().map_err(|_| ArchiveError::Rusak)?;
-    cari_tar(it, entry, max, &sebab)
+    let mut r = buka_tgz(path, bom, &tak_batal, &sebab).map_err(|_| ArchiveError::TidakBisaDibuka)?;
+    cari_tar(&mut r, entry, max, &sebab)
 }
 
 fn baca_7z(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> {
@@ -473,7 +689,7 @@ fn baca_7z(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> 
             _ => ArchiveError::Rusak,
         },
     };
-    let mut f = buka(path).map_err(|_| ArchiveError::Rusak)?;
+    let mut f = buka(path).map_err(|_| ArchiveError::TidakBisaDibuka)?;
     let pw = Password::empty();
     let ar = Archive::read_with_memory_limit(&mut f, &pw, BATAS_MEM_7Z_KB).map_err(|e| galat(&e))?;
     let idx = ar.files.iter().position(|e| norm_path(e.name()) == entry).ok_or(ArchiveError::TidakDitemukan)?;
@@ -515,13 +731,16 @@ fn baca_7z(path: &Path, entry: &str, max: u64) -> Result<Vec<u8>, ArchiveError> 
 // Pencarian di dalam arsip (R-20 kelompok 3)
 // ---------------------------------------------------------------------------------------------
 
+/// Keterangan R-21 (teks persis dari SPEC) dan keterangan tambahan untuk status lain.
 fn catatan(status: ArchiveStatus) -> Option<&'static str> {
     match status {
         ArchiveStatus::Ok => None,
-        ArchiveStatus::Terkunci => Some("Arsip terkunci (berkata sandi)"),
-        ArchiveStatus::Rusak => Some("Arsip rusak"),
-        ArchiveStatus::TerlaluBesar => Some("Arsip terlalu besar untuk diperiksa"),
-        ArchiveStatus::TidakDidukung => Some("Format arsip belum didukung"),
+        ArchiveStatus::Terkunci => Some("Terkunci"),
+        ArchiveStatus::Rusak => Some("Rusak"),
+        ArchiveStatus::TerlaluBesar => Some("Tidak diperiksa: terlalu besar"),
+        ArchiveStatus::HanyaOnline => Some("Tidak diperiksa: hanya tersimpan online"),
+        ArchiveStatus::TidakBisaDibuka => Some("Tidak bisa dibuka"),
+        ArchiveStatus::TidakDidukung => Some("Tidak diperiksa: format belum didukung"),
     }
 }
 
@@ -529,54 +748,55 @@ struct Calon {
     tree_idx: usize,
     id: NodeId,
     path: PathBuf,
-    nama: String,
     size: u64,
 }
 
 /// Cari kata kunci di path entri semua arsip (R-20 kelompok 3, R-21). Mengembalikan `Hit` dengan
-/// `group = Arsip`, `archive_hits` = jumlah entri (file maupun folder) yang path-nya, setelah
-/// [`normalize`], mengandung kata kunci yang dinormalkan: hanya substring, tanpa fuzzy.
-/// `relevant = false` (R-22). Urutan: `archive_hits` menurun, lalu path.
+/// `group = Arsip` dan `relevant = false` (R-22).
 ///
-/// - Calon: file berjenis arsip (`FileKind::Arsip`) yang tidak terhapus, bukan tautan, dan **tidak
-///   terlindungi** (R-12, makanya butuh `protect`). Format yang tidak didukung (rar, xz, ...)
-///   ikut sebagai calon berstatus `TidakDidukung`.
+/// - Calon: file zip, tar, tar.gz/tgz, dan 7z (menurut ekstensi) yang tidak terhapus dan bukan
+///   tautan. Format lain tidak ikut (kelompok 1 sudah menampilkannya lewat nama). Arsip terlindungi
+///   (R-12) ikut dicocokkan seperti di `search_names`: R-12 hanya membuatnya tak bisa dipilih untuk
+///   dipindah atau dihapus, dan backend yang menolaknya.
+/// - `archive_hits` = jumlah **file** dalam arsip yang path-nya, setelah [`normalize`], mengandung
+///   kata kunci yang dinormalkan (substring, tanpa fuzzy). Folder baru dihitung bila tidak ada
+///   file yang cocok, jadi hasilnya tidak bergantung pada ada-tidaknya rekaman folder.
+/// - Arsip `Ok` tanpa entri cocok dibuang. Arsip yang tidak diperiksa (terlalu besar, terkunci,
+///   rusak, hanya online, tidak bisa dibuka) **selalu** tampil dengan `archive_note`; bila entrinya
+///   terbaca (zip terkunci) jumlah cocoknya tetap dihitung.
+/// - Urutan: arsip `Ok` dulu (`archive_hits` menurun, lalu path), lalu yang tidak diperiksa
+///   (`archive_hits` menurun, lalu path).
+/// - Arsip yang namanya cocok juga muncul di hasil `search_names`; UI (Tugas 19) membuang duplikat.
 /// - `o.archives == false` atau `o.kind == Folder` = tanpa hasil; `o.drives` membatasi per drive.
-/// - Arsip berstatus bukan `Ok` hanya masuk bila **nama file arsipnya** cocok dengan kata kunci
-///   (`name_score` bukan `None`), dengan `archive_note` berbahasa Indonesia. Arsip `Ok` tanpa entri
-///   cocok dibuang.
-/// - Arsip yang namanya cocok juga muncul di hasil `search_names`; pemanggil (UI, Tugas 19)
-///   membuang duplikatnya.
-/// - Berjalan paralel (rayon). `cancel` diperiksa antar arsip (dan dalam tiap arsip); bila
+/// - Berjalan paralel (rayon). `cancel` diperiksa antar arsip dan di dalam tiap arsip; bila
 ///   dibatalkan, hasilnya sebagian. `on_progress(selesai, total)` menghitung arsip, dibatasi tiap
 ///   100 ms, ditambah satu panggilan akhir. Kata kunci kosong = tanpa hasil dan tanpa panggilan.
-/// - `tgz_limit`: ambang tar.gz (R-21), bawaan [`TGZ_LIMIT_BAWAAN`].
+/// - `tgz_limit`: ambang R-21, ukuran file tar.gz di disk (bawaan [`TGZ_LIMIT_BAWAAN`]).
 pub fn search_archives(
     trees: &[&Tree],
     kw: &str,
     o: &SearchOpts,
-    protect: &ProtectCtx,
     tgz_limit: u64,
     on_progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
-    search_impl(trees, kw, o, protect, tgz_limit, MAKS_ENTRI, on_progress, cancel)
+    search_impl(trees, kw, o, tgz_limit, MAKS_ENTRI, BOM_DEKOMPRESI_BAWAAN, on_progress, cancel)
 }
 
-/// Seperti [`search_archives`] dengan batas entri yang bisa diubah (hanya untuk uji).
+/// Seperti [`search_archives`] dengan batas entri dan bom dekompresi yang bisa diubah (uji).
 #[cfg(feature = "test-hooks")]
 #[allow(clippy::too_many_arguments)]
 pub fn search_archives_batas(
     trees: &[&Tree],
     kw: &str,
     o: &SearchOpts,
-    protect: &ProtectCtx,
     tgz_limit: u64,
     maks_entri: usize,
+    bom: u64,
     on_progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
-    search_impl(trees, kw, o, protect, tgz_limit, maks_entri, on_progress, cancel)
+    search_impl(trees, kw, o, tgz_limit, maks_entri, bom, on_progress, cancel)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -584,9 +804,9 @@ fn search_impl(
     trees: &[&Tree],
     kw: &str,
     o: &SearchOpts,
-    protect: &ProtectCtx,
     tgz_limit: u64,
     maks_entri: usize,
+    bom: u64,
     on_progress: &(dyn Fn(u64, u64) + Sync),
     cancel: &AtomicBool,
 ) -> Vec<Hit> {
@@ -602,18 +822,14 @@ fn search_impl(
             continue;
         }
         for (i, n) in t.nodes.iter().enumerate() {
-            if n.parent.is_none() || n.is_dir || n.link || file_kind_of(&n.name) != FileKind::Arsip {
+            if n.parent.is_none() || n.is_dir || n.link || archive_kind(&n.name).is_none() {
                 continue;
             }
             let id = NodeId(i as u32);
             if t.is_removed(id) {
                 continue;
             }
-            let path = t.path_of(id);
-            if is_protected(&path, protect) {
-                continue;
-            }
-            calon.push(Calon { tree_idx: ti, id, path, nama: n.name.to_string(), size: n.size });
+            calon.push(Calon { tree_idx: ti, id, path: t.path_of(id), size: n.size });
         }
     }
     let total = calon.len() as u64;
@@ -627,7 +843,7 @@ fn search_impl(
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
-            let hit = periksa(c, kw, kw_norm, tgz_limit, maks_entri, cancel);
+            let hit = periksa(c, kw_norm, tgz_limit, maks_entri, bom, cancel);
             if cancel.load(Ordering::Relaxed) {
                 return None; // hasil sebagian dibuang
             }
@@ -642,18 +858,30 @@ fn search_impl(
         })
         .collect();
     on_progress(selesai.load(Ordering::Relaxed), total);
-    hits.sort_by(|a, b| b.archive_hits.cmp(&a.archive_hits).then_with(|| a.path.cmp(&b.path)));
+    hits.sort_by(|a, b| {
+        a.archive_note
+            .is_some()
+            .cmp(&b.archive_note.is_some())
+            .then_with(|| b.archive_hits.cmp(&a.archive_hits))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     hits
 }
 
-fn periksa(c: &Calon, kw: &str, kw_norm: &str, tgz_limit: u64, maks: usize, cancel: &AtomicBool) -> Option<Hit> {
-    let l = list_impl(&c.path, tgz_limit, maks, cancel);
-    let hits = l.entries.iter().filter(|e| normalize(&e.path).contains(kw_norm)).count() as u32;
-    if l.status == ArchiveStatus::Ok {
-        if hits == 0 {
-            return None;
+fn periksa(c: &Calon, kw_norm: &str, tgz_limit: u64, maks: usize, bom: u64, cancel: &AtomicBool) -> Option<Hit> {
+    let l = list_impl(&c.path, tgz_limit, maks, bom, cancel);
+    let (mut file, mut folder) = (0u32, 0u32);
+    for e in &l.entries {
+        if normalize(&e.path).contains(kw_norm) {
+            if e.is_dir {
+                folder += 1;
+            } else {
+                file += 1;
+            }
         }
-    } else if name_score(&c.nama, kw).is_none() {
+    }
+    let hits = if file > 0 { file } else { folder };
+    if l.status == ArchiveStatus::Ok && hits == 0 {
         return None;
     }
     Some(Hit {
@@ -668,4 +896,66 @@ fn periksa(c: &Calon, kw: &str, kw_norm: &str, tgz_limit: u64, maks: usize, canc
         archive_note: catatan(l.status).map(str::to_string),
         relevant: false,
     })
+}
+
+#[cfg(test)]
+mod uji {
+    use super::*;
+
+    #[test]
+    fn periksa_awal_hanya_online_dan_ambang_file() {
+        const OFFLINE: u32 = 0x1000;
+        const RECALL_DATA: u32 = 0x0040_0000;
+        const RECALL_OPEN: u32 = 0x0004_0000;
+        for a in [OFFLINE, RECALL_DATA, RECALL_OPEN] {
+            assert_eq!(periksa_awal(a, 1, ArchiveKind::Zip, 10), Err(ArchiveStatus::HanyaOnline));
+        }
+        assert_eq!(periksa_awal(0x20, 1, ArchiveKind::Zip, 10), Ok(()));
+        assert_eq!(periksa_awal(0, 11, ArchiveKind::Tgz, 10), Err(ArchiveStatus::TerlaluBesar));
+        assert_eq!(periksa_awal(0, 10, ArchiveKind::Tgz, 10), Ok(()));
+        assert_eq!(periksa_awal(0, 11, ArchiveKind::Zip, 10), Ok(()));
+    }
+
+    /// Sumber tar tak berujung: satu header berukuran 1 TiB lalu nol selamanya. `cancel` dinyalakan
+    /// setelah beberapa pembacaan; penelusuran harus berhenti di tengah entri, bukan setelah selesai.
+    struct Tak<'a> {
+        header: Vec<u8>,
+        pos: usize,
+        panggilan: u32,
+        total: u64,
+        cancel: &'a AtomicBool,
+    }
+
+    impl Read for Tak<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.panggilan += 1;
+            if self.panggilan == 5 {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            let n = buf.len().min(4096);
+            for (i, b) in buf[..n].iter_mut().enumerate() {
+                *b = self.header.get(self.pos + i).copied().unwrap_or(0);
+            }
+            self.pos += n;
+            self.total += n as u64;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn pembatalan_di_tengah_entri_raksasa() {
+        let mut h = tar::Header::new_gnu();
+        h.set_path("raksasa.bin").unwrap();
+        h.set_size(1 << 40);
+        h.set_cksum();
+        let cancel = AtomicBool::new(false);
+        let sebab = Rc::new(Cell::new(Sebab::Tidak));
+        let tak = Tak { header: h.as_bytes().to_vec(), pos: 0, panggilan: 0, total: 0, cancel: &cancel };
+        let mut r = Terbatas { inner: tak, dibaca: 0, limit: u64::MAX, cancel: &cancel, sebab: sebab.clone() };
+        let l = daftar_tar(&mut r, MAKS_ENTRI, &cancel, &sebab);
+        assert_eq!(l.status, ArchiveStatus::Ok);
+        assert_eq!(l.entries.len(), 1, "entri terdaftar sebelum datanya dilewati");
+        assert!(r.inner.total < 64 * 1024, "membaca {} byte setelah dibatalkan", r.inner.total);
+        assert_eq!(sebab.get(), Sebab::Batal);
+    }
 }

@@ -20,6 +20,7 @@ const PENDING: &[(&str, &str)] = &[
     ("R-30", "belum dibangun"),
     ("R-35", "belum dibangun"),
     ("R-36", "belum dibangun"),
+    ("R-37", "pratinjau per jenis file dibangun di Tugas 13; baru pembacaan satu entri arsip (`archive::read_entry`, uji `baca_entri_*`) yang ada"),
     ("R-38", "belum dibangun"),
     ("R-6", "status aplikasi: ganti hasil lama & simpan banyak drive di AppState (Tugas 14)"),
     ("R-8", "navigasi UI (drill-down, Backspace) diverifikasi di Tugas 16"),

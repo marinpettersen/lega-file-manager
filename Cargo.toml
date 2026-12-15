@@ -13,5 +13,7 @@ opt-level = 1
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# Wajib "unwind": pemeriksaan arsip membungkus parser pihak ketiga dengan `catch_unwind` (R-21), dan itu
+# tidak berfungsi bila panik membatalkan proses. Dijaga oleh test `r21_profil_release_*`.
+panic = "unwind"
 strip = true

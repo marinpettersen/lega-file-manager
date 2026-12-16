@@ -66,6 +66,8 @@ pub struct Konfigurasi {
     pub berkas: Arc<dyn Berkas>,
     pub em: Arc<dyn Pemancar>,
     pub sumber_drive: Arc<dyn SumberDrive>,
+    /// Satu pembacaan per huruf drive, dibagi poller dan gerbang kapasitas Recycle Bin.
+    pub registri: Arc<crate::drives::RegistriBaca>,
 }
 
 pub(crate) struct Slot {
@@ -266,7 +268,7 @@ fn cari_di_pohon(si: usize, tree: &Tree, root_key: &[String], bagian: &[String],
 
 impl AppState {
     pub fn baru(k: Konfigurasi) -> Arc<AppState> {
-        let drives = DrivePoller::baru(k.sumber_drive, k.em.clone());
+        let drives = DrivePoller::baru(k.sumber_drive, k.em.clone(), k.registri);
         let terakhir = Terakhir::buka(&k.data_dir);
         Arc::new(AppState {
             data_dir: k.data_dir,

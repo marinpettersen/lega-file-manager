@@ -4,11 +4,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use lega_core::drives::DriveInfo;
+
+use crate::drives::{PEMILIK_GERBANG, RegistriBaca};
 
 use lega_core::ops::movefs::{Dest, MoveOpts};
 use lega_core::ops::{OpError, OpReport, Target};
@@ -61,15 +62,17 @@ pub type PembacaDrive = Arc<dyn Fn(&Path) -> Option<DriveInfo> + Send + Sync>;
 /// Batas waktu membaca info drive untuk gerbang kapasitas Recycle Bin.
 pub const BATAS_BACA_DRIVE: Duration = Duration::from_secs(10);
 
-/// Jumlah pembacaan info drive untuk gerbang kapasitas yang boleh hidup sekaligus (termasuk yang menggantung). Lewat
-/// itu, penghapusan ditolak dengan pesan jelas alih-alih menumpuk thread di drive yang mati.
-pub const MAKS_BACAAN_TARGET: usize = 4;
+/// Pembacaan drive yang sudah berumur segini tanpa kembali dianggap macet: gerbang menolak seketika dan menyebut drive-nya.
+/// Yang lebih muda (mis. pembacaan poller yang sedang jalan) ditunggu sampai berumur segini.
+pub const BATAS_MACET_GERBANG: Duration = Duration::from_secs(3);
 
 /// Info segar HANYA untuk drive yang memuat `targets` (R-28a butuh data terkini, tetapi drive lain yang lambat atau
-/// terputus tidak boleh ikut menahan operasi). Tiap drive dibaca di thread sendiri dengan batas waktu bersama; thread
-/// yang menggantung dihitung di `aktif` dan dibatasi keras oleh `maks` (tidak menumpuk pada drive yang mati). Drive yang
-/// lambat atau infonya tidak terbaca membuat seluruh penghapusan ditolak (tidak lanjut tanpa pemeriksaan kapasitas).
-pub fn baca_drive_target(targets: &[Target], baca: PembacaDrive, batas: Duration, aktif: &Arc<AtomicUsize>, maks: usize) -> Result<Vec<DriveInfo>, OpError> {
+/// terputus tidak boleh ikut menahan operasi). Aturan satu pembacaan per huruf drive dibagi dengan poller
+/// ([`RegistriBaca`]): gerbang selalu memakai pembacaan yang dimulainya SETELAH permintaan. Bila huruf itu punya pembacaan
+/// macet (>= `macet`), penghapusan ditolak seketika dengan nama drive-nya; drive lain tidak terpengaruh. Tiap drive dibaca
+/// di thread sendiri (paling banyak 26 thread secara keseluruhan) dengan batas waktu bersama; drive yang lambat atau
+/// infonya tidak terbaca membuat seluruh penghapusan ditolak (tidak lanjut tanpa pemeriksaan kapasitas).
+pub fn baca_drive_target(targets: &[Target], baca: PembacaDrive, batas: Duration, registri: &Arc<RegistriBaca>, macet: Duration) -> Result<Vec<DriveInfo>, OpError> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for t in targets {
         if let Some(r) = crate::sistem::akar_drive(&t.path)
@@ -78,28 +81,29 @@ pub fn baca_drive_target(targets: &[Target], baca: PembacaDrive, batas: Duration
             roots.push(r);
         }
     }
-    if aktif.load(Ordering::SeqCst) + roots.len() > maks {
-        return Err(OpError::TidakBerlaku(
-            "Ada drive yang tidak menjawab dari pembacaan sebelumnya, jadi kapasitas Recycle Bin tidak bisa diperiksa. Tidak ada yang dihapus. Cabut atau periksa drive itu, lalu coba lagi.".into(),
-        ));
+    let mut tiket = Vec::with_capacity(roots.len());
+    for r in &roots {
+        let huruf = r.to_string_lossy().chars().next().unwrap_or('?').to_ascii_uppercase();
+        match registri.ambil_atau_tolak(huruf, PEMILIK_GERBANG, macet) {
+            Ok(t) => tiket.push(t),
+            Err(_) => {
+                return Err(OpError::TidakBerlaku(format!(
+                    "Drive {} masih belum menjawab pembacaan sebelumnya, jadi kapasitas Recycle Bin tidak bisa diperiksa. Tidak ada yang dihapus. Periksa atau cabut drive itu, lalu coba lagi.",
+                    r.display()
+                )));
+            }
+        }
     }
     let (tx, rx) = mpsc::channel::<(PathBuf, Option<DriveInfo>)>();
-    for r in &roots {
-        aktif.fetch_add(1, Ordering::SeqCst);
-        let (baca, tx, r2, aktif2) = (baca.clone(), tx.clone(), r.clone(), aktif.clone());
+    for (r, tiket) in roots.iter().zip(tiket) {
+        let (baca, tx, r2) = (baca.clone(), tx.clone(), r.clone());
         let spawn = std::thread::Builder::new().name("lega-baca-drive".into()).spawn(move || {
-            struct Lepas(Arc<AtomicUsize>);
-            impl Drop for Lepas {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, Ordering::SeqCst);
-                }
-            }
-            let _l = Lepas(aktif2);
-            let info = baca(&r2);
+            // Tiket dilepas di akhir thread, juga bila pembacaan panik.
+            let _tiket = tiket;
+            let info = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| baca(&r2))).ok().flatten();
             let _ = tx.send((r2, info));
         });
         if spawn.is_err() {
-            aktif.fetch_sub(1, Ordering::SeqCst);
             return Err(OpError::TidakBerlaku("Pembacaan info drive tidak bisa dimulai. Tidak ada yang dihapus.".into()));
         }
     }
@@ -130,19 +134,19 @@ pub fn baca_drive_target(targets: &[Target], baca: PembacaDrive, batas: Duration
 
 /// Implementasi sungguhan: meneruskan ke lega-core.
 pub struct BerkasNyata {
-    /// Pembacaan info drive yang masih hidup (menggantung ikut terhitung), untuk batas keras.
-    bacaan_aktif: Arc<AtomicUsize>,
+    /// Satu pembacaan per huruf drive, dibagi dengan poller.
+    registri: Arc<RegistriBaca>,
 }
 
 impl BerkasNyata {
-    pub fn baru() -> BerkasNyata {
-        BerkasNyata { bacaan_aktif: Arc::new(AtomicUsize::new(0)) }
+    pub fn baru(registri: Arc<RegistriBaca>) -> BerkasNyata {
+        BerkasNyata { registri }
     }
 }
 
 impl Berkas for BerkasNyata {
     fn recycle(&self, t: Vec<Target>, ctx: &ProtectCtx, j: &Journal) -> Result<OpReport, OpError> {
-        let drives = baca_drive_target(&t, Arc::new(lega_core::drives::drive_info_for), BATAS_BACA_DRIVE, &self.bacaan_aktif, MAKS_BACAAN_TARGET)?;
+        let drives = baca_drive_target(&t, Arc::new(lega_core::drives::drive_info_for), BATAS_BACA_DRIVE, &self.registri, BATAS_MACET_GERBANG)?;
         lega_core::ops::delete::delete_to_recycle(t, &drives, ctx, j)
     }
 

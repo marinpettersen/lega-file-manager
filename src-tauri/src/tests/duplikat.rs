@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lega_core::OpItem;
 use lega_core::ops::SkipReason;
@@ -340,4 +340,84 @@ fn r17_delete_items_menolak_bila_alias_fisik_semua_salinan_ikut_dipilih() {
     assert_eq!(e.kode, "salinan_semua");
     assert!(env.berkas.semua().is_empty());
     assert!(c::delete_items(&env.st, &[s(&b), s(&alias)]).is_ok(), "c tetap tersisa");
+}
+
+fn grup_palsu(i: usize, ukuran: u64, jumlah: usize) -> lega_core::DupGroup {
+    let files: Vec<lega_core::DupFile> = (0..jumlah)
+        .map(|j| lega_core::DupFile { id: lega_core::NodeId(0), tree_idx: 0, path: format!("Q:\\g{i}\\f{j}.bin").into(), size: ukuran, mtime: 0, created: 0 })
+        .collect();
+    lega_core::DupGroup { hash: [i as u8; 32], size: ukuran, savings: ukuran * (jumlah as u64 - 1), files }
+}
+
+fn target_palsu(p: &str, ukuran: u64) -> lega_core::ops::Target {
+    lega_core::ops::Target { path: p.into(), size: ukuran, mtime: 0 }
+}
+
+type CatatanId = Arc<std::sync::Mutex<Vec<PathBuf>>>;
+
+fn pembaca_id(peta: &'static [(&'static str, (u32, u64))]) -> (crate::commands::PembacaId, CatatanId) {
+    let catatan: CatatanId = Arc::default();
+    let c2 = catatan.clone();
+    let f: crate::commands::PembacaId = Arc::new(move |p: &std::path::Path| {
+        c2.lock().unwrap().push(p.to_path_buf());
+        peta.iter().find(|(k, _)| std::path::Path::new(k) == p).map(|(_, v)| *v)
+    });
+    (f, catatan)
+}
+
+#[test]
+fn r17_pemeriksaan_semua_salinan_tidak_membuka_file_untuk_grup_yang_tak_berkaitan() {
+    use crate::commands::periksa_semua_salinan;
+    // 300 grup berukuran berbeda-beda; yang dipilih hanya dua file berukuran 5000 dan satu berukuran 77.
+    let grup: Vec<_> = (0..300).map(|i| grup_palsu(i, 1000 + i as u64, 3)).collect();
+    let targets = [target_palsu("Q:\\luar\\a.bin", 5000), target_palsu("Q:\\luar\\b.bin", 5000), target_palsu("Q:\\luar\\c.bin", 77)];
+    let (baca, catatan) = pembaca_id(&[]);
+    assert!(periksa_semua_salinan(&grup, &targets, baca, Duration::from_secs(5)).is_ok());
+    assert!(catatan.lock().unwrap().is_empty(), "tidak ada file yang dibuka: {:?}", catatan.lock().unwrap());
+
+    // Semua salinan satu grup dipilih menurut path: ditolak tanpa membuka apa pun, juga di antara 300 grup lain.
+    let mut dipilih: Vec<_> = (0..3).map(|j| target_palsu(&format!("Q:\\g42\\f{j}.bin"), 1042)).collect();
+    dipilih.push(target_palsu("Q:\\luar\\z.bin", 5));
+    let (baca, catatan) = pembaca_id(&[]);
+    let e = periksa_semua_salinan(&grup, &dipilih, baca, Duration::from_secs(5)).unwrap_err();
+    assert_eq!(e.kode, "salinan_semua");
+    assert!(catatan.lock().unwrap().is_empty());
+}
+
+#[test]
+fn r17_pemeriksaan_semua_salinan_membaca_identitas_hanya_untuk_yang_belum_diputuskan_dan_gagal_tertutup() {
+    use crate::commands::periksa_semua_salinan;
+    let grup: Vec<_> = (0..300).map(|i| grup_palsu(i, 1000 + i as u64, 3)).collect();
+    // Grup 7 (ukuran 1007): f0 dan f1 dipilih menurut path, f2 hanya lewat alias `Q:\luar\alias.bin` (identitas sama).
+    let targets = [target_palsu("Q:\\g7\\f0.bin", 1007), target_palsu("Q:\\g7\\f1.bin", 1007), target_palsu("Q:\\luar\\alias.bin", 1007), target_palsu("Q:\\luar\\x.bin", 9)];
+    static PETA: &[(&str, (u32, u64))] = &[("Q:\\g7\\f2.bin", (1, 99)), ("Q:\\luar\\alias.bin", (1, 99))];
+    let (baca, catatan) = pembaca_id(PETA);
+    let e = periksa_semua_salinan(&grup, &targets, baca, Duration::from_secs(5)).unwrap_err();
+    assert_eq!(e.kode, "salinan_semua");
+    let dibuka = catatan.lock().unwrap().clone();
+    assert!(dibuka.iter().all(|p| p.to_string_lossy() == "Q:\\g7\\f2.bin" || p.to_string_lossy() == "Q:\\luar\\alias.bin"), "hanya yang belum diputuskan: {dibuka:?}");
+
+    // Alias menunjuk file lain: aman.
+    static PETA2: &[(&str, (u32, u64))] = &[("Q:\\g7\\f2.bin", (1, 99)), ("Q:\\luar\\alias.bin", (1, 5))];
+    let (baca, _) = pembaca_id(PETA2);
+    assert!(periksa_semua_salinan(&grup, &targets, baca, Duration::from_secs(5)).is_ok());
+
+    // Identitas tak terbaca: ditolak dengan pesan jelas.
+    let (baca, _) = pembaca_id(&[]);
+    let e = periksa_semua_salinan(&grup, &targets, baca, Duration::from_secs(5)).unwrap_err();
+    assert_eq!(e.kode, "salinan_tak_terperiksa");
+    assert!(e.pesan.contains("tidak bisa dibaca") && e.pesan.contains("Tidak ada yang dihapus"), "{}", e.pesan);
+
+    // Waktu habis: ditolak.
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    let lambat: crate::commands::PembacaId = Arc::new(move |_| {
+        g2.tahan();
+        None
+    });
+    let t0 = Instant::now();
+    let e = periksa_semua_salinan(&grup, &targets, lambat, Duration::from_millis(150)).unwrap_err();
+    assert_eq!(e.kode, "salinan_tak_terperiksa");
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    g.buka();
 }

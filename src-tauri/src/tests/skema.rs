@@ -1,6 +1,8 @@
 //! Skema URI `lega`: satu file per permintaan, diperiksa ulang tiap kali (menggantikan protokol aset Tauri).
 
 use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use lega_core::{OpItem, OpKind, OpStatus};
 
@@ -130,23 +132,44 @@ fn r37_skema_tidak_pernah_206_tanpa_range_foto_besar_413_dan_range_rusak_diabaik
 }
 
 #[test]
-fn r37_skema_membatasi_pembacaan_bersamaan_selalu_menjawab_dan_membangun_respons_dengan_aman() {
+fn r37_skema_permintaan_melebihi_slot_menunggu_giliran_dan_semuanya_berhasil() {
+    let env = Lingkungan::baru();
+    let f = berkas_foto(&env, "besar.png", 8 * 1024 * 1024);
+    env.pindai_tmp();
+    let pembatas = Arc::new(Pembatas::baru(2));
+    let url = kode(&f);
+    let st = env.st.clone();
+    let pekerja: Vec<_> = (0..10)
+        .map(|_| {
+            let (p, st, url) = (pembatas.clone(), st.clone(), url.clone());
+            std::thread::spawn(move || layani_dengan(&p, Duration::from_secs(30), &st, &url, None))
+        })
+        .collect();
+    for h in pekerja {
+        let r = h.join().unwrap();
+        assert_eq!(r.status, 200, "semua permintaan harus berhasil, bukan 503");
+        assert_eq!(r.body.len(), 8 * 1024 * 1024);
+    }
+    assert!(pembatas.puncak() <= 2, "tidak pernah lebih dari 2 pembacaan sekaligus: {}", pembatas.puncak());
+}
+
+#[test]
+fn r37_skema_503_hanya_sesudah_menunggu_batas_dan_izin_dikembalikan() {
     let env = Lingkungan::baru();
     let f = berkas_foto(&env, "a.png", 100);
     env.pindai_tmp();
-    let penuh = Pembatas::baru(0);
-    assert_eq!(layani_dengan(&penuh, &env.st, &kode(&f), None).status, 503);
+    let nol = Pembatas::baru(0);
+    let t0 = Instant::now();
+    assert_eq!(layani_dengan(&nol, Duration::from_millis(200), &env.st, &kode(&f), None).status, 503);
+    assert!(t0.elapsed() >= Duration::from_millis(190), "menunggu dulu, bukan menolak seketika");
     let satu = Pembatas::baru(1);
     {
-        let _izin = satu.ambil().unwrap();
-        assert!(satu.ambil().is_none(), "izin kedua ditolak selagi yang pertama dipegang");
-        assert_eq!(layani_dengan(&satu, &env.st, &kode(&f), None).status, 503);
+        let _izin = satu.ambil_tunggu(Duration::ZERO).unwrap();
+        assert!(satu.ambil_tunggu(Duration::from_millis(30)).is_none());
     }
-    assert_eq!(layani_dengan(&satu, &env.st, &kode(&f), None).status, 200, "izin dikembalikan");
-    // Panik tetap dijawab.
-    let r = jawab_aman(|| panic!("panik uji"));
-    assert_eq!(r.status, 500);
-    // Header yang tidak sah tidak membuat tanpa jawaban.
+    assert_eq!(layani_dengan(&satu, Duration::from_millis(30), &env.st, &kode(&f), None).status, 200, "izin dikembalikan");
+    // Panik tetap dijawab, dan respons yang tak bisa dibangun menjadi 500.
+    assert_eq!(jawab_aman(|| panic!("panik uji")).status, 500);
     let rusak = Respons { status: 200, headers: vec![("Content-Type", "a\nb".to_string())], body: b"x".to_vec() };
     assert_eq!(ke_http(rusak).status().as_u16(), 500);
     let baik = Respons { status: 206, headers: vec![("Content-Type", "image/png".to_string())], body: b"x".to_vec() };

@@ -307,6 +307,8 @@ pub struct SumberPalsu {
     pub macet: Mutex<std::collections::HashMap<char, Arc<Gerbang>>>,
     pub bersamaan: AtomicUsize,
     pub bersamaan_maks: AtomicUsize,
+    /// Huruf yang `info()`-nya panik.
+    pub panik: Mutex<std::collections::HashSet<char>>,
 }
 
 impl SumberPalsu {
@@ -318,6 +320,7 @@ impl SumberPalsu {
             macet: Mutex::default(),
             bersamaan: AtomicUsize::new(0),
             bersamaan_maks: AtomicUsize::new(0),
+            panik: Mutex::default(),
         })
     }
 
@@ -346,12 +349,16 @@ impl SumberDrive for SumberPalsu {
         *self.panggilan.lock().unwrap().entry(c).or_insert(0) += 1;
         let n = self.bersamaan.fetch_add(1, Ordering::SeqCst) + 1;
         self.bersamaan_maks.fetch_max(n, Ordering::SeqCst);
+        // Data dibaca lebih dulu, lalu (bila macet) menunggu: hasil yang terlambat membawa data zamannya.
+        let d = self.daftar.lock().unwrap().iter().find(|d| huruf_root(&d.root) == c).cloned();
         let g = self.macet.lock().unwrap().get(&c).cloned();
         if let Some(g) = g {
             g.tahan();
         }
-        let d = self.daftar.lock().unwrap().iter().find(|d| huruf_root(&d.root) == c).cloned();
         self.bersamaan.fetch_sub(1, Ordering::SeqCst);
+        if self.panik.lock().unwrap().contains(&c) {
+            panic!("pembacaan drive panik (uji)");
+        }
         d
     }
 }
@@ -370,6 +377,7 @@ pub struct Lingkungan {
     pub em: Arc<PemancarPalsu>,
     pub berkas: Arc<BerkasPalsu>,
     pub sumber: Arc<SumberPalsu>,
+    pub registri: Arc<crate::drives::RegistriBaca>,
     /// Folder data aplikasi (riwayat, terakhir dipakai).
     pub data: tempfile::TempDir,
     /// Folder file uji.
@@ -392,6 +400,7 @@ impl Lingkungan {
         let berkas = BerkasPalsu::baru();
         let sumber = SumberPalsu::baru(vec![drive_palsu('Q', 1 << 30)], None);
         let jurnal = if jurnal_ok { Journal::open(data.path()).map(Arc::new).map_err(|e| e.to_string()) } else { Err("Riwayat tidak bisa dibuka (uji)".to_string()) };
+        let registri = crate::drives::RegistriBaca::baru();
         let st = AppState::baru(Konfigurasi {
             data_dir: data.path().to_path_buf(),
             protect: ctx_bebas(),
@@ -399,8 +408,9 @@ impl Lingkungan {
             berkas: berkas.clone(),
             em: em.clone(),
             sumber_drive: sumber.clone(),
+            registri: registri.clone(),
         });
-        Lingkungan { st, em, berkas, sumber, data, tmp }
+        Lingkungan { st, em, berkas, sumber, registri, data, tmp }
     }
 
     pub fn p(&self, rel: &str) -> PathBuf {

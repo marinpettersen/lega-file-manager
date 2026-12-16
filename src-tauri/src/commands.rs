@@ -493,26 +493,101 @@ pub fn delete_duplicates(st: &St, pilihan: &[PilihanDuplikat]) -> Result<OpRepor
 }
 
 /// R-17: permintaan hapus yang memuat semua salinan satu grup ditolak (untuk `delete_items` dan karantina).
+/// Pembaca identitas fisik file (diganti di test).
+pub type PembacaId = Arc<dyn Fn(&Path) -> Option<(u32, u64)> + Send + Sync>;
+
+/// Batas waktu pemeriksaan identitas fisik di `tolak_semua_salinan`.
+pub const BATAS_PERIKSA_ID: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn tolak_semua_salinan(st: &AppState, targets: &[Target]) -> Result<(), AppError> {
+    periksa_semua_salinan(&st.semua_grup(), targets, Arc::new(lega_core::scan::identitas_file), BATAS_PERIKSA_ID)
+}
+
+/// Satu grup yang belum diputuskan: file grup yang belum cocok menurut path, dan target lain yang bisa jadi alias-nya.
+struct Belum {
+    file: Vec<PathBuf>,
+    kandidat: Vec<PathBuf>,
+}
+
+/// R-17: tolak bila permintaan akan menghapus SEMUA salinan satu grup, juga lewat alias fisik (hardlink, `subst`, junction).
+/// Disaring di memori dulu: menutup semua salinan butuh paling sedikit sebanyak itu file terpilih yang berukuran sama
+/// dengan grup (alias hardlink kedua tercatat 0 B di pohon, jadi ukuran 0 ikut dihitung). Grup lain dilewati tanpa
+/// menyentuh disk. Untuk yang tersisa, kecocokan path dihitung langsung; identitas hanya dibaca untuk yang belum
+/// diputuskan (file grup yang belum cocok dan target yang bisa jadi alias-nya), dengan batas waktu. Identitas tak
+/// terbaca atau waktu habis = ditolak (gagal tertutup).
+pub fn periksa_semua_salinan(grup: &[lega_core::DupGroup], targets: &[Target], baca_id: PembacaId, batas: std::time::Duration) -> Result<(), AppError> {
     let dipilih: HashSet<Vec<String>> = targets.iter().map(|t| jalur::kunci(&t.path)).collect();
-    // Identitas fisik juga dibandingkan: alias lain (hardlink, subst, junction) dari salinan yang dipilih ikut dihitung
-    // terpilih, jadi tidak mungkin semua salinan hilang lewat nama yang berbeda.
-    let id_dipilih: HashSet<(u32, u64)> = targets.iter().filter_map(|t| lega_core::scan::identitas_file(&t.path)).collect();
-    for g in st.semua_grup() {
-        if g.files.len() < 2 {
+    let mut per_ukuran: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    for t in targets {
+        *per_ukuran.entry(t.size).or_default() += 1;
+    }
+    let nol = per_ukuran.get(&0).copied().unwrap_or(0);
+    let tolak = || AppError::new("salinan_semua", "Pilihan ini akan menghapus semua salinan dari satu grup duplikat. Sisakan satu salinan, atau pakai layar Duplikat.");
+    let mut perlu_id: Vec<Belum> = Vec::new();
+    for g in grup {
+        if g.files.len() < 2 || per_ukuran.get(&g.size).copied().unwrap_or(0) + nol < g.files.len() {
             continue;
         }
-        let semua = g.files.iter().all(|f| {
-            dipilih.contains(&jalur::kunci(&f.path)) || (!id_dipilih.is_empty() && lega_core::scan::identitas_file(&f.path).is_some_and(|i| id_dipilih.contains(&i)))
-        });
-        if semua {
-            return Err(AppError::new(
-                "salinan_semua",
-                "Pilihan ini akan menghapus semua salinan dari satu grup duplikat. Sisakan satu salinan, atau pakai layar Duplikat.",
-            ));
+        let kunci_grup: HashSet<Vec<String>> = g.files.iter().map(|f| jalur::kunci(&f.path)).collect();
+        let file: Vec<PathBuf> = g.files.iter().filter(|f| !dipilih.contains(&jalur::kunci(&f.path))).map(|f| f.path.clone()).collect();
+        if file.is_empty() {
+            return Err(tolak());
+        }
+        let kandidat: Vec<PathBuf> = targets
+            .iter()
+            .filter(|t| (t.size == g.size || t.size == 0) && !kunci_grup.contains(&jalur::kunci(&t.path)))
+            .map(|t| t.path.clone())
+            .collect();
+        // Setiap file yang belum cocok butuh satu target lain sebagai alias-nya.
+        if kandidat.len() >= file.len() {
+            perlu_id.push(Belum { file, kandidat });
         }
     }
-    Ok(())
+    if perlu_id.is_empty() {
+        return Ok(());
+    }
+    // Pembacaan identitas di thread terpisah dengan batas waktu: disk atau jaringan yang macet tidak menahan kunci operasi.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("lega-periksa-id".into()).spawn(move || {
+        let _ = tx.send(identitas_menutup(&perlu_id, &*baca_id));
+    });
+    match rx.recv_timeout(batas) {
+        Ok(Ok(true)) => Err(tolak()),
+        Ok(Ok(false)) => Ok(()),
+        Ok(Err(pesan)) => Err(AppError::new("salinan_tak_terperiksa", pesan)),
+        Err(_) => Err(AppError::new("salinan_tak_terperiksa", "Pemeriksaan salinan duplikat terlalu lama (drive tidak menjawab), jadi tidak ada yang dihapus. Coba lagi.")),
+    }
+}
+
+/// `Ok(true)` bila ada grup yang semua file belum-cocok-menurut-path-nya ternyata alias fisik dari targetnya.
+fn identitas_menutup(perlu: &[Belum], baca_id: &dyn Fn(&Path) -> Option<(u32, u64)>) -> Result<bool, String> {
+    let gagal = |p: &Path| format!("Identitas {} tidak bisa dibaca, jadi tidak bisa dipastikan bahwa satu salinan tersisa. Tidak ada yang dihapus.", p.display());
+    let mut cache: std::collections::HashMap<PathBuf, (u32, u64)> = std::collections::HashMap::new();
+    let mut baca = |p: &PathBuf| -> Result<(u32, u64), String> {
+        if let Some(i) = cache.get(p) {
+            return Ok(*i);
+        }
+        let i = baca_id(p).ok_or_else(|| gagal(p))?;
+        cache.insert(p.clone(), i);
+        Ok(i)
+    };
+    for b in perlu {
+        let mut ids: HashSet<(u32, u64)> = HashSet::new();
+        for t in &b.kandidat {
+            ids.insert(baca(t)?);
+        }
+        let mut semua = true;
+        for f in &b.file {
+            if !ids.contains(&baca(f)?) {
+                semua = false;
+                break;
+            }
+        }
+        if semua {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // ---------------------------------------------------------------------------------------------

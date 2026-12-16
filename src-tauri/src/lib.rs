@@ -95,13 +95,15 @@ pub fn run() {
                 Some(Err(GalatJurnal::Lain(pesan))) => Err(pesan),
                 None => Err("Folder data Lega (%LOCALAPPDATA%) tidak ditemukan".to_string()),
             };
+            let registri = crate::drives::RegistriBaca::baru();
             let st = AppState::baru(Konfigurasi {
                 data_dir: data_dir.unwrap_or_else(|| std::env::temp_dir().join("Lega")),
                 protect: lega_core::ProtectCtx::from_env(),
                 journal: jurnal,
-                berkas: Arc::new(BerkasNyata::baru()),
+                berkas: Arc::new(BerkasNyata::baru(registri.clone())),
                 em: Arc::new(PemancarTauri(app.handle().clone())),
                 sumber_drive: Arc::new(SumberNyata),
+                registri,
             });
             st.drives.mulai_polling();
             app.manage(st);

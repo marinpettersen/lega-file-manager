@@ -1,20 +1,24 @@
 //! Daftar drive dan polling (R-1).
 //!
-//! - `tick()` dipanggil tiap 3 detik oleh satu thread. Tiap tick hanya memeriksa bitmask huruf drive (satu
-//!   panggilan murah yang tidak menyentuh drive mana pun). Info penuh tiap drive (ruang kosong dan isi Recycle Bin,
-//!   lebih mahal dan bisa menggantung pada drive yang terputus) dibaca bila huruf drive berubah, pada tick pertama, dan
-//!   tiap [`TICK_PENUH`] tick (15 detik).
-//! - **Tiap drive dibaca sendiri-sendiri**, di thread sendiri, dan paling banyak SATU pembacaan per drive pada satu
-//!   waktu: drive yang macet tidak pernah ditumpuk pembacaan baru, dan tidak menahan drive lain. Total pembacaan yang
-//!   hidup (termasuk yang menggantung) dibatasi keras ([`MAKS_BACAAN`]).
-//! - Drive yang pembacaannya melewati [`BATAS_MACET`] atau yang infonya tidak terbaca dilaporkan **tidak tersedia**
-//!   (`tersedia: false`, semua angka `null`), bukan 0 byte (R-U5). Hasil yang datang terlambat dipakai bila lebih baru
-//!   dari yang sudah diterapkan (nomor urut per drive), tidak pernah menimpa yang lebih baru.
+//! - `tick()` dipanggil tiap 3 detik oleh satu thread. Tiap tick hanya memeriksa bitmask huruf drive (satu panggilan
+//!   murah yang tidak menyentuh drive mana pun), yang juga menentukan daftar huruf. Info penuh tiap drive (ruang kosong
+//!   dan isi Recycle Bin, lebih mahal dan bisa menggantung pada drive yang terputus) dibaca bila huruf drive berubah,
+//!   pada tick pertama, dan tiap [`TICK_PENUH`] tick (15 detik).
+//! - **Satu aturan pembacaan:** paling banyak SATU pembacaan yang belum kembali per huruf drive, dipakai bersama oleh
+//!   poller dan gerbang kapasitas Recycle Bin ([`RegistriBaca`]). Thread pembaca jadi paling banyak 26, dan drive mati
+//!   tidak bisa menghabiskan jatah drive sehat (tidak ada batas global).
+//! - Tiap drive punya `status`: `siap` (info dari pembacaan insersi ini), `memeriksa` (belum ada jawaban), atau
+//!   `tidak_tersedia` (pembacaan melewati [`BATAS_MACET`], infonya tidak terbaca, pembacaan panik, atau huruf itu masih
+//!   terkunci oleh pembacaan macet milik drive sebelumnya yang dicabut). Angka drive yang tidak `siap` selalu `null`, bukan 0
+//!   (R-U5). Daftar langsung memuat semua huruf dari panggilan cepat, jadi tidak ada drive yang terlewat.
+//! - **Insersi:** huruf yang hilang dari bitmask lalu muncul lagi adalah drive baru. Hasil pembacaan milik insersi
+//!   sebelumnya dibuang dan tidak pernah ditampilkan untuk drive yang baru.
 //! - `drives://changed` hanya dipancarkan bila daftar berbeda dari yang terakhir dipancarkan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,10 +32,10 @@ use crate::events::{DRIVES_CHANGED, Pemancar};
 pub const TICK_PENUH: u64 = 5;
 pub const JEDA_TICK: Duration = Duration::from_secs(3);
 const TUNGGU_BACA: Duration = Duration::from_secs(5);
-/// Pembacaan yang melewati batas ini membuat drive dilaporkan tidak tersedia (pembacaannya tidak dimulai ulang).
+/// Pembacaan poller yang melewati batas ini membuat drive dilaporkan tidak tersedia.
 pub const BATAS_MACET: Duration = Duration::from_secs(20);
-/// Batas keras jumlah thread pembaca drive yang hidup sekaligus (termasuk yang menggantung).
-pub const MAKS_BACAAN: usize = 8;
+/// Pemilik pembacaan milik gerbang kapasitas (bukan poller).
+pub const PEMILIK_GERBANG: u64 = 0;
 
 pub trait SumberDrive: Send + Sync {
     /// Bitmask huruf drive (bit 0 = A). Murah, tidak menyentuh drive.
@@ -51,12 +55,87 @@ impl SumberDrive for SumberNyata {
     }
 }
 
-/// Satu drive untuk frontend. `tersedia = false`: info tidak terbaca atau drive tidak menjawab; semua angka `null`
-/// (UI: "Tidak tersedia").
+// ---------------------------------------------------------------------------------------------
+// Satu pembacaan per huruf drive
+// ---------------------------------------------------------------------------------------------
+
+/// Pembacaan yang belum kembali, per huruf drive. Dibagi poller dan gerbang kapasitas.
+#[derive(Default)]
+pub struct RegistriBaca {
+    m: Mutex<HashMap<char, (u64, Instant)>>,
+    cv: Condvar,
+}
+
+/// Hak membaca satu huruf drive; dilepas di `Drop` (juga saat panik).
+pub struct Tiket {
+    reg: Arc<RegistriBaca>,
+    huruf: char,
+}
+
+impl Drop for Tiket {
+    fn drop(&mut self) {
+        self.reg.m.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.huruf);
+        self.reg.cv.notify_all();
+    }
+}
+
+impl RegistriBaca {
+    pub fn baru() -> Arc<RegistriBaca> {
+        Arc::new(RegistriBaca::default())
+    }
+
+    /// Ambil hak baca `huruf` bila belum ada pembacaan yang belum kembali.
+    pub fn coba(self: &Arc<Self>, huruf: char, pemilik: u64) -> Option<Tiket> {
+        let mut m = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        if m.contains_key(&huruf) {
+            return None;
+        }
+        m.insert(huruf, (pemilik, Instant::now()));
+        Some(Tiket { reg: self.clone(), huruf })
+    }
+
+    /// Pemilik dan umur pembacaan yang belum kembali untuk `huruf`.
+    pub fn pemegang(&self, huruf: char) -> Option<(u64, Duration)> {
+        self.m.lock().unwrap_or_else(|e| e.into_inner()).get(&huruf).map(|(p, t)| (*p, t.elapsed()))
+    }
+
+    /// Jumlah pembacaan yang belum kembali (paling banyak 26).
+    pub fn jumlah(&self) -> usize {
+        self.m.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Untuk gerbang kapasitas: ambil hak baca `huruf`. Pembacaan lain yang masih muda ditunggu paling lama sampai umurnya
+    /// `batas_macet`; yang sudah seumur itu atau lebih dianggap macet dan langsung ditolak (`Err(umur)`).
+    pub fn ambil_atau_tolak(self: &Arc<Self>, huruf: char, pemilik: u64, batas_macet: Duration) -> Result<Tiket, Duration> {
+        let mut m = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match m.get(&huruf) {
+                None => {
+                    m.insert(huruf, (pemilik, Instant::now()));
+                    return Ok(Tiket { reg: self.clone(), huruf });
+                }
+                Some((_, t)) => {
+                    let umur = t.elapsed();
+                    if umur >= batas_macet {
+                        return Err(umur);
+                    }
+                    m = self.cv.wait_timeout(m, batas_macet - umur).unwrap_or_else(|e| e.into_inner()).0;
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DTO
+// ---------------------------------------------------------------------------------------------
+
+/// Satu drive untuk frontend.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DriveDto {
     pub root: String,
-    pub tersedia: bool,
+    /// `siap` | `memeriksa` | `tidak_tersedia`. Selain `siap`, semua angka `null` (UI: "Memeriksa" atau "Tidak tersedia").
+    pub status: &'static str,
     pub label: Option<String>,
     pub kind: Option<DriveKind>,
     pub fs: Option<String>,
@@ -66,10 +145,10 @@ pub struct DriveDto {
 }
 
 impl DriveDto {
-    fn dari(i: &DriveInfo) -> DriveDto {
+    fn siap(i: &DriveInfo) -> DriveDto {
         DriveDto {
             root: i.root.to_string_lossy().into_owned(),
-            tersedia: true,
+            status: "siap",
             label: Some(i.label.clone()),
             kind: Some(i.kind),
             fs: Some(i.fs.clone()),
@@ -79,28 +158,32 @@ impl DriveDto {
         }
     }
 
-    fn tidak_tersedia(root: &Path) -> DriveDto {
-        DriveDto { root: root.to_string_lossy().into_owned(), tersedia: false, label: None, kind: None, fs: None, total: None, free: None, recycle: None }
+    fn tanpa_info(root: &Path, status: &'static str) -> DriveDto {
+        DriveDto { root: root.to_string_lossy().into_owned(), status, label: None, kind: None, fs: None, total: None, free: None, recycle: None }
     }
 }
 
 #[derive(Default)]
 struct Drive {
+    /// Insersi drive ini (huruf yang muncul kembali = insersi baru).
+    insersi: u64,
     /// Nomor urut hasil terakhir yang diterapkan.
     seq_terapan: u64,
     info: Option<DriveInfo>,
     tidak_tersedia: bool,
-    /// Pembacaan yang sedang berjalan: (nomor urut, waktu mulai).
-    baca: Option<(u64, Instant)>,
+    /// Waktu mulai pembacaan poller yang belum kembali untuk insersi ini.
+    baca: Option<Instant>,
 }
 
 #[derive(Default)]
 struct Keadaan {
     drives: BTreeMap<char, Drive>,
     seq: u64,
-    /// Naik tiap hasil diterapkan atau drive ditandai tidak tersedia.
+    insersi_seq: u64,
+    /// Naik tiap hasil diterapkan atau status berubah.
     versi: u64,
-    siap: bool,
+    /// Daftar huruf sudah pernah dibaca.
+    ada_daftar: bool,
     json_terakhir: Option<serde_json::Value>,
 }
 
@@ -108,18 +191,18 @@ impl Keadaan {
     fn daftar(&self) -> Vec<DriveDto> {
         self.drives
             .iter()
-            .filter_map(|(c, d)| match (&d.info, d.tidak_tersedia) {
-                (_, true) => Some(DriveDto::tidak_tersedia(&akar(*c))),
-                (Some(i), false) => Some(DriveDto::dari(i)),
-                (None, false) => None, // belum pernah terbaca dan belum lewat batas: belum tampil
+            .map(|(c, d)| match (&d.info, d.tidak_tersedia) {
+                (_, true) => DriveDto::tanpa_info(&akar(*c), "tidak_tersedia"),
+                (Some(i), false) => DriveDto::siap(i),
+                (None, false) => DriveDto::tanpa_info(&akar(*c), "memeriksa"),
             })
             .collect()
     }
 
     /// JSON baru bila berbeda dari yang terakhir dipancarkan.
     fn berubah(&mut self) -> Option<serde_json::Value> {
-        if !self.siap {
-            return None; // belum ada hasil sama sekali: jangan memancarkan daftar kosong
+        if !self.ada_daftar {
+            return None;
         }
         let json = serde_json::to_value(self.daftar()).unwrap_or(serde_json::Value::Null);
         (self.json_terakhir.as_ref() != Some(&json)).then(|| {
@@ -140,28 +223,25 @@ fn huruf_dari(topeng: u32) -> Vec<char> {
 pub struct DrivePoller {
     sumber: Arc<dyn SumberDrive>,
     em: Arc<dyn Pemancar>,
+    registri: Arc<RegistriBaca>,
     keadaan: Mutex<Keadaan>,
     cv: Condvar,
     indeks_tick: AtomicU64,
     topeng_terakhir: Mutex<Option<u32>>,
-    /// Thread pembaca yang hidup (termasuk yang menggantung).
-    hidup: AtomicUsize,
-    maks_bacaan: AtomicUsize,
     batas_macet: Mutex<Duration>,
     tunggu: Mutex<Duration>,
 }
 
 impl DrivePoller {
-    pub fn baru(sumber: Arc<dyn SumberDrive>, em: Arc<dyn Pemancar>) -> Arc<DrivePoller> {
+    pub fn baru(sumber: Arc<dyn SumberDrive>, em: Arc<dyn Pemancar>, registri: Arc<RegistriBaca>) -> Arc<DrivePoller> {
         Arc::new(DrivePoller {
             sumber,
             em,
+            registri,
             keadaan: Mutex::new(Keadaan::default()),
             cv: Condvar::new(),
             indeks_tick: AtomicU64::new(0),
             topeng_terakhir: Mutex::new(None),
-            hidup: AtomicUsize::new(0),
-            maks_bacaan: AtomicUsize::new(MAKS_BACAAN),
             batas_macet: Mutex::new(BATAS_MACET),
             tunggu: Mutex::new(TUNGGU_BACA),
         })
@@ -175,24 +255,19 @@ impl DrivePoller {
         *self.batas_macet.lock().unwrap_or_else(|e| e.into_inner()) = d;
     }
 
-    pub fn atur_maks_bacaan(&self, n: usize) {
-        self.maks_bacaan.store(n, Ordering::SeqCst);
+    pub fn registri(&self) -> &Arc<RegistriBaca> {
+        &self.registri
     }
 
-    /// Ada pembacaan yang sedang berjalan.
+    /// Ada pembacaan poller yang belum kembali.
     pub fn sedang_berjalan(&self) -> bool {
         self.keadaan.lock().unwrap_or_else(|e| e.into_inner()).drives.values().any(|d| d.baca.is_some())
     }
 
-    /// Jumlah thread pembaca yang hidup (termasuk yang menggantung).
-    pub fn bacaan_hidup(&self) -> usize {
-        self.hidup.load(Ordering::SeqCst)
-    }
-
-    /// Hasil terakhir (bisa agak usang), tanpa menunggu. `None` bila belum ada hasil sama sekali.
+    /// Daftar terakhir, tanpa menunggu. `None` hanya sebelum daftar huruf pertama dibaca.
     pub fn terakhir(&self) -> Option<Vec<DriveDto>> {
         let k = self.keadaan.lock().unwrap_or_else(|e| e.into_inner());
-        k.siap.then(|| k.daftar())
+        k.ada_daftar.then(|| k.daftar())
     }
 
     /// Satu tick 3 detik. Tidak pernah menunggu pembacaan.
@@ -210,39 +285,45 @@ impl DrivePoller {
         }
     }
 
-    /// Mulai pembacaan untuk drive yang belum punya pembacaan berjalan (tiap drive sendiri-sendiri, satu per drive,
-    /// dengan batas keras total). Drive yang pembacaannya sudah lewat batas macet ditandai tidak tersedia. `true` bila
-    /// ada pembacaan baru yang dimulai.
+    /// Perbarui daftar huruf (panggilan cepat) lalu mulai pembacaan untuk tiap huruf yang tidak punya pembacaan yang belum
+    /// kembali. `true` bila ada pembacaan baru yang dimulai.
     pub fn poll_sekali(self: &Arc<Self>) -> bool {
         let topeng = self.sumber.topeng();
         let batas = *self.batas_macet.lock().unwrap_or_else(|e| e.into_inner());
-        let mut mulai: Vec<(char, u64)> = Vec::new();
+        let mut mulai: Vec<(char, u64, u64, Tiket)> = Vec::new();
         let json = {
             let mut k = self.keadaan.lock().unwrap_or_else(|e| e.into_inner());
             let huruf = huruf_dari(topeng);
             k.drives.retain(|c, _| huruf.contains(c));
-            if huruf.is_empty() {
-                k.siap = true;
-            }
+            k.ada_daftar = true;
             for c in huruf {
-                let nilai = k.seq + 1;
-                let d = k.drives.entry(c).or_default();
-                match d.baca {
-                    Some((_, t)) => {
-                        if t.elapsed() >= batas && !d.tidak_tersedia {
-                            d.tidak_tersedia = true;
-                            k.versi += 1;
-                            k.siap = true;
-                        }
+                if !k.drives.contains_key(&c) {
+                    k.insersi_seq += 1;
+                    let ins = k.insersi_seq;
+                    k.drives.insert(c, Drive { insersi: ins, ..Drive::default() });
+                }
+                let ins = k.drives[&c].insersi;
+                match self.registri.coba(c, ins) {
+                    Some(tiket) => {
+                        k.seq += 1;
+                        let seq = k.seq;
+                        k.drives.get_mut(&c).expect("drive ada").baca = Some(Instant::now());
+                        mulai.push((c, ins, seq, tiket));
                     }
                     None => {
-                        // Batas keras: thread hidup (juga yang menggantung dan sudah tidak tercatat) tidak melewatinya.
-                        if self.hidup.load(Ordering::SeqCst) + mulai.len() >= self.maks_bacaan.load(Ordering::SeqCst) {
-                            continue;
+                        let tidak = match self.registri.pemegang(c) {
+                            // Pembacaan milik insersi ini yang terlalu lama.
+                            Some((p, umur)) if p == ins => umur >= batas,
+                            // Pembacaan macet milik drive sebelumnya (dicabut lalu huruf dipakai ulang): terkunci.
+                            Some((p, _)) if p != PEMILIK_GERBANG => true,
+                            // Gerbang kapasitas sedang membaca (singkat): tidak mengubah status.
+                            _ => false,
+                        };
+                        let d = k.drives.get_mut(&c).expect("drive ada");
+                        if tidak && !d.tidak_tersedia {
+                            d.tidak_tersedia = true;
+                            k.versi += 1;
                         }
-                        d.baca = Some((nilai, Instant::now()));
-                        mulai.push((c, nilai));
-                        k.seq = nilai;
                     }
                 }
             }
@@ -253,22 +334,16 @@ impl DrivePoller {
             self.em.emit(DRIVES_CHANGED, j);
         }
         let dimulai = !mulai.is_empty();
-        for (c, seq) in mulai {
-            self.hidup.fetch_add(1, Ordering::SeqCst);
+        for (c, ins, seq, tiket) in mulai {
             let ini = self.clone();
             let spawn = std::thread::Builder::new().name(format!("lega-drive-{c}")).spawn(move || {
-                struct Lepas<'a>(&'a DrivePoller);
-                impl Drop for Lepas<'_> {
-                    fn drop(&mut self) {
-                        self.0.hidup.fetch_sub(1, Ordering::SeqCst);
-                    }
-                }
-                let _lepas = Lepas(&ini);
-                let info = ini.sumber.info(&akar(c));
-                ini.terapkan(c, seq, info);
+                // Tiket dilepas di akhir thread, juga bila pembacaan panik.
+                let _tiket = tiket;
+                let info = catch_unwind(AssertUnwindSafe(|| ini.sumber.info(&akar(c)))).ok().flatten();
+                ini.terapkan(c, ins, seq, info);
             });
             if spawn.is_err() {
-                self.hidup.fetch_sub(1, Ordering::SeqCst);
+                // Closure (beserta tiket) dibuang bila spawn gagal, jadi huruf itu bebas lagi.
                 if let Some(d) = self.keadaan.lock().unwrap_or_else(|e| e.into_inner()).drives.get_mut(&c) {
                     d.baca = None;
                 }
@@ -277,14 +352,12 @@ impl DrivePoller {
         dimulai
     }
 
-    fn terapkan(&self, c: char, seq: u64, info: Option<DriveInfo>) {
+    fn terapkan(&self, c: char, insersi: u64, seq: u64, info: Option<DriveInfo>) {
         let json = {
             let mut k = self.keadaan.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(d) = k.drives.get_mut(&c) else { return }; // drive sudah dicabut
-            if d.baca.is_some_and(|(s, _)| s == seq) {
-                d.baca = None;
-            }
-            // Hasil terlambat yang lebih lama dari yang sudah diterapkan dibuang.
+            // Drive sudah dicabut, atau huruf ini kini drive lain: hasil insersi lama dibuang.
+            let Some(d) = k.drives.get_mut(&c).filter(|d| d.insersi == insersi) else { return };
+            d.baca = None;
             if seq <= d.seq_terapan {
                 return;
             }
@@ -294,7 +367,6 @@ impl DrivePoller {
                 d.info = info;
             }
             k.versi += 1;
-            k.siap = true;
             self.cv.notify_all();
             k.berubah()
         };
@@ -304,38 +376,30 @@ impl DrivePoller {
         }
     }
 
-    /// Daftar drive untuk perintah: hasil terakhir bila ada; bila belum, memulai pembacaan dan menunggu sebentar.
+    /// Daftar drive untuk perintah. Langsung, tanpa menunggu pembacaan: drive yang belum menjawab berstatus `memeriksa`.
     pub fn daftar_atau_tunggu(self: &Arc<Self>) -> Result<Vec<DriveDto>, AppError> {
         if let Some(d) = self.terakhir() {
             return Ok(d);
         }
         self.poll_sekali();
-        self.tunggu_hasil(0)
+        Ok(self.terakhir().unwrap_or_default())
     }
 
-    /// Paksa pembacaan baru dan tunggu hasilnya sebentar; bila lambat, kembalikan yang lama.
+    /// Paksa pembacaan baru dan tunggu hasilnya sebentar; bila lambat, kembalikan daftar apa adanya (drive yang belum
+    /// menjawab berstatus `memeriksa` atau `tidak_tersedia`).
     pub fn segarkan(self: &Arc<Self>) -> Result<Vec<DriveDto>, AppError> {
         let sebelum = self.keadaan.lock().unwrap_or_else(|e| e.into_inner()).versi;
         self.poll_sekali();
-        match self.tunggu_hasil(sebelum) {
-            Ok(d) => Ok(d),
-            Err(e) => self.terakhir().ok_or(e),
-        }
-    }
-
-    fn tunggu_hasil(&self, lebih_baru_dari: u64) -> Result<Vec<DriveDto>, AppError> {
         let batas = Instant::now() + *self.tunggu.lock().unwrap_or_else(|e| e.into_inner());
         let mut k = self.keadaan.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if k.siap && k.versi > lebih_baru_dari {
-                return Ok(k.daftar());
-            }
+        while k.versi <= sebelum {
             let sisa = batas.saturating_duration_since(Instant::now());
             if sisa.is_zero() {
-                return Err(AppError::new("drive_lambat", "Daftar drive belum terbaca karena ada drive yang lambat menjawab. Coba lagi sebentar."));
+                break;
             }
             k = self.cv.wait_timeout(k, sisa).unwrap_or_else(|e| e.into_inner()).0;
         }
+        Ok(k.daftar())
     }
 
     /// Thread polling 3 detik, dimulai sekali saat aplikasi jalan.

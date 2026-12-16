@@ -6,7 +6,7 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "./tokens.css";
 
-/* Warna tema Tailwind dipetakan ke token (R-U1). */
+/* Warna, tipografi, dan sudut tema Tailwind dipetakan ke token (R-U1 sampai R-U3). */
 @theme inline {
   --color-bg: var(--bg);
   --color-side: var(--side);
@@ -20,15 +20,42 @@
   --color-on-accent: var(--on-accent);
   --color-accent-ink: var(--accent-ink);
   --color-pos: var(--pos);
+  --color-pos-ink: var(--pos-ink);
   --color-neg: var(--neg);
+  --color-on-neg: var(--on-neg);
   --color-warn: var(--warn);
+  --color-scrim: var(--scrim);
 
   --font-sans: "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 
+  /* Skala tipografi R-U2: ukuran / tinggi baris. */
+  --text-title: 24px;
+  --text-title--line-height: 32px;
+  --text-panel: 16px;
+  --text-panel--line-height: 24px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-small: 13px;
+  --text-small--line-height: 20px;
+  --text-meta: 12px;
+  --text-meta--line-height: 16px;
+
   --radius-control: 8px;
   --radius-card: 12px;
   --radius-dialog: 16px;
+
+  --shadow-pop: var(--elev-pop);
+
+  --animate-indeterminate: indeterminate 1.4s ease-in-out infinite;
+  @keyframes indeterminate {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(250%);
+    }
+  }
 }
 
 html,
@@ -44,4 +71,31 @@ body {
   font-family: "IBM Plex Sans", system-ui, sans-serif;
   font-size: 14px;
   line-height: 20px;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Cincin fokus selalu terlihat untuk navigasi keyboard (kontras 3:1 terhadap semua permukaan). */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 25%, transparent) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

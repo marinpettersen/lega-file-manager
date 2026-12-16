@@ -1,36 +1,45 @@
-/* Token warna Lega (SPEC R-U1). Komponen hanya boleh memakai variabel ini. */
+/*
+ * Token warna Lega (SPEC R-U1). Komponen hanya boleh memakai variabel ini, tidak boleh menulis warna literal.
+ * Tema mengikuti pengaturan terang/gelap Windows lewat `color-scheme: light dark`; tiap token berisi
+ * light-dark(terang, gelap). Atribut data-theme di <html> hanya untuk uji manual dan mock di browser.
+ *
+ * Nilai SPEC tidak diubah. Token turunan di bawah ini ditambahkan karena sebagian nilai SPEC tidak
+ * mencapai kontras WCAG AA (4.5:1) di permukaan tertentu:
+ *  - muted hanya untuk teks di sisi/kartu (dan halaman gelap); di halaman terang dan permukaan naik pakai sec;
+ *  - on-accent/on-neg: teks di atas tombol aksen/merah (gelap: putih di atas #3B82F6 hanya 3,7:1);
+ *  - accent-ink: aksen sebagai teks; pos-ink: hijau sebagai teks kecil (pos hanya cukup untuk angka besar).
+ */
 :root {
-  --bg: #f5f7fa;
-  --side: #ffffff;
-  --card: #ffffff;
-  --raised: #eceff4;
-  --text: #111827;
-  --sec: #4b5565;
-  --muted: #6b7487;
+  color-scheme: light dark;
+
+  --bg: light-dark(#f5f7fa, #0b0d14);
+  --side: light-dark(#ffffff, #07080d);
+  --card: light-dark(#ffffff, #11141c);
+  --raised: light-dark(#eceff4, #1a1e28);
+
+  --text: light-dark(#111827, #eef0f5);
+  --sec: light-dark(#4b5565, #a3a9b8);
+  --muted: light-dark(#6b7487, #7a8296);
   --line: color-mix(in srgb, var(--text) 10%, transparent);
-  --accent: #2563eb;
-  --on-accent: #ffffff;
-  --accent-ink: #1d4ed8;
-  --pos: #16a34a;
-  --neg: #dc2626;
-  --warn: #b45309;
+
+  --accent: light-dark(#2563eb, #3b82f6);
+  --on-accent: light-dark(#ffffff, #07080d);
+  --accent-ink: light-dark(#1d4ed8, #93c5fd);
+
+  --pos: light-dark(#16a34a, #4cc38a);
+  --pos-ink: light-dark(#15803d, #4cc38a);
+  --neg: light-dark(#dc2626, #e5484d);
+  --on-neg: light-dark(#ffffff, #07080d);
+  --warn: light-dark(#b45309, #f2b24c);
+
+  --scrim: light-dark(color-mix(in srgb, var(--text) 45%, transparent), color-mix(in srgb, var(--side) 72%, transparent));
+  --elev-pop: 0 8px 24px color-mix(in srgb, var(--text) 14%, transparent);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0d14;
-    --side: #07080d;
-    --card: #11141c;
-    --raised: #1a1e28;
-    --text: #eef0f5;
-    --sec: #a3a9b8;
-    --muted: #7a8296;
-    --line: color-mix(in srgb, var(--text) 10%, transparent);
-    --accent: #3b82f6;
-    --on-accent: #ffffff;
-    --accent-ink: #93c5fd;
-    --pos: #4cc38a;
-    --neg: #e5484d;
-    --warn: #f2b24c;
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }

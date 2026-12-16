@@ -1,0 +1,127 @@
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Check, Trash2, type LucideIcon } from "lucide-react";
+import { toAppError } from "../lib/api";
+import { formatCount } from "../lib/format";
+import { isKeyHeld } from "../lib/shortcuts";
+import { Button } from "./Button";
+import { Dialog } from "./Dialog";
+import { PathText } from "./PathText";
+
+/** Jeda sesudah dialog terbuka sebelum Enter dianggap disengaja. */
+const JEDA_ENTER_MS = 250;
+/** Paling banyak path yang disebut di dialog; sisanya "dan N lainnya" (R-28). */
+const MAKS_PATH = 5;
+
+export interface ConfirmDialogProps {
+  open: boolean;
+  /** Cancel, Esc, klik di luar, dan setelah konfirmasi berhasil. Induk menutup dialog di sini. */
+  onClose: () => void;
+  /** Dijalankan sekali. Bila menolak, galatnya tampil di dialog dan pengguna boleh mencoba lagi. */
+  onConfirm: () => void | Promise<unknown>;
+  title: string;
+  /** Kalimat ringkasan: jumlah, ukuran, dan apa yang terjadi. */
+  summary?: ReactNode;
+  /** Path yang terdampak; ditampilkan paling banyak 5. */
+  paths?: string[];
+  /** Catatan bertanda centang di bawah daftar, mis. "Satu salinan di setiap grup tetap disimpan". */
+  note?: ReactNode;
+  confirmLabel: string;
+  cancelLabel?: string;
+  /** `danger` (bawaan): tombol merah penuh, satu-satunya di aplikasi (R-29). `primary` untuk konfirmasi biasa. */
+  tone?: "danger" | "primary";
+  icon?: LucideIcon;
+  children?: ReactNode;
+}
+
+/**
+ * Dialog konfirmasi (R-28, R-29, R-31, R-U6). Esc membatalkan; Enter mengonfirmasi, tetapi tidak pernah untuk
+ * Enter yang sedang ditahan saat dialog dibuka, penekanan berulang, atau penekanan dalam {JEDA_ENTER_MS} ms
+ * pertama. Konfirmasi hanya terkirim sekali.
+ */
+export function ConfirmDialog(props: ConfirmDialogProps) {
+  return props.open ? <Isi {...props} /> : null;
+}
+
+function Isi({ onClose, onConfirm, title, summary, paths, note, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children }: ConfirmDialogProps) {
+  const idJudul = useId();
+  const idUraian = useId();
+  const [sibuk, setSibuk] = useState(false);
+  const [galat, setGalat] = useState<string | null>(null);
+  const terkirim = useRef(false);
+  const dibukaPada = useRef(Date.now());
+  // Enter yang sudah ditahan saat dialog dibuka (mis. membuka dengan Enter lalu menahannya).
+  const enterTertahan = useRef(isKeyHeld("Enter"));
+
+  useEffect(() => {
+    const lepas = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Enter") enterTertahan.current = false;
+    };
+    window.addEventListener("keyup", lepas, true);
+    return () => window.removeEventListener("keyup", lepas, true);
+  }, []);
+
+  async function konfirmasi() {
+    if (terkirim.current) return;
+    terkirim.current = true;
+    setSibuk(true);
+    setGalat(null);
+    try {
+      await onConfirm();
+      onClose();
+    } catch (e) {
+      terkirim.current = false;
+      setSibuk(false);
+      setGalat(toAppError(e).pesan);
+    }
+  }
+
+  function onPanelKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "Enter") return;
+    const siap = !e.repeat && !enterTertahan.current && Date.now() - dibukaPada.current >= JEDA_ENTER_MS && !terkirim.current;
+    if (!siap) {
+      e.preventDefault(); // juga mencegah klik bawaan tombol yang sedang fokus
+      return;
+    }
+    // Enter pada tombol yang difokus menjalankan tombol itu (Batal membatalkan); di tempat lain mengonfirmasi.
+    if ((e.target as HTMLElement).tagName === "BUTTON") return;
+    e.preventDefault();
+    void konfirmasi();
+  }
+
+  const tampil = paths?.slice(0, MAKS_PATH) ?? [];
+  const sisa = (paths?.length ?? 0) - tampil.length;
+
+  return (
+    <Dialog open labelledBy={idJudul} describedBy={summary ? idUraian : undefined} role="alertdialog" dismissible={!sibuk} onClose={onClose} onPanelKeyDown={onPanelKeyDown}>
+      <div className="flex items-center gap-3">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-raised text-neg">
+          <Ikon aria-hidden="true" size={20} />
+        </span>
+        <h2 id={idJudul} className="text-panel font-semibold text-text">{title}</h2>
+      </div>
+      {summary ? <p id={idUraian} className="mt-4 text-body text-sec">{summary}</p> : null}
+      {children}
+      {tampil.length > 0 ? (
+        <div className="mt-4 rounded-control bg-raised px-3 py-3 text-small text-text">
+          <ul className="flex flex-col gap-1">
+            {tampil.map((p, i) => (
+              <li key={`${i}-${p}`}><PathText path={p} max={56} /></li>
+            ))}
+          </ul>
+          {sisa > 0 ? <p className="mt-1 text-sec">dan {formatCount(sisa)} lainnya</p> : null}
+        </div>
+      ) : null}
+      {note ? (
+        <p className="mt-4 flex items-center gap-2 text-small text-sec">
+          <Check aria-hidden="true" size={16} className="shrink-0" />
+          {note}
+        </p>
+      ) : null}
+      {galat ? <p role="alert" className="mt-4 text-small text-neg">{galat}</p> : null}
+      <div className="mt-6 flex justify-end gap-2">
+        <Button kind="secondary" keycap="Esc" onClick={onClose} disabled={sibuk}>{cancelLabel}</Button>
+        <Button kind={tone === "danger" ? "danger" : "primary"} icon={tone === "danger" ? Trash2 : undefined} loading={sibuk} onClick={() => void konfirmasi()}>{confirmLabel}</Button>
+      </div>
+    </Dialog>
+  );
+}

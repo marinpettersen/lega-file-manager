@@ -1,0 +1,75 @@
+import { useEffect, useState } from "react";
+import { CircleCheck, CircleAlert, Info, X } from "lucide-react";
+import { useApp, type ToastItem } from "../lib/store";
+import { cx } from "../lib/cx";
+import { Button } from "./Button";
+import { Num } from "./Num";
+
+const DURASI_BAWAAN = 8000;
+
+const IKON = { success: CircleCheck, info: Info, error: CircleAlert } as const;
+const IKON_WARNA = { success: "text-pos-ink", info: "text-sec", error: "text-neg" } as const;
+
+function Kartu({ t }: { t: ToastItem }) {
+  const dismiss = useApp((s) => s.dismissToast);
+  const [jeda, setJeda] = useState(false);
+  const durasi = t.duration ?? (t.tone === "error" ? 0 : DURASI_BAWAAN);
+  useEffect(() => {
+    if (durasi === 0 || jeda) return;
+    const h = setTimeout(() => dismiss(t.id), durasi);
+    return () => clearTimeout(h);
+  }, [durasi, jeda, dismiss, t.id]);
+  const Ikon = IKON[t.tone];
+  return (
+    <div
+      data-toast
+      role={t.tone === "error" ? "alert" : undefined}
+      onMouseEnter={() => setJeda(true)}
+      onMouseLeave={() => setJeda(false)}
+      onFocus={() => setJeda(true)}
+      onBlur={() => setJeda(false)}
+      className="pointer-events-auto flex items-center gap-4 rounded-card border border-line bg-card p-4 shadow-pop"
+    >
+      <Ikon aria-hidden="true" size={20} className={cx("shrink-0", IKON_WARNA[t.tone])} />
+      <div className="min-w-0">
+        <p className="text-body text-text">
+          {t.figure ? <Num className="mr-2 text-title font-medium text-pos">{t.figure}</Num> : null}
+          {t.message}
+        </p>
+        {t.detail ? <p className="text-meta text-sec">{t.detail}</p> : null}
+      </div>
+      {t.actionLabel ? (
+        <Button
+          size="sm"
+          onClick={() => {
+            t.onAction?.();
+            dismiss(t.id);
+          }}
+        >
+          {t.actionLabel}
+        </Button>
+      ) : null}
+      {durasi === 0 ? (
+        <button type="button" aria-label="Tutup" onClick={() => dismiss(t.id)} className="grid size-7 shrink-0 place-items-center rounded-control text-sec hover:bg-raised hover:text-text">
+          <X aria-hidden="true" size={16} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Tempat toast. Wilayah `aria-live="polite"` selalu ada di DOM sebelum toast pertama supaya pembaca layar
+ * mengumumkan isinya; toast galat memakai `role="alert"` tersendiri. Pasang satu kali di App.
+ */
+export function ToastHost() {
+  const toasts = useApp((s) => s.toasts);
+  return (
+    <div className="pointer-events-none fixed right-6 bottom-20 z-40 flex w-[420px] max-w-[calc(100%-48px)] flex-col items-end gap-2">
+      <div role="status" aria-live="polite" className="flex w-full flex-col items-end gap-2">
+        {toasts.filter((t) => t.tone !== "error").map((t) => <Kartu key={t.id} t={t} />)}
+      </div>
+      {toasts.filter((t) => t.tone === "error").map((t) => <Kartu key={t.id} t={t} />)}
+    </div>
+  );
+}

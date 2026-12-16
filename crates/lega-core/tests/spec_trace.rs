@@ -11,17 +11,9 @@ use std::path::{Path, PathBuf};
 
 /// (id, alasan). Hapus entri begitu ID-nya punya test.
 const PENDING: &[(&str, &str)] = &[
-    ("AC-21", "belum dibangun"),
-    ("AC-22", "belum dibangun"),
     ("R-18", "belum dibangun"),
-    ("R-29", "belum dibangun"),
     ("R-8", "navigasi UI (drill-down, Backspace) diverifikasi di Tugas 16"),
-    ("R-U1", "belum dibangun"),
-    ("R-U2", "belum dibangun"),
-    ("R-U3", "belum dibangun"),
-    ("R-U4", "belum dibangun"),
-    ("R-U6", "belum dibangun"),
-    ("R-U8", "belum dibangun"),
+    ("R-U8", "proses per tugas UI: hasil ui-ux-pro-max, unslop, NN/g, dan Laws of UX dicatat di DEV-LOG (entri Tugas 15 sudah ada); tidak bisa diuji otomatis"),
 ];
 
 /// (id, apa yang masih belum, tugas). ID di sini **sudah punya test** untuk bagian backend-nya (dan tidak
@@ -31,8 +23,11 @@ const SEBAGIAN: &[(&str, &str, &str)] = &[
     ("R-30", "toast \"N GB dipindahkan ke Recycle Bin\" dengan tombol Urungkan, dan angka Peta Disk yang bergerak di layar (backend memperbarui pohon tanpa pindai ulang dan melaporkan root yang perlu dipindai ulang)", "Tugas 16 dan 18"),
     ("R-35", "pintasan Ctrl+Z dan konfirmasi singkat (backend: `undo(None)` memilih entri terbaru yang masih bisa diurungkan)", "Tugas 18"),
     ("R-38", "tombol Buka dan Buka di Explorer di UI; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`)", "Tugas 16 sampai 19"),
-    ("R-U5", "teks \"Tidak tersedia\" di komponen (backend mengirim null untuk waktu dan ruang yang tidak diketahui)", "Tugas 15 sampai 19"),
-    ("R-U7", "virtualisasi daftar di UI (backend membatasi tiap daftar dan membawa total)", "Tugas 15 sampai 19"),
+    ("R-U5", "\"Tidak tersedia\" sudah teruji di format, sisi kiri, dan pemberitahuan Riwayat; layar Peta Disk, File Besar, Duplikat, Rapikan, dan Riwayat harus memakai bytesOrNA/countOrNA/relTimeOrNA", "Tugas 16 sampai 19"),
+    ("R-U7", "komponen VirtualList teruji untuk 100 ribu baris; layar tabel, hasil, dan grup harus memakainya", "Tugas 16 sampai 19"),
+    ("R-U4", "merah penuh hanya di tombol dialog sudah teruji (ru4_r29); warna penuh hanya di treemap dan angka dibebaskan, serta aksen hanya untuk aksi utama, diperiksa saat treemap dan layar dibangun", "Tugas 16 sampai 19"),
+    ("R-29", "tombol merah penuh hanya di dialog sudah teruji; tombol hapus garis merah di bilah aksi dan Del yang membuka dialog ada di layar", "Tugas 16 sampai 18"),
+    ("R-U6", "penjaga pintasan tunggal (useShortcut) dan Enter/Esc di dialog teruji; Backspace naik folder, Del, dan Ctrl+Z dipasang di layar", "Tugas 16 sampai 18"),
     ("AC-17b", "teks toast \"dipindahkan ke Recycle Bin\" dan \"dibebaskan\" di UI (backend mengembalikan selisih ruang kosong yang diukur, atau null)", "Tugas 18"),
     ("R-36", "UI menampilkan metadata (ukuran, tanggal, jenis; sudah dikirim `preview` dari pohon pindai) di samping keterangan `Meta`", "UI Duplikat/Rapikan"),
     ("R-37", "foto diperkecil saat ditampilkan, penampil PDF WebView2, pemutar HTML5 video/audio, tampilan thumbnail dan daftar arsip (perintah sudah mengizinkan file aset satu per satu dan CSP-nya sudah ada)", "UI Duplikat/Rapikan"),

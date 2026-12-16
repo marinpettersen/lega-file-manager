@@ -233,6 +233,7 @@ lega/
 - **R-U1** Token warna dan tipografi mengikuti Figma draf 3, frame "11 · Tipografi":
   - netral ink (`#F5F7FA` / `#FFFFFF` / `#ECEFF4`, teks `#111827` / `#4B5565` / `#6B7487`), aksen `#2563EB`, positif `#16A34A`, negatif `#DC2626`;
   - tema gelap (frame 10): halaman `#0B0D14`, sisi `#07080D`, kartu `#11141C`, naik `#1A1E28`, teks `#EEF0F5` / `#A3A9B8` / `#7A8296`, aksen `#3B82F6`, positif `#4CC38A`, negatif `#E5484D`; garis tipis memakai warna teks dengan opasitas 10%;
+  - turunan untuk keterbacaan (terang / gelap): teks aksen `#1D4ED8` / `#93C5FD`, teks positif kecil `#15803D` / `#4CC38A`, teks di atas aksen dan di atas negatif `#FFFFFF` / `#07080D`;
   - tema mengikuti pengaturan terang/gelap Windows;
   - tidak boleh menulis warna literal di komponen, semua lewat token.
 - **R-U2** Tipografi:

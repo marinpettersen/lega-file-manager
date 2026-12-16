@@ -21,7 +21,22 @@ Lega menggabungkan peta disk, pencari duplikat, dan perapian file berdasarkan ka
 
 ![Peta Disk tema gelap](docs/screenshots/peta-disk-gelap.png)
 
-<sub>Gambar di atas adalah desain Figma dengan data contoh, bukan tangkapan layar aplikasi. Tangkapan layar asli akan menyusul setelah UI selesai dibangun.</sub>
+<sub>Gambar di atas adalah desain Figma dengan data contoh, bukan tangkapan layar aplikasi.</sub>
+
+### Tampilan yang sudah dibangun
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/ui-dialog-hapus.jpg" alt="Dialog konfirmasi sebelum file dipindahkan ke Recycle Bin, tema terang"></td>
+    <td><img src="docs/screenshots/ui-komponen-gelap.jpg" alt="Komponen Lega dengan daftar drive dan peringatan Riwayat, tema gelap"></td>
+  </tr>
+  <tr>
+    <td align="center">Konfirmasi sebelum menghapus (tema terang)</td>
+    <td align="center">Komponen dan daftar drive (tema gelap)</td>
+  </tr>
+</table>
+
+<sub>Tangkapan layar halaman uji komponen dengan data contoh. Layar lengkapnya masih dibangun, dan gambarnya akan diperbarui.</sub>
 
 ## Fitur v0.1
 

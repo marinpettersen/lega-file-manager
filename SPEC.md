@@ -354,6 +354,8 @@ Penghapusannya tetap lewat R-28 sampai R-35.
   Karena itu, folder asal bisa tidak hilang sepenuhnya. Pindah di drive yang sama tetap memakai rename, sehingga semua isinya ikut pindah.
 - **R-2 (reparse point):** tautan yang tidak diikuti adalah reparse point jenis *name surrogate*, yaitu symlink, junction, dan mount point. Reparse point lain, seperti placeholder cloud dan dedup, dipindai seperti biasa.
 - **R-37 (isi arsip, disetujui 2026-12-15):** entri arsip yang berupa foto HEIC, arsip lain, atau jenis yang tidak punya pratinjau sendiri hanya menampilkan keterangan. Thumbnail Windows Shell membutuhkan file di disk, sedangkan Lega tidak mengekstrak apa pun saat pratinjau (R-36). Entri foto jpg/png/webp/gif/bmp, PDF, video, audio, teks, docx, dan xlsx tetap bisa dipratinjau sampai 20 MB. File yang tidak berada di dalam arsip tidak terpengaruh.
+- **R-14 (file yang sama di dua alamat, disetujui 2026-12-16):** satu file fisik yang terlihat di dua alamat bukan duplikat dan hanya dihitung sekali. Contohnya hardlink, atau folder yang sama dipindai lewat drive jaringan, `subst`, atau junction. Alasannya: menghapus salah satu alamatnya tidak mengosongkan ruang, atau malah menghapus satu-satunya file.
+- **R-17 (identitas file tidak terbaca, disetujui 2026-12-16):** sebelum menghapus duplikat, Lega membandingkan identitas file di disk (volume dan file ID). Kalau Lega tidak bisa memastikan bahwa salinan yang dihapus berbeda dari yang disimpan, misalnya di sebagian drive jaringan, penghapusannya ditolak disertai alasannya. File itu tetap bisa dihapus manual lewat Explorer.
 
 ## 14. Diserahkan ke builder
 

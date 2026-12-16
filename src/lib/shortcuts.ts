@@ -23,23 +23,39 @@ pasangPelacak();
 /** Apakah tombol ini sedang ditahan (keydown terlihat, keyup belum)? */
 export const isKeyHeld = (key: string): boolean => ditahan.has(key);
 
-// --- Dialog terbuka ---
-let jumlahDialog = 0;
+// --- Tumpukan dialog ---
+// Dialog bisa bertumpuk (dialog di atas dialog): hanya yang teratas menangani Esc, Enter, Tab, dan fokus.
+const tumpukan: symbol[] = [];
+const pendengar = new Set<() => void>();
+const kabari = () => pendengar.forEach((f) => f());
 
-/** Dipanggil dialog saat terbuka; mengembalikan fungsi pelepas. */
-export function registerDialog(): () => void {
-  jumlahDialog++;
+/** Dipanggil dialog saat terbuka; mengembalikan penanda dan fungsi pelepas. */
+export function registerDialog(): { id: symbol; release: () => void } {
+  const id = Symbol("dialog");
+  tumpukan.push(id);
+  kabari();
   let lepas = false;
-  return () => {
-    if (!lepas) {
+  return {
+    id,
+    release: () => {
+      if (lepas) return;
       lepas = true;
-      jumlahDialog--;
-    }
+      const i = tumpukan.indexOf(id);
+      if (i >= 0) tumpukan.splice(i, 1);
+      kabari();
+    },
   };
 }
 
+export const isTopDialog = (id: symbol): boolean => tumpukan[tumpukan.length - 1] === id;
+export const dialogCount = (): number => tumpukan.length;
+export const subscribeDialogs = (f: () => void): (() => void) => {
+  pendengar.add(f);
+  return () => void pendengar.delete(f);
+};
+/** Ada dialog terbuka? Pintasan tunggal global mati selama ya. */
 export const isDialogOpen = (): boolean =>
-  jumlahDialog > 0 || (typeof document !== "undefined" && document.querySelector('[aria-modal="true"]') !== null);
+  tumpukan.length > 0 || (typeof document !== "undefined" && document.querySelector('[aria-modal="true"]') !== null);
 
 // --- Penjaga ---
 const INPUT_BUKAN_TEKS = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "image", "file", "color"]);

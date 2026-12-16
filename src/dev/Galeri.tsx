@@ -13,7 +13,7 @@ import { Radio } from "../components/Radio";
 import { Switch } from "../components/Switch";
 import { VirtualList } from "../components/VirtualList";
 import { longPath } from "./data";
-import { useApp } from "../lib/store";
+import { notify, useApp } from "../lib/store";
 import { formatCount } from "../lib/format";
 
 export function Galeri() {
@@ -35,8 +35,8 @@ export function Galeri() {
         <Button kind="primary" loading>Memproses</Button>
         <Button disabled>Nonaktif</Button>
         <Button onClick={() => setBuka(true)}>Buka dialog konfirmasi</Button>
-        <Button onClick={() => useApp.getState().pushToast({ figure: "4,2 GB", message: "dibebaskan", detail: "3 file dipindahkan ke Recycle Bin", actionLabel: "Urungkan" })}>Toast dibebaskan</Button>
-        <Button onClick={() => useApp.getState().pushToast({ message: "4,2 GB dipindahkan ke Recycle Bin", actionLabel: "Urungkan" })}>Toast hapus</Button>
+        <Button onClick={() => notify.dibebaskan({ freed: 4_509_715_660, detail: "Recycle Bin drive C: dikosongkan" })}>Toast dibebaskan</Button>
+        <Button onClick={() => notify.dipindahkan({ bytes: 4_509_715_660, items: 3, onUndo: () => {} })}>Toast pindah ke Recycle Bin</Button>
         <Button onClick={() => useApp.getState().pushToast({ tone: "error", message: "Gagal mengosongkan Recycle Bin." })}>Toast galat</Button>
       </section>
       <section className="flex flex-wrap items-center gap-6">
@@ -63,7 +63,7 @@ export function Galeri() {
           activeIndex={aktif}
           onActiveIndexChange={setAktif}
           renderRow={(i) => (
-            <div className="flex h-full items-center justify-between px-4 text-body">
+            <div className="flex h-full items-center justify-between text-body">
               <span>Baris contoh {formatCount(i + 1)}</span>
               <Num className="text-sec">{formatCount((i * 7919) % 100_000)}</Num>
             </div>

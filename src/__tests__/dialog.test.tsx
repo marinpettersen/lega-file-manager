@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 describe("ConfirmDialog", () => {
-  it("r28_r29_dialog_menyebut_ringkasan_dan_memakai_peran_alertdialog", () => {
+  it("r29_dialog_konfirmasi_alertdialog_dengan_tombol_merah_penuh_dan_ringkasan", () => {
     render(<Harness onConfirm={() => {}} />);
     fireEvent.click(screen.getByText("Buka dialog"));
     const d = dialog();
@@ -115,7 +115,7 @@ describe("ConfirmDialog", () => {
     expect(ok).toBe(false); // dibatalkan: tidak jadi klik bawaan
   });
 
-  it("r28_konfirmasi_tidak_bisa_terkirim_dua_kali", async () => {
+  it("dialog_konfirmasi_tidak_bisa_terkirim_dua_kali", async () => {
     let selesai: () => void = () => {};
     const onConfirm = vi.fn(() => new Promise<void>((r) => (selesai = r)));
     render(<Harness onConfirm={onConfirm} />);
@@ -137,7 +137,7 @@ describe("ConfirmDialog", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it("r28_dua_klik_dalam_satu_tick_tetap_satu_konfirmasi", () => {
+  it("dialog_dua_klik_dalam_satu_tick_tetap_satu_konfirmasi", () => {
     const onConfirm = vi.fn(() => new Promise<void>(() => {}));
     render(<Harness onConfirm={onConfirm} />);
     fireEvent.click(screen.getByText("Buka dialog"));
@@ -150,7 +150,7 @@ describe("ConfirmDialog", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it("r28_gagal_menampilkan_galat_dan_boleh_dicoba_lagi", async () => {
+  it("dialog_gagal_menampilkan_galat_dan_boleh_dicoba_lagi", async () => {
     const onConfirm = vi.fn().mockRejectedValueOnce({ kode: "terlindungi", pesan: "Area terlindungi." }).mockResolvedValueOnce(undefined);
     render(<Harness onConfirm={onConfirm} />);
     fireEvent.click(screen.getByText("Buka dialog"));

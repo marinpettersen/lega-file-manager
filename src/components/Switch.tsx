@@ -20,8 +20,8 @@ export function Switch({ checked, onChange, label, disabled, className }: Switch
       onClick={() => onChange(!checked)}
       className={cx("inline-flex items-center gap-2 text-body text-text disabled:opacity-50", className)}
     >
-      <span aria-hidden="true" className={cx("relative inline-flex h-5 w-10 shrink-0 items-center rounded-full border transition-colors", checked ? "border-accent bg-accent" : "border-sec bg-raised")}>
-        <span className={cx("absolute size-4 rounded-full transition-transform", checked ? "translate-x-5 bg-on-accent" : "translate-x-0.5 bg-sec")} />
+      <span aria-hidden="true" className={cx("relative inline-flex h-6 w-11 shrink-0 items-center rounded-full ring-1 ring-inset transition-colors", checked ? "bg-accent ring-accent" : "bg-raised ring-sec")}>
+        <span className={cx("absolute size-4 rounded-full transition-transform", checked ? "translate-x-6 bg-on-accent" : "translate-x-1 bg-sec")} />
       </span>
       {label}
     </button>

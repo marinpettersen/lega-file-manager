@@ -21,7 +21,7 @@ const GAYA_DANGER = "bg-neg text-on-neg border border-neg hover:bg-neg/90";
 
 const UKURAN: Record<ButtonSize, string> = {
   md: "h-9 px-4 gap-2 text-small",
-  sm: "h-7 px-3 gap-1.5 text-meta",
+  sm: "h-7 px-3 gap-1 text-meta",
 };
 
 export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> {

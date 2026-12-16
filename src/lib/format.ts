@@ -20,7 +20,9 @@ export function formatBytes(n: number): string {
     nilai /= 1024;
     i++;
   }
-  return `${satuDesimal.format(nilai)} ${SATUAN[i]}`;
+  // Satu desimal, tetapi ",0" tidak ditulis: `270 GB`, `1 MB`, `61,2 GB` (SPEC R-U2).
+  const bulatSatuDesimal = Math.round(nilai * 10) / 10;
+  return `${Number.isInteger(bulatSatuDesimal) ? bulat.format(bulatSatuDesimal) : satuDesimal.format(bulatSatuDesimal)} ${SATUAN[i]}`;
 }
 
 /** `412.380`. */
@@ -42,17 +44,28 @@ export const bytesOrNA = (n: number | null | undefined): string => (n == null ? 
 /** Jumlah, atau "Tidak tersedia" bila `null`/`undefined`. */
 export const countOrNA = (n: number | null | undefined): string => (n == null ? NA : formatCount(n));
 
+let pemisah: { segment(s: string): Iterable<{ segment: string }> } | null | undefined;
+
+/** Satu karakter yang terlihat (grapheme): emoji gabungan, bendera, dan huruf + tanda aksen tidak terbelah. */
+function karakter(teks: string): string[] {
+  if (pemisah === undefined) {
+    pemisah = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter("id", { granularity: "grapheme" }) : null;
+  }
+  return pemisah ? Array.from(pemisah.segment(teks), (x) => x.segment) : Array.from(teks);
+}
+
 /**
- * Memotong teks di tengah dengan `…`: 40% dari awal, 60% dari akhir, paling banyak `maxChars` karakter.
- * Dihitung per code point sehingga emoji tidak terbelah.
+ * Memotong teks di tengah dengan `…`: 40% dari awal, 60% dari akhir, paling banyak `maxChars` karakter yang terlihat.
+ * Dihitung per grapheme sehingga emoji gabungan dan tanda aksen tidak terbelah.
  */
 export function midTruncate(path: string, maxChars: number): string {
-  const huruf = Array.from(path);
+  if (!Number.isFinite(maxChars)) return path;
+  const huruf = karakter(path);
   if (huruf.length <= maxChars) return path;
-  const sisa = Math.max(maxChars - 1, 2); // satu tempat untuk "…"
-  const awal = Math.max(1, Math.floor(sisa * 0.4));
-  const akhir = Math.max(1, sisa - awal);
-  return huruf.slice(0, awal).join("") + "…" + huruf.slice(huruf.length - akhir).join("");
+  const sisa = Math.max(Math.floor(maxChars) - 1, 0); // satu tempat untuk "…"
+  const awal = Math.floor(sisa * 0.4);
+  const akhir = sisa - awal;
+  return huruf.slice(0, awal).join("") + "…" + (akhir > 0 ? huruf.slice(huruf.length - akhir).join("") : "");
 }
 
 const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
@@ -67,6 +80,7 @@ function tanggal(d: Date): string {
  * Hari dihitung menurut kalender lokal. Tanggal di masa depan (jam komputer maju) ditulis lengkap.
  */
 export function relTime(epochSec: number, now: number): string {
+  if (!Number.isFinite(epochSec) || !Number.isFinite(now)) return NA;
   const d = new Date(epochSec * 1000);
   const n = new Date(now * 1000);
   const hari = Math.round(

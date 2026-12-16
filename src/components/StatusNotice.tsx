@@ -17,10 +17,10 @@ export function StatusNotice() {
       </Notice>
     );
   }
-  if (!status && galat) {
+  if (galat) {
     return (
       <Notice tone="error" title="Status aplikasi tidak terbaca">
-        Lega tidak bisa memastikan Riwayat siap, jadi operasi berkas mungkin ditolak. {galat.pesan}
+        {status ? "Lega tidak bisa memperbarui status Riwayat, jadi keadaan terakhir yang terlihat mungkin sudah berubah." : "Lega tidak bisa memastikan Riwayat siap, jadi operasi berkas mungkin ditolak."} {galat.pesan}
       </Notice>
     );
   }

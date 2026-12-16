@@ -1,25 +1,27 @@
 /** State aplikasi (zustand): layar aktif, drive, status backend, toast, dan permintaan pindai dari toolbar. */
 import { create } from "zustand";
-import { api, on, toAppError } from "./api";
+import { api, on, setErrorHook, toAppError } from "./api";
+import { bytesOrNA } from "./format";
 import type { AppError, DriveDto, Status } from "./types";
 
 export type Screen = "peta" | "besar" | "duplikat" | "rapikan" | "riwayat";
 
 export type ToastTone = "success" | "info" | "error";
+
+/** Toast biasa. Angka besar "dibebaskan" tidak bisa dibuat dari sini: pakai `notify.dibebaskan`. */
 export interface ToastInput {
   tone?: ToastTone;
-  /** Angka besar berwarna positif, mis. "4,2 GB" untuk "dibebaskan" (R-30). */
-  figure?: string;
   message: string;
   detail?: string;
-  actionLabel?: string;
-  onAction?: () => void;
+  action?: { label: string; onClick: () => void };
   /** Milidetik sebelum hilang sendiri. 0 = tetap sampai ditutup. Bawaan 8000 (galat: tetap). */
   duration?: number;
 }
 export interface ToastItem extends ToastInput {
   id: string;
   tone: ToastTone;
+  /** Hanya diisi `notify.dibebaskan`: angka hijau besar. */
+  figure?: string;
 }
 
 export interface ScanRequest {
@@ -34,9 +36,11 @@ interface AppState {
 
   drives: DriveDto[] | null;
   drivesError: AppError | null;
-  /** Root drive yang dipilih di toolbar, mis. `C:\`. */
+  /** Root drive yang dipilih (sisi kiri dan toolbar memakai nilai yang sama), mis. `C:\`. Tidak pernah berpindah sendiri. */
   selectedDrive: string | null;
   selectDrive: (root: string | null) => void;
+  /** Mengganti daftar drive dan, bila belum ada pilihan, memilih drive siap pertama (sekali). */
+  applyDrives: (drives: DriveDto[]) => void;
   loadDrives: () => Promise<void>;
   refreshDrives: () => Promise<void>;
 
@@ -68,9 +72,14 @@ export const useApp = create<AppState>((set, get) => ({
   drivesError: null,
   selectedDrive: null,
   selectDrive: (selectedDrive) => set({ selectedDrive }),
+  applyDrives: (drives) => {
+    const s = get();
+    const pilih = s.selectedDrive ?? drives.find((d) => d.status === "siap")?.root ?? null;
+    set({ drives, drivesError: null, selectedDrive: pilih });
+  },
   loadDrives: async () => {
     try {
-      set({ drives: await api.listDrives(), drivesError: null });
+      get().applyDrives(await api.listDrives());
     } catch (e) {
       set({ drivesError: toAppError(e) });
     }
@@ -78,7 +87,7 @@ export const useApp = create<AppState>((set, get) => ({
   refreshDrives: async () => {
     try {
       const drives = await api.refreshDrives();
-      if (Array.isArray(drives)) set({ drives, drivesError: null });
+      if (Array.isArray(drives)) get().applyDrives(drives);
     } catch (e) {
       set({ drivesError: toAppError(e) });
     }
@@ -105,8 +114,13 @@ export const useApp = create<AppState>((set, get) => ({
 
   toasts: [],
   pushToast: (t) => {
+    // "dibebaskan" hanya boleh untuk Recycle Bin/karantina yang sudah dikosongkan (R-30), dan itu tidak bisa diurungkan.
+    if (/dibebaskan/i.test(t.message) || /dibebaskan/i.test(t.detail ?? "")) {
+      throw new Error('Kata "dibebaskan" hanya lewat notify.dibebaskan (R-30): tidak ada yang bisa diurungkan.');
+    }
     const id = `toast-${++nomorToast}`;
-    set({ toasts: [...get().toasts, { ...t, id, tone: t.tone ?? "success" }] });
+    const { tone, message, detail, action, duration } = t; // `figure` dan sisa bidang liar dibuang
+    set({ toasts: [...get().toasts, { id, tone: tone ?? "success", message, detail, action, duration }] });
     return id;
   },
   dismissToast: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
@@ -115,18 +129,63 @@ export const useApp = create<AppState>((set, get) => ({
   requestScan: (path) => set({ scanRequest: { path, seq: ++nomorPindai } }),
 }));
 
-/** Pilihan drive di toolbar: yang dipilih bila masih siap, jika tidak drive siap pertama. */
-export function effectiveDrive(drives: DriveDto[] | null, selected: string | null): DriveDto | null {
-  if (!drives) return null;
-  const pilih = drives.find((d) => d.root === selected && d.status === "siap");
-  return pilih ?? drives.find((d) => d.status === "siap") ?? null;
+/**
+ * Toast bermakna (R-30). Kedua bentuk dipisah supaya tidak bisa tercampur:
+ * - `dipindahkan`: "N GB dipindahkan ke Recycle Bin" dengan Urungkan, tanpa kata "dibebaskan".
+ * - `dibebaskan`: angka hijau setelah Recycle Bin/karantina dikosongkan; tanpa Urungkan karena tidak bisa diurungkan.
+ */
+export const notify = {
+  dipindahkan(a: { bytes: number | null; items: number; onUndo: () => void; duration?: number }): string {
+    const apa = a.bytes == null ? `${a.items} item` : bytesOrNA(a.bytes);
+    return useApp.getState().pushToast({
+      message: `${apa} dipindahkan ke Recycle Bin`,
+      detail: a.bytes == null ? undefined : `${a.items} item`,
+      action: { label: "Urungkan", onClick: a.onUndo },
+      duration: a.duration ?? 10_000,
+    });
+  },
+  dibebaskan(a: { freed: number | null; detail?: string; duration?: number }): string {
+    const id = `toast-${++nomorToast}`;
+    const dasar = { id, tone: "success" as const, duration: a.duration ?? 10_000 };
+    const item: ToastItem =
+      a.freed == null
+        ? { ...dasar, message: "Recycle Bin dikosongkan. Ruang yang dibebaskan Tidak tersedia.", detail: a.detail }
+        : { ...dasar, figure: bytesOrNA(a.freed), message: "dibebaskan", detail: a.detail };
+    useApp.setState({ toasts: [...useApp.getState().toasts, item] });
+    return id;
+  },
+};
+
+/** Drive yang dipilih sesuai daftar sekarang: `drive` null bila sudah dicabut. Tidak pernah memilihkan drive lain. */
+export function selectedDriveOf(drives: DriveDto[] | null, selected: string | null): { root: string | null; drive: DriveDto | null } {
+  if (!selected) return { root: null, drive: null };
+  return { root: selected, drive: drives?.find((d) => d.root === selected) ?? null };
 }
 
-/** Memuat daftar drive, status, dan jumlah Riwayat, lalu mengikuti `drives://changed`. Mengembalikan fungsi pelepas. */
+export function useSelectedDrive(): { root: string | null; drive: DriveDto | null } {
+  const drives = useApp((s) => s.drives);
+  const selected = useApp((s) => s.selectedDrive);
+  return selectedDriveOf(drives, selected);
+}
+
+/**
+ * Memuat daftar drive, status, dan jumlah Riwayat, lalu mengikuti `drives://changed`. Status dibaca ulang saat
+ * sebuah perintah gagal dengan galat Riwayat dan saat jendela mendapat fokus. Mengembalikan fungsi pelepas.
+ */
 export function startAppSync(): () => void {
   const s = useApp.getState();
   void s.loadDrives();
   void s.loadStatus();
   void s.loadHistoryCount();
-  return on("drives://changed", (drives) => useApp.setState({ drives, drivesError: null }));
+  const lepasEvent = on("drives://changed", (drives) => useApp.getState().applyDrives(drives));
+  setErrorHook((e) => {
+    if (e.kode.startsWith("riwayat_")) void useApp.getState().loadStatus();
+  });
+  const saatFokus = () => void useApp.getState().loadStatus();
+  window.addEventListener("focus", saatFokus);
+  return () => {
+    lepasEvent();
+    setErrorHook(null);
+    window.removeEventListener("focus", saatFokus);
+  };
 }

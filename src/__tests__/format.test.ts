@@ -10,7 +10,12 @@ describe("format", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(1536)).toBe("1,5 KB");
-    expect(formatBytes(1024 ** 4 * 2)).toBe("2,0 TB");
+    // Ukuran bulat tanpa ",0" (SPEC R-U2, disetujui pemilik).
+    expect(formatBytes(270 * 1024 ** 3)).toBe("270 GB");
+    expect(formatBytes(1024 ** 2)).toBe("1 MB");
+    expect(formatBytes(1024 ** 2 * 1.04)).toBe("1 MB"); // 1,04 dibulatkan ke 1,0 lalu ditulis 1
+    expect(formatBytes(1024 ** 2 * 1.06)).toBe("1,1 MB");
+    expect(formatBytes(1024 ** 4 * 2)).toBe("2 TB");
     expect(formatCount(412380)).toBe("412.380");
     expect(formatCount(1204)).toBe("1.204");
     expect(formatCount(7)).toBe("7");
@@ -27,9 +32,9 @@ describe("format", () => {
   });
 
   it("ru2_ac21_pembulatan_tidak_menghasilkan_1024_dalam_satuan_lama", () => {
-    expect(formatBytes(1024 * 1024 - 1)).toBe("1,0 MB");
+    expect(formatBytes(1024 * 1024 - 1)).toBe("1 MB");
     expect(formatBytes(1023)).toBe("1.023 B");
-    expect(formatBytes(1024 ** 3 * 1023.97)).toBe("1,0 TB");
+    expect(formatBytes(1024 ** 3 * 1023.97)).toBe("1 TB");
   });
 
   it("ru2_ac21_path_unicode_tidak_terbelah_di_tengah_karakter", () => {
@@ -61,6 +66,33 @@ describe("format", () => {
     expect(countOrNA(null)).toBe("Tidak tersedia");
     expect(relTimeOrNA(null, 1)).toBe("Tidak tersedia");
     expect(formatBytes(Number.NaN)).toBe("Tidak tersedia");
+  });
+
+  it("ru2_ru5_tepi_relTime_dan_midTruncate", () => {
+    const now = t(2026, 12, 16, 15);
+    expect(relTime(Number.NaN, now)).toBe("Tidak tersedia");
+    expect(relTime(Infinity, now)).toBe("Tidak tersedia");
+    expect(relTime(t(2026, 12, 16, 1), Number.NaN)).toBe("Tidak tersedia");
+    expect(relTimeOrNA(Number.NaN, now)).toBe("Tidak tersedia");
+    // Gabungan emoji (ZWJ), bendera, dan tanda gabung dihitung satu karakter dan tidak terbelah.
+    const keluarga = "👨‍👩‍👧‍👦";
+    const bendera = "🇮🇩";
+    const e = "e\u0301"; // e + tanda aksen
+    const p = `D:\\${keluarga.repeat(10)}\\${bendera.repeat(6)}\\${e.repeat(10)}\\akhir.txt`;
+    const s = midTruncate(p, 20);
+    const seg = Array.from(new Intl.Segmenter("id", { granularity: "grapheme" }).segment(s), (x) => x.segment);
+    expect(seg.length).toBeLessThanOrEqual(20);
+    expect(s.endsWith("akhir.txt")).toBe(true);
+    expect(s.startsWith("D:\\")).toBe(true);
+    expect(s).not.toMatch(/\u200d$|^\u200d|\u200d…|…\u200d/); // ZWJ tidak menggantung di sambungan
+    for (const g of seg) expect(["…", ...Array.from(g)].length).toBeGreaterThan(0);
+    // Setiap keluarga utuh (7 titik kode) atau tidak ada sama sekali.
+    const sisaKeluarga = s.replace(new RegExp(keluarga, "gu"), "");
+    expect(sisaKeluarga).not.toMatch(/[\u{1F468}\u{1F469}\u{1F467}\u{1F466}]/u);
+    const sisaE = s.replace(new RegExp(e, "gu"), "");
+    expect(sisaE).not.toMatch(/\u0301/);
+    expect(midTruncate("abc", 0)).toBe("…");
+    expect(midTruncate("abc", Number.NaN)).toBe("abc");
   });
 
   it("ru2_formatClock_mm_ss", () => {

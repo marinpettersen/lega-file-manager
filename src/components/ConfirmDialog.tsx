@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, Trash2, type LucideIcon } from "lucide-react";
+import { Check, Trash2, TriangleAlert, type LucideIcon } from "lucide-react";
 import { toAppError } from "../lib/api";
-import { formatCount } from "../lib/format";
+import { bytesOrNA, countOrNA, formatCount, NA } from "../lib/format";
 import { isKeyHeld } from "../lib/shortcuts";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
@@ -25,6 +25,11 @@ export interface ConfirmDialogProps {
   paths?: string[];
   /** Catatan bertanda centang di bawah daftar, mis. "Satu salinan di setiap grup tetap disimpan". */
   note?: ReactNode;
+  /**
+   * Penghapusan permanen (Kosongkan Recycle Bin/karantina, R-31). Kalimat ringkasan dan catatan peringatan disusun di
+   * sini supaya sama di semua tempat: permanen, ukuran, jumlah item, dan "Tidak tersedia" bila tidak diketahui.
+   */
+  permanent?: { scope: string; size: number | null; count: number | null; extra?: string };
   confirmLabel: string;
   cancelLabel?: string;
   /** `danger` (bawaan): tombol merah penuh, satu-satunya di aplikasi (R-29). `primary` untuk konfirmasi biasa. */
@@ -42,7 +47,13 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
   return props.open ? <Isi {...props} /> : null;
 }
 
-function Isi({ onClose, onConfirm, title, summary, paths, note, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children }: ConfirmDialogProps) {
+/** Kalimat ringkasan R-31: permanen, ukuran, dan jumlah item (angka yang tidak diketahui ditulis "Tidak tersedia", bukan 0). */
+export function ringkasPermanen(p: { scope: string; size: number | null; count: number | null; extra?: string }): string {
+  const jumlah = p.count == null ? `jumlah item ${NA}` : `${countOrNA(p.count)} item`;
+  return `Langkah ini permanen dan tidak bisa diurungkan. Isi ${p.scope} akan dihapus selamanya: ukuran ${bytesOrNA(p.size)}, ${jumlah}.${p.extra ? ` ${p.extra}` : ""}`;
+}
+
+function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, permanent, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children }: ConfirmDialogProps) {
   const idJudul = useId();
   const idUraian = useId();
   const [sibuk, setSibuk] = useState(false);
@@ -88,13 +99,14 @@ function Isi({ onClose, onConfirm, title, summary, paths, note, confirmLabel, ca
     void konfirmasi();
   }
 
+  const summary = permanent ? ringkasPermanen(permanent) : ringkasan;
   const tampil = paths?.slice(0, MAKS_PATH) ?? [];
   const sisa = (paths?.length ?? 0) - tampil.length;
 
   return (
     <Dialog open labelledBy={idJudul} describedBy={summary ? idUraian : undefined} role="alertdialog" dismissible={!sibuk} onClose={onClose} onPanelKeyDown={onPanelKeyDown}>
       <div className="flex items-center gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-raised text-neg">
+        <span className={`flex size-10 shrink-0 items-center justify-center rounded-full bg-raised ${tone === "danger" ? "text-neg" : "text-sec"}`}>
           <Ikon aria-hidden="true" size={20} />
         </span>
         <h2 id={idJudul} className="text-panel font-semibold text-text">{title}</h2>
@@ -117,7 +129,13 @@ function Isi({ onClose, onConfirm, title, summary, paths, note, confirmLabel, ca
           {note}
         </p>
       ) : null}
-      {galat ? <p role="alert" className="mt-4 text-small text-neg">{galat}</p> : null}
+      {permanent ? (
+        <p data-catatan="permanen" className="mt-4 flex items-center gap-2 text-small text-sec">
+          <TriangleAlert aria-hidden="true" size={16} className="shrink-0 text-warn" />
+          Entri Riwayat terkait menjadi tidak bisa diurungkan.
+        </p>
+      ) : null}
+      {galat ? <p role="alert" className="mt-4 text-small text-warn">{galat}</p> : null}
       <div className="mt-6 flex justify-end gap-2">
         <Button kind="secondary" keycap="Esc" onClick={onClose} disabled={sibuk}>{cancelLabel}</Button>
         <Button kind={tone === "danger" ? "danger" : "primary"} icon={tone === "danger" ? Trash2 : undefined} loading={sibuk} onClick={() => void konfirmasi()}>{confirmLabel}</Button>

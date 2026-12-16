@@ -41,11 +41,25 @@ export function toAppError(e: unknown): AppError {
 /** Apakah galat ini punya kode tertentu (mis. `perlu_konfirmasi`)? */
 export const isErrorKode = (e: unknown, kode: string): boolean => toAppError(e).kode === kode;
 
+type PengaitGalat = (e: AppError) => void;
+let pengaitGalat: PengaitGalat | null = null;
+
+/** Mendaftarkan satu pemantau semua galat perintah (mis. store membaca ulang status saat galat Riwayat). `null` mencabut. */
+export function setErrorHook(fn: PengaitGalat | null): void {
+  pengaitGalat = fn;
+}
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
-    throw new LegaError(toAppError(e));
+    const galat = new LegaError(toAppError(e));
+    try {
+      pengaitGalat?.({ kode: galat.kode, pesan: galat.pesan });
+    } catch {
+      /* pemantau tidak boleh menutupi galat aslinya */
+    }
+    throw galat;
   }
 }
 

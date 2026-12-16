@@ -20,6 +20,11 @@ const PENDING: &[(&str, &str)] = &[
 /// boleh juga ada di `PENDING`), tetapi sebagian pekerjaannya ada di UI. Daftar ini dicetak oleh test
 /// `spec_trace_sebagian_dicetak_dan_valid` agar tetap terlihat. Hapus entri bila bagian itu selesai.
 const SEBAGIAN: &[(&str, &str, &str)] = &[
+    ("R-1", "sisi kiri menampilkan huruf, label, total, dan ruang kosong per drive (teruji); jenis dan filesystem baru di tooltip kartu; pembaruan lewat `drives://changed` belum diuji dari ujung ke ujung", "Tugas 16"),
+    ("R-5", "layar Memindai (jumlah file, byte, waktu, path berjalan, Meter tidak menentu untuk folder, Batalkan dan Esc); komponen Meter dan useShortcut sudah ada", "Tugas 17"),
+    ("R-28", "ConfirmDialog menampilkan paling banyak 5 path dan \"dan N lainnya\" (teruji); jumlah file dan total ukuran di ringkasan disusun oleh layar yang memanggilnya", "Tugas 16 sampai 18"),
+    ("R-31", "dialog permanen untuk Recycle Bin dari sisi kiri teruji (ringkasan, ukuran, jumlah, \"Tidak tersedia\"); \"Kosongkan karantina\" dari Riwayat belum ada", "Tugas 19"),
+    ("R-31a", "ukuran dan jumlah item Recycle Bin per drive dan tombol Kosongkan di sisi kiri teruji; tombol di kepala Riwayat belum ada", "Tugas 19"),
     ("R-30", "toast \"N GB dipindahkan ke Recycle Bin\" dengan tombol Urungkan, dan angka Peta Disk yang bergerak di layar (backend memperbarui pohon tanpa pindai ulang dan melaporkan root yang perlu dipindai ulang)", "Tugas 16 dan 18"),
     ("R-35", "pintasan Ctrl+Z dan konfirmasi singkat (backend: `undo(None)` memilih entri terbaru yang masih bisa diurungkan)", "Tugas 18"),
     ("R-38", "tombol Buka dan Buka di Explorer di UI; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`)", "Tugas 16 sampai 19"),

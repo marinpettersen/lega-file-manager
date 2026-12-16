@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 describe("api", () => {
-  it("r1_perintah_memakai_nama_snake_case_dan_argumen_apa_adanya", async () => {
+  it("api_perintah_memakai_nama_snake_case_dan_argumen_apa_adanya", async () => {
     const dicatat: [string, unknown][] = [];
     mockIPC((cmd, args) => {
       dicatat.push([cmd, args]);
@@ -28,7 +28,7 @@ describe("api", () => {
     expect(dicatat[5][1]).toEqual({ paths: ["D:\\a b\\é.txt"] });
   });
 
-  it("r1_semua_perintah_kontrak_punya_pembungkus", () => {
+  it("api_semua_perintah_kontrak_punya_pembungkus", () => {
     const kontrak = [
       "listDrives", "refreshDrives", "startScan", "cancelScan", "listScans", "viewChildren", "topFiles", "startDupes", "pauseDupes",
       "cancelDupes", "dupGroups", "deleteDuplicates", "search", "startArchiveSearch", "cancelArchiveSearch", "planMove", "moveItems",
@@ -38,7 +38,7 @@ describe("api", () => {
     expect(Object.keys(api).sort()).toEqual([...kontrak].sort());
   });
 
-  it("r33_galat_perintah_menjadi_kode_dan_pesan_bertipe", async () => {
+  it("api_galat_perintah_menjadi_kode_dan_pesan_bertipe", async () => {
     mockIPC(() => {
       throw { kode: "terlindungi", pesan: "Area terlindungi." };
     });
@@ -49,7 +49,7 @@ describe("api", () => {
     expect(galat.message).toBe("Area terlindungi.");
   });
 
-  it("r33_toAppError_menormalkan_bentuk_galat_lain", () => {
+  it("api_toAppError_menormalkan_bentuk_galat_lain", () => {
     expect(toAppError("rusak")).toEqual({ kode: "gagal", pesan: "rusak" });
     expect(toAppError(new Error("x"))).toEqual({ kode: "gagal", pesan: "x" });
     expect(toAppError({ kode: "os", pesan: "y" })).toEqual({ kode: "os", pesan: "y" });
@@ -57,7 +57,7 @@ describe("api", () => {
     expect(toAppError(undefined).pesan).toMatch(/Tidak tersedia|kesalahan/i);
   });
 
-  it("r5_event_diterima_dan_berhenti_setelah_dilepas_walau_dilepas_sebelum_siap", async () => {
+  it("api_event_diterima_dan_berhenti_setelah_dilepas_walau_dilepas_sebelum_siap", async () => {
     mockIPC(() => null, { shouldMockEvents: true });
     const a = vi.fn();
     const b = vi.fn();
@@ -74,7 +74,7 @@ describe("api", () => {
     expect(a).toHaveBeenCalledTimes(1);
   });
 
-  it("r5_pelacak_pekerjaan_mengabaikan_id_lama_dan_menampung_event_yang_datang_lebih_dulu", async () => {
+  it("api_pelacak_pekerjaan_mengabaikan_id_lama_dan_menampung_event_yang_datang_lebih_dulu", async () => {
     const terima: number[] = [];
     const t = createJobTracker<{ id: number; n: number }>((e) => terima.push(e.n));
     t.feed({ id: 1, n: 1 }); // tak ada pekerjaan: diabaikan
@@ -96,7 +96,7 @@ describe("api", () => {
     expect(terima).toEqual([2, 3]);
   });
 
-  it("r5_pelacak_pekerjaan_gagal_mulai_membersihkan_antrean", async () => {
+  it("api_pelacak_pekerjaan_gagal_mulai_membersihkan_antrean", async () => {
     const terima: number[] = [];
     const t = createJobTracker<{ id: number }>((e) => terima.push(e.id));
     const p = t.begin(Promise.reject({ kode: "pindai_berjalan", pesan: "Sedang memindai." }));
@@ -106,14 +106,14 @@ describe("api", () => {
     expect(terima).toEqual([]);
   });
 
-  it("r37_foto_pdf_video_audio_dimuat_lewat_skema_lega", () => {
+  it("api_foto_pdf_video_audio_dimuat_lewat_skema_lega", () => {
     mockConvertFileSrc("windows");
     const u = fileSrc("D:\\Foto Liburan 📷\\é.jpg");
     expect(u).toMatch(/^http:\/\/lega\.localhost\//);
     expect(u).toContain(encodeURIComponent("D:\\Foto Liburan 📷\\é.jpg"));
   });
 
-  it("r37_isi_arsip_inline_jadi_blob_url_yang_dicabut_setelah_dipakai", async () => {
+  it("api_isi_arsip_inline_jadi_blob_url_yang_dicabut_setelah_dipakai", async () => {
     const dibuat: Blob[] = [];
     const dicabut: string[] = [];
     (URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn((b: Blob) => {

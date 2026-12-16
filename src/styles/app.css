@@ -8,6 +8,9 @@
 
 /* Warna, tipografi, dan sudut tema Tailwind dipetakan ke token (R-U1 sampai R-U3). */
 @theme inline {
+  /* Palet bawaan Tailwind dimatikan: hanya token Lega yang ada, jadi kelas warna palet bawaan tidak menghasilkan gaya (R-U1). */
+  --color-*: initial;
+
   --color-bg: var(--bg);
   --color-side: var(--side);
   --color-card: var(--card);
@@ -73,6 +76,13 @@ body {
   line-height: 20px;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Tebal maksimal 600 (R-U2): b, strong, dan th tidak boleh jatuh ke 700 bawaan browser. */
+b,
+strong,
+th {
+  font-weight: 600;
 }
 
 /* Cincin fokus selalu terlihat untuk navigasi keyboard (kontras 3:1 terhadap semua permukaan). */

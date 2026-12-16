@@ -6,7 +6,7 @@ export function Toolbar({ children }: { children?: ReactNode }) {
   return (
     <>
       <div className="flex items-center gap-3">
-        <span aria-hidden="true" className="grid size-6 place-items-center rounded-md bg-accent text-on-accent">
+        <span aria-hidden="true" className="grid size-6 place-items-center rounded-control bg-accent text-on-accent">
           <HardDrive size={14} />
         </span>
         <span className="text-panel font-semibold text-text">Lega</span>

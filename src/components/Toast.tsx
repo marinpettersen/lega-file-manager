@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { CircleCheck, CircleAlert, Info, X } from "lucide-react";
 import { useApp, type ToastItem } from "../lib/store";
 import { cx } from "../lib/cx";
@@ -8,7 +9,7 @@ import { Num } from "./Num";
 const DURASI_BAWAAN = 8000;
 
 const IKON = { success: CircleCheck, info: Info, error: CircleAlert } as const;
-const IKON_WARNA = { success: "text-pos-ink", info: "text-sec", error: "text-neg" } as const;
+const IKON_WARNA = { success: "text-pos-ink", info: "text-sec", error: "text-warn" } as const;
 
 function Kartu({ t }: { t: ToastItem }) {
   const dismiss = useApp((s) => s.dismissToast);
@@ -38,15 +39,15 @@ function Kartu({ t }: { t: ToastItem }) {
         </p>
         {t.detail ? <p className="text-meta text-sec">{t.detail}</p> : null}
       </div>
-      {t.actionLabel ? (
+      {t.action ? (
         <Button
           size="sm"
           onClick={() => {
-            t.onAction?.();
+            t.action?.onClick();
             dismiss(t.id);
           }}
         >
-          {t.actionLabel}
+          {t.action.label}
         </Button>
       ) : null}
       {durasi === 0 ? (
@@ -60,16 +61,18 @@ function Kartu({ t }: { t: ToastItem }) {
 
 /**
  * Tempat toast. Wilayah `aria-live="polite"` selalu ada di DOM sebelum toast pertama supaya pembaca layar
- * mengumumkan isinya; toast galat memakai `role="alert"` tersendiri. Pasang satu kali di App.
+ * mengumumkan isinya; toast galat memakai `role="alert"` tersendiri. Dirender langsung di `body`, di luar `#root`,
+ * supaya tetap diumumkan (tidak ikut `inert`) selagi dialog terbuka atau menutup. Pasang satu kali di App.
  */
 export function ToastHost() {
   const toasts = useApp((s) => s.toasts);
-  return (
-    <div className="pointer-events-none fixed right-6 bottom-20 z-40 flex w-[420px] max-w-[calc(100%-48px)] flex-col items-end gap-2">
+  return createPortal(
+    <div data-toast-host className="pointer-events-none fixed right-6 bottom-20 z-[60] flex w-[420px] max-w-[calc(100%-48px)] flex-col items-end gap-2">
       <div role="status" aria-live="polite" className="flex w-full flex-col items-end gap-2">
         {toasts.filter((t) => t.tone !== "error").map((t) => <Kartu key={t.id} t={t} />)}
       </div>
       {toasts.filter((t) => t.tone === "error").map((t) => <Kartu key={t.id} t={t} />)}
-    </div>
+    </div>,
+    document.body,
   );
 }

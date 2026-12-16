@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { Button } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
@@ -11,7 +12,8 @@ import { PathText } from "../components/PathText";
 import { ToastHost } from "../components/Toast";
 import { BottomBar, Shell } from "../components/Shell";
 import { Notice } from "../components/Notice";
-import { useApp } from "../lib/store";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { notify, useApp } from "../lib/store";
 
 describe("Button", () => {
   it("ru3_ru6_tombol_membawa_ikon_dan_keycap_dan_tinggi_kontrol_36", () => {
@@ -71,7 +73,7 @@ describe("kontrol formulir", () => {
     expect(ubah).toHaveBeenCalledWith(true);
   });
 
-  it("r5_meter_menentu_dan_tidak_menentu", () => {
+  it("meter_menentu_dan_tidak_menentu", () => {
     const { rerender } = render(<Meter label="Memindai" value={0.41} />);
     const m = screen.getByRole("progressbar", { name: "Memindai" });
     expect(m).toHaveAttribute("aria-valuenow", "41");
@@ -118,45 +120,99 @@ describe("Toast", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it("r30_ac17b_wilayah_aria_live_polite_ada_sebelum_toast_pertama_dan_angka_besar_hijau", () => {
+  it("r30_wilayah_aria_live_polite_ada_sebelum_toast_pertama_dan_angka_dibebaskan_hijau_tanpa_urungkan", () => {
     render(<ToastHost />);
     const wilayah = screen.getByRole("status");
     expect(wilayah).toHaveAttribute("aria-live", "polite");
-    expect(within(wilayah).queryByText(/dipindahkan/)).toBeNull();
-    const urungkan = vi.fn();
-    act(() => {
-      useApp.getState().pushToast({ figure: "4,2 GB", message: "dibebaskan", detail: "3 file dipindahkan ke Recycle Bin", actionLabel: "Urungkan", onAction: urungkan });
-    });
+    act(() => void notify.dibebaskan({ freed: 4_509_715_660, detail: "Recycle Bin drive C: dikosongkan" }));
     expect(within(wilayah).getByText("4,2 GB").className).toMatch(/text-pos/);
-    expect(within(wilayah).getByText("3 file dipindahkan ke Recycle Bin")).toBeInTheDocument();
+    expect(within(wilayah).getByText("dibebaskan", { exact: false })).toBeInTheDocument();
+    // Angka "dibebaskan" datang dari Recycle Bin yang sudah kosong: tidak ada yang bisa diurungkan.
+    expect(within(wilayah).queryByRole("button", { name: "Urungkan" })).toBeNull();
+  });
+
+  it("r30_pindah_ke_recycle_bin_berbunyi_dipindahkan_dengan_urungkan_dan_tanpa_kata_dibebaskan", () => {
+    render(<ToastHost />);
+    const urungkan = vi.fn();
+    act(() => void notify.dipindahkan({ bytes: 4_509_715_660, items: 3, onUndo: urungkan }));
+    const wilayah = screen.getByRole("status");
+    expect(wilayah).toHaveTextContent("4,2 GB dipindahkan ke Recycle Bin");
+    expect(wilayah).not.toHaveTextContent(/dibebaskan/i);
+    expect(wilayah.querySelector(".text-pos")).toBeNull(); // bukan angka hijau
     fireEvent.click(within(wilayah).getByRole("button", { name: "Urungkan" }));
     expect(urungkan).toHaveBeenCalledTimes(1);
     expect(useApp.getState().toasts).toHaveLength(0);
   });
 
-  it("r30_toast_hilang_sendiri_dan_jeda_saat_kursor_di_atasnya", () => {
-    render(<ToastHost />);
-    act(() => void useApp.getState().pushToast({ message: "4,2 GB dipindahkan ke Recycle Bin", duration: 5000 }));
-    const t = screen.getByText("4,2 GB dipindahkan ke Recycle Bin");
-    fireEvent.mouseEnter(t.closest("[data-toast]")!);
-    act(() => void vi.advanceTimersByTime(60_000));
-    expect(screen.queryByText("4,2 GB dipindahkan ke Recycle Bin")).not.toBeNull();
-    fireEvent.mouseLeave(t.closest("[data-toast]")!);
-    act(() => void vi.advanceTimersByTime(5100));
-    expect(screen.queryByText("4,2 GB dipindahkan ke Recycle Bin")).toBeNull();
+  it("r30_ukuran_tidak_diketahui_tidak_pernah_ditulis_nol_dan_api_mencegah_campuran", () => {
+    act(() => void notify.dipindahkan({ bytes: null, items: 3, onUndo: () => {} }));
+    expect(useApp.getState().toasts[0].message).toBe("3 item dipindahkan ke Recycle Bin");
+    act(() => void notify.dibebaskan({ freed: null }));
+    expect(useApp.getState().toasts[1].message).toBe("Recycle Bin dikosongkan. Ruang yang dibebaskan Tidak tersedia.");
+    expect(useApp.getState().toasts[1].figure).toBeUndefined();
+    // "dibebaskan" hanya lewat notify.dibebaskan (tanpa tombol Urungkan).
+    expect(() => useApp.getState().pushToast({ message: "4,2 GB dibebaskan", action: { label: "Urungkan", onClick: () => {} } })).toThrow(/dibebaskan/);
+    expect(() => useApp.getState().pushToast({ message: "Ruang dibebaskan" })).toThrow();
+    // @ts-expect-error angka besar hanya lewat notify.dibebaskan
+    expect(() => useApp.getState().pushToast({ message: "x", figure: "4,2 GB" })).not.toThrow();
+    expect(useApp.getState().toasts.slice(-1)[0].figure).toBeUndefined(); // diabaikan
+    // @ts-expect-error notify.dibebaskan tidak menerima aksi urungkan
+    act(() => void notify.dibebaskan({ freed: 1, onUndo: () => {} }));
+    expect(useApp.getState().toasts.slice(-1)[0].action).toBeUndefined();
   });
 
-  it("r30_toast_galat_memakai_peran_alert_dan_ada_tombol_tutup", () => {
+  it("r30_toast_hilang_sendiri_dan_jeda_saat_kursor_di_atasnya", () => {
+    render(<ToastHost />);
+    act(() => void useApp.getState().pushToast({ message: "Folder dipilih.", duration: 5000 }));
+    const t = screen.getByText("Folder dipilih.");
+    fireEvent.mouseEnter(t.closest("[data-toast]")!);
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(screen.queryByText("Folder dipilih.")).not.toBeNull();
+    fireEvent.mouseLeave(t.closest("[data-toast]")!);
+    act(() => void vi.advanceTimersByTime(5100));
+    expect(screen.queryByText("Folder dipilih.")).toBeNull();
+  });
+
+  it("toast_galat_memakai_peran_alert_token_peringatan_bukan_merah_dan_tombol_tutup", () => {
     render(<ToastHost />);
     act(() => void useApp.getState().pushToast({ tone: "error", message: "Gagal mengosongkan.", duration: 0 }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Gagal mengosongkan.");
+    const a = screen.getByRole("alert");
+    expect(a).toHaveTextContent("Gagal mengosongkan.");
+    expect(a.querySelector("svg")!.getAttribute("class")).toMatch(/text-warn/);
+    expect(a.innerHTML).not.toMatch(/neg/);
     fireEvent.click(screen.getByRole("button", { name: "Tutup" }));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("toast_tetap_diumumkan_saat_dialog_terbuka_karena_berada_di_luar_latar_inert", () => {
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+    function Layar() {
+      const [buka, setBuka] = useState(true);
+      return (
+        <>
+          <ConfirmDialog open={buka} onClose={() => setBuka(false)} onConfirm={() => {}} title="Hapus?" confirmLabel="Pindahkan ke Recycle Bin" />
+          <ToastHost />
+        </>
+      );
+    }
+    render(<Layar />, { container: root });
+    expect(root).toHaveAttribute("inert"); // latar tidak bisa dijangkau
+    const wilayah = screen.getByRole("status");
+    expect(wilayah.closest("[inert]")).toBeNull(); // wilayah toast tidak ikut inert
+    act(() => void notify.dipindahkan({ bytes: 1024, items: 1, onUndo: () => {} }));
+    expect(within(wilayah).getByText(/dipindahkan ke Recycle Bin/)).toBeInTheDocument();
+    expect(wilayah.closest("[inert]")).toBeNull();
+    // Dialog menutup: wilayah yang sama tetap ada (tidak dibuat ulang) dan latar kembali aktif.
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(root).not.toHaveAttribute("inert");
+    expect(screen.getByRole("status")).toBe(wilayah);
   });
 });
 
 describe("Shell", () => {
-  it("r1_shell_menyusun_toolbar_sidebar_isi_bilah_bawah_dan_pemberitahuan", () => {
+  it("shell_menyusun_toolbar_sidebar_isi_bilah_bawah_dan_pemberitahuan", () => {
     render(
       <Shell toolbar={<div>TB</div>} sidebar={<div>SB</div>} bottom={<div>BB</div>} notice={<Notice tone="warn" title="Perhatian">Isi pemberitahuan</Notice>}>
         <p>Isi halaman</p>
@@ -169,7 +225,7 @@ describe("Shell", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Isi pemberitahuan");
   });
 
-  it("r1_bottombar_mengisi_bilah_bawah_shell_lewat_portal_dan_bilah_kosong_disembunyikan", () => {
+  it("bottombar_mengisi_bilah_bawah_shell_lewat_portal_dan_bilah_kosong_disembunyikan", () => {
     render(
       <Shell toolbar={<div>TB</div>} sidebar={<div>SB</div>}>
         <BottomBar left="Proyek Aurora dipilih" right={<button>Aksi</button>} />
@@ -181,7 +237,7 @@ describe("Shell", () => {
     expect(bawah.className).toMatch(/empty:hidden/);
   });
 
-  it("r1_bottombar_di_luar_shell_tidak_merender_apa_pun", () => {
+  it("bottombar_di_luar_shell_tidak_merender_apa_pun", () => {
     const { container } = render(<BottomBar left="x" />);
     expect(container).toBeEmptyDOMElement();
   });

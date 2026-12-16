@@ -32,7 +32,7 @@ use crate::events::{DRIVES_CHANGED, Pemancar};
 pub const TICK_PENUH: u64 = 5;
 pub const JEDA_TICK: Duration = Duration::from_secs(3);
 const TUNGGU_BACA: Duration = Duration::from_secs(5);
-/// Pembacaan poller yang melewati batas ini membuat drive dilaporkan tidak tersedia.
+/// Pembacaan (poller atau gerbang kapasitas) yang melewati batas ini membuat drive dilaporkan tidak tersedia.
 pub const BATAS_MACET: Duration = Duration::from_secs(20);
 /// Pemilik pembacaan milik gerbang kapasitas (bukan poller).
 pub const PEMILIK_GERBANG: u64 = 0;
@@ -312,12 +312,12 @@ impl DrivePoller {
                     }
                     None => {
                         let tidak = match self.registri.pemegang(c) {
-                            // Pembacaan milik insersi ini yang terlalu lama.
-                            Some((p, umur)) if p == ins => umur >= batas,
+                            // Pembacaan insersi ini atau gerbang kapasitas: macet bila terlalu lama. Yang masih muda tidak
+                            // mengubah status.
+                            Some((p, umur)) if p == ins || p == PEMILIK_GERBANG => umur >= batas,
                             // Pembacaan macet milik drive sebelumnya (dicabut lalu huruf dipakai ulang): terkunci.
-                            Some((p, _)) if p != PEMILIK_GERBANG => true,
-                            // Gerbang kapasitas sedang membaca (singkat): tidak mengubah status.
-                            _ => false,
+                            Some(_) => true,
+                            None => false,
                         };
                         let d = k.drives.get_mut(&c).expect("drive ada");
                         if tidak && !d.tidak_tersedia {

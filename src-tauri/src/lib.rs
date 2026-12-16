@@ -81,7 +81,7 @@ pub fn run() {
                 // Selalu menjawab: panik dan kegagalan membangun respons menjadi 500.
                 let r = skema::jawab_aman(|| match app.try_state::<Arc<AppState>>() {
                     Some(st) => skema::layani(&st, &uri_path, range.as_deref()),
-                    None => skema::Respons { status: 503, headers: vec![], body: b"Lega belum siap".to_vec() },
+                    None => skema::belum_siap(),
                 });
                 responder.respond(skema::ke_http(r));
             });

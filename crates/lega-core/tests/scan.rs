@@ -336,3 +336,19 @@ fn r3_placeholder_cloud_dihitung_nol() {
     assert_eq!(ukuran_lokal(ARCHIVE, 5000), 5000);
     assert_eq!(ukuran_lokal(0, 0), 0);
 }
+
+#[test]
+fn r17_rincian_file_membedakan_nama_kedua_hardlink_dari_file_kosong_dan_yang_tak_terbuka() {
+    use lega_core::scan::{IdentitasFile, identitas_file, rincian_file};
+    let dir = tempfile::tempdir().unwrap();
+    let (asli, kembar, kosong) = (dir.path().join("asli.bin"), dir.path().join("kembar.bin"), dir.path().join("kosong.txt"));
+    std::fs::write(&asli, vec![1u8; 5000]).unwrap();
+    std::fs::hard_link(&asli, &kembar).unwrap();
+    std::fs::write(&kosong, b"").unwrap();
+    let a = rincian_file(&asli);
+    assert!(a.id.is_some());
+    assert_eq!((a, a.panjang, a.id), (rincian_file(&kembar), Some(5000), identitas_file(&asli)));
+    assert_eq!(rincian_file(&kosong).panjang, Some(0));
+    assert_ne!(rincian_file(&kosong).id, a.id);
+    assert_eq!(rincian_file(&dir.path().join("tidak-ada")), IdentitasFile::default());
+}

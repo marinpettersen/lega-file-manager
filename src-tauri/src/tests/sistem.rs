@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::palsu::*;
 use crate::commands as c;
-use crate::drives::{DrivePoller, RegistriBaca};
+use crate::drives::{DrivePoller, PEMILIK_GERBANG, RegistriBaca};
 use crate::error::AppError;
 use crate::events::GerbangProgres;
 use crate::state::{GalatJurnal, buka_jurnal};
@@ -13,7 +13,8 @@ use crate::terakhir::Terakhir;
 
 fn tunggu_diam(p: &DrivePoller) {
     let batas = Instant::now() + Duration::from_secs(10);
-    while p.sedang_berjalan() {
+    // Hak baca dilepas sesaat sesudah hasilnya diterapkan.
+    while p.sedang_berjalan() || p.registri().jumlah() > 0 {
         assert!(Instant::now() < batas, "polling tidak selesai");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -129,7 +130,8 @@ fn r1_drive_mati_tidak_menghabiskan_jatah_drive_sehat_dan_dilaporkan_tidak_terse
         assert!(Instant::now() < batas, "C (sehat) harus tetap terbaca walau tiga drive lain mati");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(reg.jumlah(), 3, "satu pembacaan tertahan per huruf yang mati");
+    // Hak baca dilepas sesaat SESUDAH hasilnya diterapkan, jadi ditunggu.
+    tunggu_jumlah_baca(&reg, 3, "satu pembacaan tertahan per huruf yang mati");
     std::thread::sleep(Duration::from_millis(120));
     sumber.daftar.lock().unwrap()[0].free = 77;
     assert!(p.poll_sekali(), "C dibaca ulang walau E, F, G macet");
@@ -196,6 +198,40 @@ fn r1_huruf_yang_dicabut_lalu_dipakai_ulang_tidak_menampilkan_hasil_insersi_lama
     tunggu_diam(&p);
     let d = p.terakhir().unwrap();
     assert_eq!((d[0].status, d[0].free), ("siap", Some(2)));
+}
+
+#[test]
+fn ru5_drive_yang_macet_dibaca_gerbang_kapasitas_tidak_lagi_tampil_siap_dengan_angka_lama() {
+    let em = PemancarPalsu::baru();
+    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 100)], None);
+    let reg = RegistriBaca::baru();
+    let p = DrivePoller::baru(sumber, em.clone(), reg.clone());
+    assert!(p.poll_sekali());
+    tunggu_jumlah_baca(&reg, 0, "pembacaan tidak selesai");
+    assert_eq!(p.terakhir().unwrap()[0].status, "siap");
+    // Gerbang kapasitas memegang huruf ini dan pembacaannya tidak kembali.
+    let tiket = reg.coba('C', PEMILIK_GERBANG).expect("huruf bebas");
+    assert!(!p.poll_sekali());
+    assert_eq!(p.terakhir().unwrap()[0].status, "siap", "pembacaan gerbang yang masih muda tidak mengubah status");
+    p.atur_batas_macet(Duration::ZERO); // berapa pun umurnya kini melewati batas
+    assert!(!p.poll_sekali());
+    let d = p.terakhir().unwrap();
+    assert_eq!(d[0].status, "tidak_tersedia");
+    assert_eq!((d[0].total, d[0].free, d[0].recycle.clone()), (None, None, None), "angka lama tidak boleh tertinggal (R-U5)");
+    assert_eq!(em.ambil("drives://changed").last().unwrap()[0]["status"], "tidak_tersedia", "UI diberi tahu");
+    // Pembacaan gerbang akhirnya kembali: pembacaan poller berikutnya memulihkan drive.
+    drop(tiket);
+    assert!(p.poll_sekali());
+    tunggu_jumlah_baca(&reg, 0, "pembacaan tidak selesai");
+    assert_eq!(p.terakhir().unwrap()[0].status, "siap");
+}
+
+fn tunggu_jumlah_baca(reg: &RegistriBaca, n: usize, pesan: &str) {
+    let batas = Instant::now() + Duration::from_secs(10);
+    while reg.jumlah() != n {
+        assert!(Instant::now() < batas, "{pesan}: {}", reg.jumlah());
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 #[test]
@@ -391,7 +427,7 @@ fn r28a_gerbang_kapasitas_hanya_membaca_drive_target_dan_menolak_bila_lambat_ata
     let hasil = baca_drive_target(&[tg("Q:\\a\\x.bin"), tg("q:\\b\\y.bin")], baca, Duration::from_secs(5), &reg, Duration::from_secs(3)).unwrap();
     assert_eq!(hasil.len(), 1);
     assert_eq!(*dipanggil.lock().unwrap(), vec!["Q:\\".to_string()], "drive lain tidak dibaca");
-    assert_eq!(reg.jumlah(), 0, "hak baca dilepas setelah selesai");
+    tunggu_jumlah_baca(&reg, 0, "hak baca dilepas setelah selesai");
 
     // Drive yang menggantung: ditolak dengan pesan jelas dalam batas waktu.
     let g = Gerbang::baru();

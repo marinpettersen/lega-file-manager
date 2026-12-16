@@ -199,6 +199,7 @@ pub struct HasilTerap {
 }
 
 /// Hasil resolusi satu path.
+#[derive(Debug, Clone)]
 pub struct Terpilih {
     /// Path menurut pohon (huruf besar-kecil dari pindaian).
     pub path: PathBuf,
@@ -207,6 +208,12 @@ pub struct Terpilih {
     pub is_dir: bool,
     pub name: String,
     pub link: bool,
+}
+
+impl From<Terpilih> for Target {
+    fn from(t: Terpilih) -> Target {
+        Target { path: t.path, size: t.size, mtime: t.mtime }
+    }
 }
 
 struct SnapSlot {
@@ -404,7 +411,7 @@ impl AppState {
 
     /// Path menjadi `Target` (ukuran dan waktu ubah dari pindaian, supaya lega-core menolak file yang berubah).
     pub fn resolve_targets(&self, paths: &[String]) -> Result<Vec<Target>, AppError> {
-        Ok(self.selesaikan(paths)?.into_iter().map(|t| Target { path: t.path, size: t.size, mtime: t.mtime }).collect())
+        Ok(self.selesaikan(paths)?.into_iter().map(Target::from).collect())
     }
 
     /// Tolak seluruh permintaan bila ada target terlindungi (R-12, ditegakkan di backend).

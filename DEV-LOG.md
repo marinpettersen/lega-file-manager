@@ -2,6 +2,18 @@
 
 Entri terbaru di atas.
 
+## 2026-12-16 — Command & event Tauri: putaran perbaikan 4 (Tugas 14)
+- **Apa dan kenapa:**
+  1. **Pratinjau, drive mati tidak lagi memblokir drive lain (R-36, R-37):** empat slot global di skema `lega` diganti slot per drive (2), diambil sebelum disk disentuh. Akses disk berjalan di thread sendiri. Permintaan menunggu slot paling lama 10 detik, lalu membaca paling lama 20 detik; lewat itu dijawab 503 dan pembacaannya ditinggalkan. Selama semua slot satu drive dipegang pembacaan yang ditinggalkan, permintaan baru ke drive itu ditolak seketika. Antrean dibatasi 64 per drive, jadi satu drive mati memakai paling banyak 66 thread blocking, paling lama 30 detik, dan menahan 2 thread pembaca. Memori isi dibatasi 128 MiB untuk semua drive dan dipegang permintaan, bukan thread pembaca, sehingga drive yang mati di tengah pembacaan tidak menahannya; ditambah potongan 256 KiB, totalnya paling banyak 154 MiB (tidak termasuk isi yang sudah diserahkan ke WebView).
+  2. **Drive macet tidak lagi tampil `siap` (R-1, R-U5):** pembacaan milik gerbang kapasitas yang melewati 20 detik kini juga membuat drive `tidak_tersedia`, dengan semua angka `null`. Logika keputusan gerbang R-28a tidak diubah.
+  3. **Penghapusan sah tidak lagi ditolak (R-17):** folder dan tautan bukan kandidat alias. File 0 B hanya kandidat bila grupnya >= 1 MiB (ambang dedup hardlink pemindai) dan file itu di disk tidak kosong. Panjang dan identitas dibaca dari satu pegangan lewat `scan::rincian_file` yang baru di lega-core. Yang tidak bisa dipastikan tetap ditolak.
+  4. **Salinan di dalam folder yang ikut dipilih (R-17):** folder yang hanya berisi salinan terakhir dulu ditolak secara kebetulan, karena identitas folder tidak terbaca. Supaya perlindungan itu tidak hilang, salinan di bawah folder terpilih kini dihitung ikut terhapus bila ada salinan lain yang dipilih langsung. Akibatnya, memilih semua salinan lain ditambah folder berisi banyak file yang memuat salinan terakhir sekarang juga ditolak; dulu lolos. Memilih folder saja tetap boleh.
+  5. 503 "Lega belum siap" membawa header yang sama dengan galat lain, dan komentar dokumentasi R-17 kembali ke fungsinya.
+- **Verifikasi:** `cargo test -p lega-core`, `cargo test -p lega` (118 test), clippy `--all-targets` untuk keduanya, `cargo build -p lega`, dan `npm run build` lulus. Biner test `lega` diulang 100 kali tanpa gagal.
+- **Bukti gagal:** celah uji dipasang dulu dengan perilaku lama, lalu test dijalankan: 10 gagal (drive sehat mendapat 503, drive macet tetap `siap`, penghapusan sah ditolak `salinan_tak_terperiksa`, dan seterusnya). Batas memori belum punya hitungan di perilaku lama, jadi buktinya dari mutasi. 13 mutasi, semuanya terbunuh; satu sempat bertahan (folder saja ditambah file lain yang seukuran) sampai test-nya diperkuat.
+- **Test yang kadang gagal diperbaiki:** dua test drive lama memeriksa hak baca tepat sesudah hasil diterima, padahal hak itu baru dilepas sesaat kemudian (2 gagal dari 30 ulangan). Test kini menunggu pelepasannya; kode produksinya tidak berubah.
+- Checklist UI (R-U8): tidak ada UI.
+
 ## 2026-12-16 — Command & event Tauri: putaran perbaikan 3 (Tugas 14)
 - **Apa:** (lebih banyak kode dibuang daripada ditambah)
   1. **Skema `lega`:** permintaan yang tidak kebagian slot menunggu giliran (tanpa memegang buffer; buffer baru dialokasikan sesudah slot didapat) sampai `TUNGGU_SLOT` = 10 detik, baru 503. Sebabnya: `<img>` tidak pernah mengulang setelah 503 dan layar Duplikat memuat banyak foto sekaligus. Test: 10 permintaan serentak dengan 2 slot, semuanya 200, puncak pembacaan <= 2.

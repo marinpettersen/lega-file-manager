@@ -11,6 +11,8 @@ use lega_core::ops::SkipReason;
 use super::palsu::*;
 use crate::commands as c;
 use crate::dto::{DupGroupDto, PilihanDuplikat};
+use crate::state::Terpilih;
+use lega_core::scan::{HARDLINK_MIN, IdentitasFile};
 
 fn s(p: &std::path::Path) -> String {
     p.to_string_lossy().into_owned()
@@ -349,8 +351,21 @@ fn grup_palsu(i: usize, ukuran: u64, jumlah: usize) -> lega_core::DupGroup {
     lega_core::DupGroup { hash: [i as u8; 32], size: ukuran, savings: ukuran * (jumlah as u64 - 1), files }
 }
 
-fn target_palsu(p: &str, ukuran: u64) -> lega_core::ops::Target {
-    lega_core::ops::Target { path: p.into(), size: ukuran, mtime: 0 }
+fn target_palsu(p: &str, ukuran: u64) -> Terpilih {
+    Terpilih { path: p.into(), size: ukuran, mtime: 0, is_dir: false, name: String::new(), link: false }
+}
+
+fn folder_palsu(p: &str, ukuran: u64) -> Terpilih {
+    Terpilih { is_dir: true, ..target_palsu(p, ukuran) }
+}
+
+type BarisId = (&'static str, Option<(u32, u64)>, u64);
+
+/// Pembaca identitas dari peta `(path, identitas, panjang di disk)`; yang tidak ada di peta tidak bisa dibuka.
+fn pembaca_rinci(peta: Vec<BarisId>) -> crate::commands::PembacaId {
+    Arc::new(move |p: &std::path::Path| {
+        peta.iter().find(|(k, ..)| std::path::Path::new(k) == p).map_or(IdentitasFile::default(), |(_, id, n)| IdentitasFile { id: *id, panjang: Some(*n) })
+    })
 }
 
 type CatatanId = Arc<std::sync::Mutex<Vec<PathBuf>>>;
@@ -360,7 +375,7 @@ fn pembaca_id(peta: &'static [(&'static str, (u32, u64))]) -> (crate::commands::
     let c2 = catatan.clone();
     let f: crate::commands::PembacaId = Arc::new(move |p: &std::path::Path| {
         c2.lock().unwrap().push(p.to_path_buf());
-        peta.iter().find(|(k, _)| std::path::Path::new(k) == p).map(|(_, v)| *v)
+        peta.iter().find(|(k, _)| std::path::Path::new(k) == p).map_or(IdentitasFile::default(), |(_, v)| IdentitasFile { id: Some(*v), panjang: Some(1007) })
     });
     (f, catatan)
 }
@@ -413,11 +428,68 @@ fn r17_pemeriksaan_semua_salinan_membaca_identitas_hanya_untuk_yang_belum_diputu
     let g2 = g.clone();
     let lambat: crate::commands::PembacaId = Arc::new(move |_| {
         g2.tahan();
-        None
+        IdentitasFile::default()
     });
     let t0 = Instant::now();
     let e = periksa_semua_salinan(&grup, &targets, lambat, Duration::from_millis(150)).unwrap_err();
     assert_eq!(e.kode, "salinan_tak_terperiksa");
     assert!(t0.elapsed() < Duration::from_secs(5));
     g.buka();
+}
+
+#[test]
+fn r17_folder_dan_file_kosong_yang_tak_berkaitan_tidak_membuat_penghapusan_sah_ditolak() {
+    let env = Lingkungan::baru();
+    let (a, b, _cc) = siapkan_tiga_salinan(&env);
+    // Folder tak berkaitan yang total isinya kebetulan sama dengan ukuran grup, dan file yang memang kosong.
+    env.file("foto/x.bin", 3000);
+    let kosong = env.file("kosong.txt", 0);
+    env.pindai_tmp();
+    jalankan_dupes(&env);
+    let r = c::delete_items(&env.st, &[s(&a), s(&b), s(&env.p("foto")), s(&kosong)]);
+    assert!(r.is_ok(), "c tetap tersisa: {:?}", r.err());
+}
+
+#[test]
+fn r17_file_kosong_hanya_kandidat_bila_bisa_jadi_nama_kedua_hardlink() {
+    use crate::commands::periksa_semua_salinan;
+    let lama = Duration::from_secs(20);
+    // Grup di bawah ambang dedup hardlink pemindai: nama kedua tercatat dengan ukuran aslinya, jadi 0 B pasti bukan salinan.
+    let kecil = [grup_palsu(1, HARDLINK_MIN - 1, 2)];
+    let t = [target_palsu("Q:\\g1\\f0.bin", HARDLINK_MIN - 1), target_palsu("Q:\\nol.txt", 0)];
+    assert!(periksa_semua_salinan(&kecil, &t, pembaca_rinci(vec![]), lama).is_ok());
+
+    let grup = [grup_palsu(2, HARDLINK_MIN, 2)];
+    let t = [target_palsu("Q:\\g2\\f0.bin", HARDLINK_MIN), target_palsu("Q:\\nol.txt", 0)];
+    let kode = |peta: Vec<BarisId>| periksa_semua_salinan(&grup, &t, pembaca_rinci(peta), lama).err().map(|e| e.kode);
+    // Filesystem tanpa file ID (sebagian drive jaringan): file di disk memang 0 B, jadi bukan salinan.
+    assert_eq!(kode(vec![("Q:\\nol.txt", None, 0), ("Q:\\g2\\f1.bin", None, HARDLINK_MIN)]), None);
+    // Tercatat 0 B tetapi di disk berisi: bisa jadi nama kedua. Tanpa identitas tetap ditolak.
+    assert_eq!(kode(vec![("Q:\\nol.txt", None, HARDLINK_MIN)]).as_deref(), Some("salinan_tak_terperiksa"));
+    // Tidak bisa dibuka sama sekali: tidak diketahui, tetap ditolak.
+    assert_eq!(kode(vec![]).as_deref(), Some("salinan_tak_terperiksa"));
+    // Memang nama kedua dari salinan terakhir.
+    let id = Some((1, 9));
+    assert_eq!(kode(vec![("Q:\\nol.txt", id, HARDLINK_MIN), ("Q:\\g2\\f1.bin", id, HARDLINK_MIN)]).as_deref(), Some("salinan_semua"));
+}
+
+#[test]
+fn r17_salinan_terakhir_di_dalam_folder_yang_ikut_dipilih_tetap_ditolak() {
+    use crate::commands::periksa_semua_salinan;
+    let lama = Duration::from_secs(20);
+    let (f0, f1) = (target_palsu("Q:\\g3\\f0.bin", 5000), target_palsu("Q:\\g3\\f1.bin", 5000));
+    let mut g = [grup_palsu(3, 5000, 3)];
+    g[0].files[2].path = "Q:\\foto\\dalam\\f2.bin".into();
+    // Folder yang hanya berisi salinan terakhir (ukurannya sama dengan grup) atau berisi lebih banyak.
+    for ukuran in [5000, 9000] {
+        let e = periksa_semua_salinan(&g, &[f0.clone(), f1.clone(), folder_palsu("Q:\\foto", ukuran)], pembaca_rinci(vec![]), lama).unwrap_err();
+        assert_eq!(e.kode, "salinan_semua", "folder {ukuran} B");
+    }
+    // Hanya folder yang dipilih: tetap boleh (keputusan Tugas 14, menghapus folder dari Peta Disk).
+    g[0].files[0].path = "Q:\\foto\\f0.bin".into();
+    g[0].files[1].path = "Q:\\foto\\f1.bin".into();
+    assert!(periksa_semua_salinan(&g, &[folder_palsu("Q:\\foto", 15000)], pembaca_rinci(vec![]), lama).is_ok());
+    // Juga bila file lain yang kebetulan seukuran ikut dipilih.
+    let lain = target_palsu("Q:\\lain.bin", 5000);
+    assert!(periksa_semua_salinan(&g, &[folder_palsu("Q:\\foto", 15000), lain], pembaca_rinci(vec![]), lama).is_ok());
 }

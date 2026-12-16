@@ -30,7 +30,7 @@ use crate::tree::{Node, NodeId, Tree, Unreadable, WAKTU_TIDAK_DIKETAHUI};
 const INTERVAL_PROGRES: Duration = Duration::from_millis(100);
 /// Hanya file sebesar ini ke atas yang diperiksa hardlink-nya (keputusan builder,
 /// lihat DEV-LOG): hardlink yang lebih kecil dihitung per tautan.
-const HARDLINK_MIN: u64 = 1024 * 1024;
+pub const HARDLINK_MIN: u64 = 1024 * 1024;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
@@ -472,8 +472,25 @@ pub(crate) fn waktu(md: &Metadata) -> (i64, i64) {
 /// adalah file yang sama (hardlink, `subst`, drive terpetakan, share admin, junction di leluhur). `None` bila tidak
 /// terbaca atau file ID tidak bisa dipercaya (indeks 0: sebagian filesystem jaringan tidak memberi ID nyata); pemanggil
 /// yang menghapus harus gagal tertutup pada `None`.
-#[cfg(windows)]
 pub fn identitas_file(path: &Path) -> Option<(u32, u64)> {
+    rincian_file(path).id
+}
+
+/// Identitas fisik dan panjang file di disk, dibaca dari satu pegangan. `panjang` `None` = file tidak bisa dibuka;
+/// `id` `None` dengan `panjang` terisi = terbuka, tetapi filesystem-nya tidak memberi file ID yang bisa dipercaya.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IdentitasFile {
+    pub id: Option<(u32, u64)>,
+    pub panjang: Option<u64>,
+}
+
+/// Seperti [`identitas_file`], beserta panjang file di disk.
+pub fn rincian_file(path: &Path) -> IdentitasFile {
+    baca_rincian(path).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn baca_rincian(path: &Path) -> Option<IdentitasFile> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -492,14 +509,17 @@ pub fn identitas_file(path: &Path) -> Option<(u32, u64)> {
     // SAFETY: handle valid selama `f` hidup; `info` adalah buffer keluaran milik kita.
     unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
     let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    (index != 0 && info.dwVolumeSerialNumber != 0).then_some((info.dwVolumeSerialNumber, index))
+    Some(IdentitasFile {
+        id: (index != 0 && info.dwVolumeSerialNumber != 0).then_some((info.dwVolumeSerialNumber, index)),
+        panjang: Some((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow)),
+    })
 }
 
 #[cfg(not(windows))]
-pub fn identitas_file(path: &Path) -> Option<(u32, u64)> {
+fn baca_rincian(path: &Path) -> Option<IdentitasFile> {
     use std::os::unix::fs::MetadataExt;
     let md = fs::symlink_metadata(path).ok()?;
-    Some((md.dev() as u32, md.ino()))
+    Some(IdentitasFile { id: Some((md.dev() as u32, md.ino())), panjang: Some(md.len()) })
 }
 
 /// File ID bila file punya lebih dari satu tautan (hardlink), selain itu `None`.

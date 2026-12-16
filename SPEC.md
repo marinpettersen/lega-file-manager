@@ -240,7 +240,7 @@ lega/
   - skala (ukuran/tinggi baris dalam px): 24/32 judul, 16/24 panel, 14/20 isi, 13/20 teks kedua, 12/16 meta;
   - ketebalan maksimal 600;
   - path ditulis dengan Plex Sans, dipotong di tengah, dan versi lengkapnya muncul di tooltip;
-  - angka memakai satu format Indonesia (`61,2 GB`, `412.380`).
+  - angka memakai satu format Indonesia (`61,2 GB`, `412.380`). Ukuran ditulis dengan paling banyak satu angka desimal, dan ",0" tidak ditulis (`270 GB`, bukan `270,0 GB`).
 - **R-U3** Jarak kelipatan 4 px. Baris tabel 40 px, baris dua tingkat 52 px, menu 36 px. Sudut: kontrol 8, kartu 12, dialog 16. Teks tidak pernah dipaksa huruf kapital.
 - **R-U4** Warna penuh hanya dipakai di treemap dan angka "dibebaskan". Aksen hanya untuk aksi utama, pilihan, dan progres. Merah hanya untuk hapus.
 - **R-U5** Teks UI berbahasa Indonesia dengan kalimat aktif, dan tombol menyebut aksinya. Data yang tidak diketahui ditulis "Tidak tersedia", tidak boleh 0.
@@ -281,7 +281,7 @@ lega/
 | AC-18 | Catatan riwayat ditulis sebelum operasi dimulai; operasi yang terputus tetap terlihat dengan status "Tidak selesai" | R-33 |
 | AC-19 | Urungkan pindah mengembalikan semua item ke path asal | R-34 |
 | AC-20 | Pratinjau teks dibatasi 64 KB, docx menampilkan teks paragraf, dan kata kunci disorot | R-36, R-37 |
-| AC-21 | Format angka Indonesia (`61,2 GB`, `412.380`) dan path dipotong di tengah | R-U2 |
+| AC-21 | Format angka Indonesia (`61,2 GB`, `270 GB`, `412.380`) dan path dipotong di tengah | R-U2 |
 | AC-22 | Tidak ada warna literal di komponen; tema terang dan gelap sama-sama terbaca | R-U1 |
 
 ## 10. Cara kerja & pengujian

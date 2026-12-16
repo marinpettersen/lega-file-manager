@@ -27,16 +27,16 @@ Lega menggabungkan peta disk, pencari duplikat, dan perapian file berdasarkan ka
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/ui-dialog-hapus.jpg" alt="Dialog konfirmasi sebelum file dipindahkan ke Recycle Bin, tema terang"></td>
-    <td><img src="docs/screenshots/ui-komponen-gelap.jpg" alt="Komponen Lega dengan daftar drive dan peringatan Riwayat, tema gelap"></td>
+    <td><img src="docs/screenshots/ui-dialog-kosongkan.png" alt="Dialog konfirmasi sebelum mengosongkan Recycle Bin, tema terang"></td>
+    <td><img src="docs/screenshots/ui-kerangka-gelap.png" alt="Kerangka aplikasi Lega: daftar drive dan menu, tema gelap"></td>
   </tr>
   <tr>
-    <td align="center">Konfirmasi sebelum menghapus (tema terang)</td>
-    <td align="center">Komponen dan daftar drive (tema gelap)</td>
+    <td align="center">Konfirmasi sebelum mengosongkan Recycle Bin (tema terang)</td>
+    <td align="center">Daftar drive dan menu (tema gelap)</td>
   </tr>
 </table>
 
-<sub>Tangkapan layar halaman uji komponen dengan data contoh. Layar lengkapnya masih dibangun, dan gambarnya akan diperbarui.</sub>
+<sub>Tangkapan layar aplikasi dengan data contoh. Isi setiap layar masih dibangun, dan gambarnya akan diperbarui.</sub>
 
 ## Fitur v0.1
 

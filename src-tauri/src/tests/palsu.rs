@@ -15,7 +15,6 @@ use lega_core::ops::{OpError, OpReport, Target};
 use lega_core::{Category, Journal, Node, NodeId, OpItem, ProtectCtx, Tree};
 use serde_json::Value;
 
-use crate::aset::ScopeAset;
 use crate::drives::SumberDrive;
 use crate::events::Pemancar;
 use crate::fileops::{Berkas, HasilKosong};
@@ -87,6 +86,26 @@ impl Pemancar for PemancarPalsu {
 // Berkas palsu
 // ---------------------------------------------------------------------------------------------
 
+/// Galat lega-core palsu yang menjaga jenisnya (OpError tidak bisa di-clone).
+#[derive(Clone, Debug)]
+pub enum GalatPalsu {
+    Os(String),
+    TidakBisaDiurungkan(String),
+    TidakBerlaku(String),
+    SudahKosong(String),
+}
+
+impl GalatPalsu {
+    pub fn buat(&self) -> OpError {
+        match self {
+            GalatPalsu::Os(m) => OpError::Os(m.clone()),
+            GalatPalsu::TidakBisaDiurungkan(m) => OpError::TidakBisaDiurungkan(m.clone()),
+            GalatPalsu::TidakBerlaku(m) => OpError::TidakBerlaku(m.clone()),
+            GalatPalsu::SudahKosong(m) => OpError::SudahKosong(m.clone()),
+        }
+    }
+}
+
 pub type FungsiHapus = Arc<dyn Fn(&[Target]) -> Result<OpReport, OpError> + Send + Sync>;
 
 /// Laporan sukses untuk semua target.
@@ -108,9 +127,11 @@ pub struct BerkasPalsu {
     pub pindah_fn: Mutex<Option<FungsiHapus>>,
     /// `true`: `move_items` memakai lega-core sungguhan (aman: hanya menyentuh folder sementara test).
     pub pindah_nyata: AtomicBool,
-    pub hasil_kosong_bin: Mutex<Result<HasilKosong, OpError>>,
-    pub hasil_kosong_karantina: Mutex<Result<HasilKosong, OpError>>,
-    pub hasil_urungkan: Mutex<Option<Result<OpReport, OpError>>>,
+    pub hasil_kosong_bin: Mutex<Result<HasilKosong, GalatPalsu>>,
+    pub hasil_kosong_karantina: Mutex<Result<HasilKosong, GalatPalsu>>,
+    pub hasil_urungkan: Mutex<Option<Result<OpReport, GalatPalsu>>>,
+    /// Urutan panggilan `on_progress` yang dimainkan `move_items` palsu.
+    pub progres_palsu: Mutex<Vec<(u64, u64)>>,
     pub id_urungkan: Mutex<Vec<u64>>,
     /// Nilai bendera batal yang dilihat `move_items` palsu sesudah pekerjaannya selesai.
     pub cancel_terlihat: AtomicBool,
@@ -128,6 +149,7 @@ impl BerkasPalsu {
             hasil_kosong_bin: Mutex::new(Ok(HasilKosong { freed: Some(1234), bytes: None, peringatan: None })),
             hasil_kosong_karantina: Mutex::new(Ok(HasilKosong { freed: Some(55), bytes: Some(60), peringatan: None })),
             hasil_urungkan: Mutex::default(),
+            progres_palsu: Mutex::default(),
             id_urungkan: Mutex::default(),
             cancel_terlihat: AtomicBool::new(false),
         })
@@ -180,6 +202,9 @@ impl Berkas for BerkasPalsu {
         if self.pindah_nyata.load(Ordering::SeqCst) {
             return lega_core::ops::movefs::move_items(t, dest, ctx, j, MoveOpts::default(), on_progress, cancel);
         }
+        for (a, b) in self.progres_palsu.lock().unwrap().clone() {
+            on_progress(a, b);
+        }
         on_progress(t.len() as u64, t.len() as u64);
         let hasil = self.jalankan(&self.pindah_fn, &t);
         self.cancel_terlihat.store(cancel.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -201,16 +226,16 @@ impl Berkas for BerkasPalsu {
         self.id_urungkan.lock().unwrap().push(op_id);
         match self.hasil_urungkan.lock().unwrap().as_ref() {
             Some(Ok(r)) => Ok(r.clone()),
-            Some(Err(_)) => Err(OpError::Os("gagal palsu".into())),
+            Some(Err(e)) => Err(e.buat()),
             None => Ok(OpReport { op_id, ..OpReport::default() }),
         }
     }
 }
 
-fn clone_hasil(r: &Result<HasilKosong, OpError>) -> Result<HasilKosong, OpError> {
+fn clone_hasil(r: &Result<HasilKosong, GalatPalsu>) -> Result<HasilKosong, OpError> {
     match r {
         Ok(h) => Ok(h.clone()),
-        Err(e) => Err(OpError::Os(e.to_string())),
+        Err(e) => Err(e.buat()),
     }
 }
 
@@ -253,22 +278,6 @@ impl Gerbang {
     pub fn buka(&self) {
         *self.terbuka.lock().unwrap() = true;
         self.cv.notify_all();
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Lingkup aset palsu
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Default)]
-pub struct ScopePalsu {
-    pub diizinkan: Mutex<Vec<PathBuf>>,
-}
-
-impl ScopeAset for ScopePalsu {
-    fn allow_file(&self, p: &Path) -> Result<(), String> {
-        self.diizinkan.lock().unwrap().push(p.to_path_buf());
-        Ok(())
     }
 }
 
@@ -343,7 +352,6 @@ pub struct Lingkungan {
     pub st: Arc<AppState>,
     pub em: Arc<PemancarPalsu>,
     pub berkas: Arc<BerkasPalsu>,
-    pub scope: Arc<ScopePalsu>,
     pub sumber: Arc<SumberPalsu>,
     /// Folder data aplikasi (riwayat, terakhir dipakai).
     pub data: tempfile::TempDir,
@@ -365,7 +373,6 @@ impl Lingkungan {
         let tmp = tempfile::tempdir().unwrap();
         let em = PemancarPalsu::baru();
         let berkas = BerkasPalsu::baru();
-        let scope = Arc::new(ScopePalsu::default());
         let sumber = SumberPalsu::baru(vec![drive_palsu('Q', 1 << 30)], 1);
         let jurnal = if jurnal_ok { Journal::open(data.path()).map(Arc::new).map_err(|e| e.to_string()) } else { Err("Riwayat tidak bisa dibuka (uji)".to_string()) };
         let st = AppState::baru(Konfigurasi {
@@ -374,10 +381,9 @@ impl Lingkungan {
             journal: jurnal,
             berkas: berkas.clone(),
             em: em.clone(),
-            aset: scope.clone(),
             sumber_drive: sumber.clone(),
         });
-        Lingkungan { st, em, berkas, scope, sumber, data, tmp }
+        Lingkungan { st, em, berkas, sumber, data, tmp }
     }
 
     pub fn p(&self, rel: &str) -> PathBuf {
@@ -401,6 +407,13 @@ impl Lingkungan {
         let batal = AtomicBool::new(false);
         let tree = lega_core::scan(path, &|_| {}, &batal).expect("pindai folder uji");
         self.st.pasang_pohon(tree);
+    }
+
+    /// Buat folder uji.
+    pub fn dir_uji(&self, rel: &str) -> PathBuf {
+        let p = self.p(rel);
+        std::fs::create_dir_all(&p).unwrap();
+        p
     }
 
     pub fn pindai_tmp(&self) {

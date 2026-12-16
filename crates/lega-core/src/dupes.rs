@@ -362,10 +362,22 @@ fn hash_satu(
     Ok(hasil)
 }
 
-fn buat_grup(hash: [u8; 32], size: u64, mut files: Vec<DupFile>) -> DupGroup {
+/// Satu entri per file fisik (R-17): path berbeda yang menunjuk file yang sama (hardlink, `subst`, drive terpetakan,
+/// junction sebagai akar pindaian) bukan salinan, dan menghapus salah satunya tidak membebaskan apa pun atau malah
+/// menghapus satu-satunya file. Identitas = volume + file ID; yang identitasnya tak terbaca tetap dipertahankan (tidak
+/// bisa dibuktikan sama), dan `removal_targets` menolaknya (gagal tertutup). Mengembalikan `None` bila tersisa < 2.
+fn buat_grup(hash: [u8; 32], size: u64, mut files: Vec<DupFile>) -> Option<DupGroup> {
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut terlihat: HashSet<(u32, u64)> = HashSet::new();
+    files.retain(|f| match crate::scan::identitas_file(&f.path) {
+        Some(id) => terlihat.insert(id),
+        None => true,
+    });
+    if files.len() < 2 {
+        return None;
+    }
     let savings = size * (files.len() as u64 - 1);
-    DupGroup { hash, size, files, savings }
+    Some(DupGroup { hash, size, files, savings })
 }
 
 /// Tahap 2 dan 3, dijalankan di thread terpisah; grup yang pasti dikirim lewat `tx`.
@@ -390,7 +402,9 @@ fn kerjakan(kand: &[Kand], ctl: &DupCtl, st: &Bersama, tx: mpsc::Sender<DupGroup
         if size <= SELURUH {
             // Hash parsial sudah hash seluruh isi.
             let files = idx.iter().map(|&i| kand[i].ke_file()).collect();
-            let _ = tx.send(buat_grup(hash, size, files));
+            if let Some(g) = buat_grup(hash, size, files) {
+                let _ = tx.send(g);
+            }
         } else {
             ukuran_penuh += size * idx.len() as u64;
             perlu_penuh.push(idx);
@@ -415,7 +429,9 @@ fn kerjakan(kand: &[Kand], ctl: &DupCtl, st: &Bersama, tx: mpsc::Sender<DupGroup
         for (hash, files) in per_hash {
             if files.len() >= 2 {
                 let size = files[0].size;
-                let _ = tx.send(buat_grup(hash, size, files));
+                if let Some(g) = buat_grup(hash, size, files) {
+                    let _ = tx.send(g);
+                }
             }
         }
         Ok(())
@@ -560,6 +576,7 @@ pub fn removal_targets(g: &DupGroup, keep: usize) -> Result<Vec<Target>, OpError
         return Err(OpError::TidakBerlaku("Salinan yang disimpan sudah berubah atau hilang; pindai ulang dulu".into()));
     }
     let dijaga = kunci(&simpan.path);
+    let id_simpan = crate::scan::identitas_file(&simpan.path);
     let targets: Vec<Target> = g
         .files
         .iter()
@@ -569,6 +586,24 @@ pub fn removal_targets(g: &DupGroup, keep: usize) -> Result<Vec<Target>, OpError
         .collect();
     if targets.is_empty() {
         return Err(OpError::TidakBerlaku("Tidak ada salinan lain yang bisa dihapus".into()));
+    }
+    // Gagal tertutup (R-17): tiap target dibandingkan lagi dengan salinan yang disimpan menurut identitas fisik. Path
+    // lain yang ternyata file yang sama (hardlink, subst, junction) atau identitas yang tak terbaca menolak permintaan.
+    let Some(id_simpan) = id_simpan else {
+        return Err(OpError::TidakBerlaku("Identitas salinan yang disimpan tidak bisa dibaca (dipakai aplikasi lain, tanpa izin, atau filesystem jaringan tanpa ID file), jadi tidak ada yang dihapus. Tutup aplikasi yang memakainya lalu pindai ulang, atau hapus salinan itu manual lewat Explorer.".into()));
+    };
+    for t in &targets {
+        match crate::scan::identitas_file(&t.path) {
+            Some(id) if id == id_simpan => {
+                return Err(OpError::TidakBerlaku(format!("{} ternyata file yang sama dengan salinan yang disimpan (tautan), jadi tidak dihapus", t.path.display())));
+            }
+            Some(_) => {}
+            // Sudah hilang: tidak ada yang bisa dihapus dan `restat` akan melaporkannya; bukan alasan menolak.
+            None if !crate::ops::ada(&t.path) => {}
+            None => {
+                return Err(OpError::TidakBerlaku(format!("Identitas {} tidak bisa dibaca (dipakai aplikasi lain, tanpa izin, atau filesystem jaringan tanpa ID file), jadi tidak ada yang dihapus. Tutup aplikasi yang memakainya lalu pindai ulang, atau hapus file itu manual lewat Explorer.", t.path.display())));
+            }
+        }
     }
     Ok(targets)
 }

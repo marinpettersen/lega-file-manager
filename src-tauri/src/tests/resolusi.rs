@@ -255,3 +255,88 @@ fn kunci_state_tidak_dipegang_saat_memancarkan_event() {
     assert_eq!(selesai["id"], id);
     assert!(!gagal.load(Ordering::SeqCst), "event dipancarkan sambil memegang kunci state");
 }
+
+fn sarang(env: &Lingkungan, luar_dulu: bool) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let f = env.file("x/y/data.bin", 100);
+    env.file("x/lain.bin", 7);
+    let x = env.p("x");
+    let y = x.join("y");
+    if luar_dulu {
+        env.pindai(&x);
+        env.pindai(&y);
+    } else {
+        env.pindai(&y);
+        env.pindai(&x);
+    }
+    (x, y, f)
+}
+
+fn root_ada(env: &Lingkungan, root: &std::path::Path) -> bool {
+    c::list_scans(&env.st).iter().any(|x| x.root == s(root))
+}
+
+#[test]
+fn r30_pindaian_bersarang_dibuang_bila_folder_induknya_dihapus_sepenuhnya_di_kedua_urutan_pindai() {
+    for luar_dulu in [true, false] {
+        let env = Lingkungan::baru();
+        let (x, y, _f) = sarang(&env, luar_dulu);
+        // Menghapus x\y lewat pohon x tetap boleh walau x\y sendiri adalah akar pindaian lain.
+        let r = c::delete_items(&env.st, &[s(&y)]).unwrap();
+        assert_eq!(r.done.len(), 1, "luar_dulu={luar_dulu}");
+        assert_eq!(r.pohon_dibuang, vec![s(&y)], "UI harus tahu pohon mana yang hilang");
+        assert!(!root_ada(&env, &y));
+        assert_eq!(c::list_scans(&env.st).iter().find(|i| i.root == s(&x)).unwrap().bytes, 7);
+        assert!(r.perlu_pindai_ulang.is_empty());
+    }
+}
+
+#[test]
+fn r27_pindaian_bersarang_ditandai_bila_folder_hanya_sebagian_hilang_dan_tak_berubah_bila_dilewati() {
+    for luar_dulu in [true, false] {
+        let env = Lingkungan::baru();
+        let (x, y, f) = sarang(&env, luar_dulu);
+        // Dilewati seluruhnya: tidak ada yang berubah.
+        *env.berkas.recycle_fn.lock().unwrap() = Some(std::sync::Arc::new({
+            let y = y.clone();
+            move |_| {
+                let mut rep = semua_berhasil(&[]);
+                rep.skipped.push((y.clone(), lega_core::ops::SkipReason::SedangDipakai("kode 32".into())));
+                Ok(rep)
+            }
+        }));
+        let r = c::delete_items(&env.st, &[s(&y)]).unwrap();
+        assert!(r.pohon_dibuang.is_empty() && r.perlu_pindai_ulang.is_empty());
+        assert!(c::list_scans(&env.st).iter().all(|i| !i.perlu_pindai_ulang));
+        // Sebagian: folder y selesai tetapi ada item di dalamnya yang tertinggal.
+        *env.berkas.recycle_fn.lock().unwrap() = Some(std::sync::Arc::new({
+            let (y, f) = (y.clone(), f.clone());
+            move |_| {
+                let mut rep = semua_berhasil(&[]);
+                rep.done.push(lega_core::OpItem { from: y.clone(), to: None, size: 100, ok: true, error: None, dipulihkan: None });
+                rep.skipped.push((f.clone(), lega_core::ops::SkipReason::Gagal("tertinggal".into())));
+                Ok(rep)
+            }
+        }));
+        let r = c::delete_items(&env.st, &[s(&y)]).unwrap();
+        assert!(r.pohon_dibuang.is_empty(), "sebagian: pohon tidak dibuang (luar_dulu={luar_dulu})");
+        let mut harap = vec![s(&x), s(&y)];
+        harap.sort();
+        assert_eq!(r.perlu_pindai_ulang, harap, "pohon luar dan pohon bersarang sama-sama ditandai");
+        assert!(root_ada(&env, &y));
+    }
+}
+
+#[test]
+fn akar_dari_satu_satunya_pohon_tetap_ditolak_walau_ada_pohon_bersarang_di_bawah_lain() {
+    let env = Lingkungan::baru();
+    let (x, y, _f) = sarang(&env, true);
+    assert_eq!(c::delete_items(&env.st, &[s(&x)]).unwrap_err().kode, "akar_pindaian", "x adalah akar pohon luar dan tidak ada pohon yang memuatnya");
+    let env2 = Lingkungan::baru();
+    let (_x2, y2, _f2) = sarang(&env2, true);
+    // Hapus pohon luar dari state lewat jalur lain tidak ada; y2 dimuat x2, jadi boleh. Bila hanya pohon y yang ada: ditolak.
+    let env3 = Lingkungan::baru();
+    env3.file("x/y/data.bin", 1);
+    env3.pindai(&env3.p("x/y"));
+    assert_eq!(c::delete_items(&env3.st, &[s(&env3.p("x/y"))]).unwrap_err().kode, "akar_pindaian");
+    let _ = (y, y2);
+}

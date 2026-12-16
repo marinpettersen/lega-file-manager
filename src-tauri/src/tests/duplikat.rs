@@ -258,3 +258,39 @@ fn salinan_yang_dihapus_selagi_pencarian_masih_berjalan_tidak_muncul_di_hasil_ak
     }
     let _ = b;
 }
+
+#[test]
+fn r30_menghapus_folder_membuang_semua_anggota_grup_di_bawahnya_dan_menghitung_ulang_penghematan() {
+    let env = Lingkungan::baru();
+    let (a, _b, _cc) = siapkan_tiga_salinan(&env);
+    let g = jalankan_dupes(&env);
+    assert_eq!(g[0].files.len(), 3);
+    let folder = a.parent().unwrap().to_path_buf(); // "satu": memuat a.bin
+    c::delete_items(&env.st, &[s(&folder)]).unwrap();
+    let hal = c::dup_groups(&env.st, 0, 10);
+    assert_eq!(hal.total, 1);
+    assert_eq!(hal.groups[0].files.len(), 2, "a.bin berada di bawah folder yang dihapus");
+    assert!(hal.groups[0].files.iter().all(|f| !f.path.contains("satu")));
+    assert_eq!(hal.groups[0].savings, 3000);
+    // Folder kedua juga hilang: tinggal satu salinan, grup lenyap.
+    c::delete_items(&env.st, &[s(&env.p("dua"))]).unwrap();
+    assert_eq!(c::dup_groups(&env.st, 0, 10).total, 0);
+}
+
+#[test]
+fn salinan_di_bawah_folder_yang_dihapus_selagi_pencarian_berjalan_tidak_muncul_di_hasil_akhir() {
+    let env = Lingkungan::baru();
+    let (a, _b, _cc) = siapkan_tiga_salinan(&env);
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    env.em.pada("dupes://progress", move |_| g2.tahan());
+    c::start_dupes(&env.st, Some(1)).unwrap();
+    g.tunggu_sampai();
+    c::delete_items(&env.st, &[s(a.parent().unwrap())]).unwrap();
+    g.buka();
+    let d = env.em.tunggu("dupes://done");
+    assert_eq!(d["ok"], true, "{d}");
+    let hasil = c::dup_groups(&env.st, 0, 10);
+    assert_eq!(hasil.total, 1);
+    assert!(hasil.groups[0].files.iter().all(|f| !f.path.contains("satu")));
+}

@@ -466,6 +466,42 @@ pub(crate) fn waktu(md: &Metadata) -> (i64, i64) {
     (unix(md.modified()), unix(md.created()))
 }
 
+/// Identitas fisik file: (nomor seri volume, file ID), TANPA mengikuti tautan akhir (`FILE_FLAG_OPEN_REPARSE_POINT`):
+/// untuk symlink/junction yang menjadi path itu sendiri, yang diukur adalah tautannya, bukan targetnya. Pilihan teraman untuk
+/// R-17: menghapus tautan tidak pernah menghapus target, dan tautan tidak bisa menyamar jadi salinan. Dua path dengan identitas yang sama
+/// adalah file yang sama (hardlink, `subst`, drive terpetakan, share admin, junction di leluhur). `None` bila tidak
+/// terbaca atau file ID tidak bisa dipercaya (indeks 0: sebagian filesystem jaringan tidak memberi ID nyata); pemanggil
+/// yang menghapus harus gagal tertutup pada `None`.
+#[cfg(windows)]
+pub(crate) fn identitas_file(path: &Path) -> Option<(u32, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let f = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: handle valid selama `f` hidup; `info` adalah buffer keluaran milik kita.
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    (index != 0 && info.dwVolumeSerialNumber != 0).then_some((info.dwVolumeSerialNumber, index))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn identitas_file(path: &Path) -> Option<(u32, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let md = fs::symlink_metadata(path).ok()?;
+    Some((md.dev() as u32, md.ino()))
+}
+
 /// File ID bila file punya lebih dari satu tautan (hardlink), selain itu `None`.
 #[cfg(windows)]
 fn id_hardlink(path: &Path) -> Option<(u32, u64)> {

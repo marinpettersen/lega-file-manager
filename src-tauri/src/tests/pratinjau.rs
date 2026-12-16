@@ -2,21 +2,18 @@
 //! Shell nyata tidak pernah dipanggil: lega-core dikompilasi dengan `test-hooks`, jadi langkah akhirnya
 //! hanya tercatat di `shell::rekaman()`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use lega_core::preview::Preview;
 use lega_core::shell::{self, Peluncuran};
 use lega_core::{OpItem, OpKind, OpStatus};
 
 use super::palsu::*;
-use crate::aset::{BATAS_FILE_ASET, GerbangAset, ScopeAset, keputusan_aset};
 use crate::commands as c;
 
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
-
-const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 2, 0, 0, 0, 3, 8, 6, 0, 0, 0];
 
 fn tercatat(kata: &str) -> Vec<Peluncuran> {
     shell::rekaman()
@@ -55,80 +52,6 @@ fn ac20_r36_pratinjau_teks_membawa_sorotan_dan_metadata_dari_pohon() {
     assert_eq!(r.ukuran, 23);
     assert!(r.mtime.is_some());
     assert_eq!(r.jenis, "teks");
-    assert!(env.scope.diizinkan.lock().unwrap().is_empty(), "teks tidak butuh akses aset");
-}
-
-#[test]
-fn r37_lingkup_aset_kosong_di_awal_dan_hanya_file_gambar_yang_sudah_divalidasi_pratinjau() {
-    let env = Lingkungan::baru();
-    let gambar = env.file_isi("foto.png", PNG);
-    let teks = env.file_isi("catatan.txt", b"halo");
-    env.pindai_tmp();
-    assert!(env.scope.diizinkan.lock().unwrap().is_empty(), "lingkup aset dimulai kosong");
-    // Path yang belum dipratinjau tidak pernah diizinkan, termasuk lewat open/reveal/dan pratinjau yang ditolak.
-    let _ = c::preview(&env.st, "C:\\x\\foto.png", None, None);
-    assert!(env.scope.diizinkan.lock().unwrap().is_empty());
-
-    c::preview(&env.st, &s(&teks), None, None).unwrap();
-    assert!(env.scope.diizinkan.lock().unwrap().is_empty());
-    let r = c::preview(&env.st, &s(&gambar), None, None).unwrap();
-    assert!(matches!(r.preview, Preview::Gambar { .. }), "{:?}", r.preview);
-    assert_eq!(*env.scope.diizinkan.lock().unwrap(), vec![gambar.clone()], "tepat satu file, bukan folder dan bukan pola");
-    // Pratinjau ulang file yang sama tidak menambah entri.
-    c::preview(&env.st, &s(&gambar), None, None).unwrap();
-    assert_eq!(env.scope.diizinkan.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn keputusan_aset_hanya_untuk_jenis_berpath_dan_hanya_file_biasa() {
-    let tmp = tempfile::tempdir().unwrap();
-    let f = tmp.path().join("a.png");
-    std::fs::write(&f, PNG).unwrap();
-    let folder = tmp.path().join("map");
-    std::fs::create_dir(&folder).unwrap();
-    let gambar = |p: &Path| Preview::Gambar { path: p.to_path_buf(), exif: None };
-    assert_eq!(keputusan_aset(&gambar(&f)), Some(f.clone()));
-    assert_eq!(keputusan_aset(&Preview::Pdf { path: f.clone() }), Some(f.clone()));
-    assert_eq!(keputusan_aset(&Preview::Media { path: f.clone() }), Some(f.clone()));
-    assert_eq!(keputusan_aset(&gambar(&folder)), None, "folder tidak pernah diizinkan");
-    assert_eq!(keputusan_aset(&gambar(&tmp.path().join("tidak_ada.png"))), None);
-    assert_eq!(keputusan_aset(&gambar(Path::new("relatif.png"))), None);
-    assert_eq!(keputusan_aset(&Preview::Meta { note: "x".into() }), None);
-    assert_eq!(keputusan_aset(&Preview::Teks { content: String::new(), truncated: false, hits: 0, ranges: vec![] }), None);
-    assert_eq!(keputusan_aset(&Preview::Thumbnail { png: vec![1] }), None);
-    // Pola glob dan wildcard tidak pernah lolos sebagai path.
-    for pola in ["C:\\x\\*.png", "C:\\x\\**", "C:\\*"] {
-        assert_eq!(keputusan_aset(&gambar(Path::new(pola))), None, "{pola}");
-    }
-}
-
-#[test]
-fn gerbang_aset_membatasi_jumlah_file_per_sesi_dan_tidak_mengizinkan_dobel() {
-    let tmp = tempfile::tempdir().unwrap();
-    let scope = std::sync::Arc::new(ScopePalsu::default());
-    let g = GerbangAset::baru(scope.clone());
-    let mut dibuat: Vec<PathBuf> = Vec::new();
-    for i in 0..(BATAS_FILE_ASET + 3) {
-        let f = tmp.path().join(format!("f{i}.png"));
-        std::fs::write(&f, PNG).unwrap();
-        dibuat.push(f);
-    }
-    for f in &dibuat[..BATAS_FILE_ASET] {
-        assert!(g.izinkan(f), "{f:?}");
-        assert!(g.izinkan(f), "izin ulang tidak menambah entri");
-    }
-    assert_eq!(scope.diizinkan.lock().unwrap().len(), BATAS_FILE_ASET);
-    assert!(!g.izinkan(&dibuat[BATAS_FILE_ASET]), "lewat batas: ditolak, tidak diam-diam diizinkan");
-    assert_eq!(scope.diizinkan.lock().unwrap().len(), BATAS_FILE_ASET);
-    // Contoh kegagalan scope: tidak dianggap diizinkan.
-    struct Rusak;
-    impl ScopeAset for Rusak {
-        fn allow_file(&self, _: &Path) -> Result<(), String> {
-            Err("gagal".into())
-        }
-    }
-    let g2 = GerbangAset::baru(std::sync::Arc::new(Rusak));
-    assert!(!g2.izinkan(&dibuat[0]));
 }
 
 #[test]

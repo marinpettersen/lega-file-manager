@@ -242,9 +242,19 @@ fn r31_kosongkan_karantina_melaporkan_byte_dan_ruang_yang_diukur() {
     let r = c::empty_quarantine(&env.st, 3).unwrap();
     assert_eq!(r.freed, Some(55));
     assert_eq!(r.bytes, Some(60));
-    *env.berkas.hasil_kosong_karantina.lock().unwrap() = Err(OpError::TidakBisaDiurungkan("Karantina sudah dikosongkan".into()));
-    let e = c::empty_quarantine(&env.st, 3).unwrap_err();
-    assert_eq!(e.kode, "os", "galat dari lega-core diterjemahkan menjadi {{ kode, pesan }}");
+    // Jenis galat lega-core dipertahankan sampai ke `kode` (dulu `clone_hasil` palsu meratakan semuanya jadi `os`).
+    for (galat, kode) in [
+        (GalatPalsu::TidakBisaDiurungkan("Karantina sudah dikosongkan".into()), "tidak_bisa_diurungkan"),
+        (GalatPalsu::TidakBerlaku("Entri ini bukan karantina".into()), "tidak_berlaku"),
+        (GalatPalsu::Os("Windows menolak".into()), "os"),
+    ] {
+        *env.berkas.hasil_kosong_karantina.lock().unwrap() = Err(galat);
+        let e = c::empty_quarantine(&env.st, 3).unwrap_err();
+        assert_eq!(e.kode, kode, "galat dari lega-core diterjemahkan menjadi {{ kode, pesan }}");
+    }
+    *env.berkas.hasil_urungkan.lock().unwrap() = Some(Err(GalatPalsu::TidakBisaDiurungkan("Recycle Bin sudah dikosongkan".into())));
+    let id = tambah_entri(&env, OpKind::Recycle, "Q:\\data\\a.txt", true, OpStatus::Selesai);
+    assert_eq!(c::undo(&env.st, Some(id)).unwrap_err().kode, "tidak_bisa_diurungkan");
 }
 
 fn tambah_entri(env: &Lingkungan, kind: OpKind, from: &str, ok: bool, status: OpStatus) -> u64 {
@@ -394,10 +404,27 @@ fn ac17b_hasil_pengosongan_lega_core_diterjemahkan_tanpa_menjadikan_tak_terukur_
     let ok = terjemahkan_kosong(Ok(777)).unwrap();
     assert_eq!((ok.freed, ok.peringatan), (Some(777), None));
     let m = "Recycle Bin sudah dikosongkan, tetapi ruang kosong drive tidak bisa diukur";
-    let tak_terukur = terjemahkan_kosong(Err(OpError::Os(m.into()))).unwrap();
+    let tak_terukur = terjemahkan_kosong(Err(OpError::SudahKosong(m.into()))).unwrap();
     assert_eq!(tak_terukur.freed, None);
     assert_eq!(tak_terukur.peringatan.as_deref(), Some(m));
+    // Varian bertipe, bukan awalan teks: Os dengan teks yang sama tetap galat.
+    assert!(terjemahkan_kosong(Err(OpError::Os(m.into()))).is_err());
     // Kegagalan lain tetap galat.
     assert!(terjemahkan_kosong(Err(OpError::Os("Windows menolak mengosongkan".into()))).is_err());
     assert!(terjemahkan_kosong(Err(OpError::TidakBerlaku("x".into()))).is_err());
+}
+
+#[test]
+fn r5_progres_pindah_selalu_mengirim_panggilan_akhir_walau_dibatasi_100_ms() {
+    let env = Lingkungan::baru();
+    let a = env.file("a.bin", 1);
+    let tujuan = env.p("tujuan");
+    std::fs::create_dir_all(&tujuan).unwrap();
+    env.pindai_tmp();
+    *env.berkas.progres_palsu.lock().unwrap() = vec![(1, 5), (2, 5), (3, 5), (4, 5)];
+    c::move_items(&env.st, &[s(&a)], DestDto::Ada { path: s(&tujuan) }).unwrap();
+    let p = env.em.ambil("move://progress");
+    assert_eq!(p.first().unwrap()["selesai"], 1);
+    assert_eq!((p.last().unwrap()["selesai"].as_u64(), p.last().unwrap()["total"].as_u64()), (Some(1), Some(1)), "panggilan akhir (selesai == total) tidak boleh ikut dibuang pembatas");
+    assert_eq!(p.len(), 2, "yang di tengah dibatasi: {p:?}");
 }

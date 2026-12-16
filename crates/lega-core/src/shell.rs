@@ -105,6 +105,13 @@ fn cek_jalur(path: &Path, file_saja: bool, boleh_online: bool) -> Result<(), Str
     Ok(())
 }
 
+/// Pemeriksaan yang sama dengan Buka dan Pratinjau, untuk pembacaan isi file lewat jalur lain (mis. skema URI shell):
+/// path biasa, file biasa (bukan folder), bukan tautan, dan bukan file yang hanya tersimpan online (membacanya akan
+/// mengunduh). `Err` = teks Indonesia.
+pub fn jalur_aman_baca(path: &Path) -> Result<(), String> {
+    cek_jalur(path, true, false)
+}
+
 /// Kegagalan `open_default`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", content = "note")]

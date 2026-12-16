@@ -8,7 +8,7 @@
 //!   satu thread itu saja; tick berikutnya tidak menumpuk pembacaan baru, dan perintah lain tidak ikut menunggu.
 //! - `drives://changed` hanya dipancarkan bila daftar berbeda dari yang terakhir.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,9 @@ use crate::events::{DRIVES_CHANGED, Pemancar};
 pub const TICK_PENUH: u64 = 5;
 pub const JEDA_TICK: Duration = Duration::from_secs(3);
 const TUNGGU_BACA: Duration = Duration::from_secs(5);
+/// Pembacaan yang melewati batas ini dianggap macet: ditinggalkan (hasilnya dibuang) dan polling berikutnya boleh mulai
+/// baru, supaya satu `list_drives()` yang menggantung tidak menghentikan polling selamanya.
+const BATAS_MACET: Duration = Duration::from_secs(20);
 
 pub trait SumberDrive: Send + Sync {
     /// Bitmask huruf drive (bit 0 = A). Murah, tidak menyentuh drive.
@@ -50,7 +53,10 @@ struct Hasil {
 pub struct DrivePoller {
     sumber: Arc<dyn SumberDrive>,
     em: Arc<dyn Pemancar>,
-    berjalan: AtomicBool,
+    /// (generasi, waktu mulai) pembacaan yang sedang berjalan.
+    berjalan: Mutex<Option<(u64, Instant)>>,
+    generasi: AtomicU64,
+    batas_macet: Mutex<Duration>,
     indeks_tick: AtomicU64,
     topeng_terakhir: Mutex<Option<u32>>,
     hasil: Mutex<Hasil>,
@@ -63,7 +69,9 @@ impl DrivePoller {
         Arc::new(DrivePoller {
             sumber,
             em,
-            berjalan: AtomicBool::new(false),
+            berjalan: Mutex::new(None),
+            generasi: AtomicU64::new(0),
+            batas_macet: Mutex::new(BATAS_MACET),
             indeks_tick: AtomicU64::new(0),
             topeng_terakhir: Mutex::new(None),
             hasil: Mutex::new(Hasil { daftar: None, json: None, seq: 0 }),
@@ -76,8 +84,12 @@ impl DrivePoller {
         *self.tunggu.lock().unwrap_or_else(|e| e.into_inner()) = d;
     }
 
+    pub fn atur_batas_macet(&self, d: Duration) {
+        *self.batas_macet.lock().unwrap_or_else(|e| e.into_inner()) = d;
+    }
+
     pub fn sedang_berjalan(&self) -> bool {
-        self.berjalan.load(Ordering::SeqCst)
+        self.berjalan.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// Hasil pembacaan terakhir (bisa agak usang), tanpa menunggu.
@@ -102,23 +114,37 @@ impl DrivePoller {
 
     /// Mulai satu pembacaan penuh di thread sendiri. `false` bila sudah ada yang berjalan (tidak menumpuk).
     pub fn poll_sekali(self: &Arc<Self>) -> bool {
-        if self.berjalan.swap(true, Ordering::SeqCst) {
-            return false;
-        }
+        let batas = *self.batas_macet.lock().unwrap_or_else(|e| e.into_inner());
+        let gen_saya = {
+            let mut b = self.berjalan.lock().unwrap_or_else(|e| e.into_inner());
+            if b.is_some_and(|(_, mulai)| mulai.elapsed() < batas) {
+                return false;
+            }
+            let g = self.generasi.fetch_add(1, Ordering::SeqCst) + 1;
+            *b = Some((g, Instant::now()));
+            g
+        };
         let ini = self.clone();
         let mulai = std::thread::Builder::new().name("lega-drive".into()).spawn(move || {
-            struct Lepas<'a>(&'a DrivePoller);
+            struct Lepas<'a>(&'a DrivePoller, u64);
             impl Drop for Lepas<'_> {
                 fn drop(&mut self) {
-                    self.0.berjalan.store(false, Ordering::SeqCst);
+                    let mut b = self.0.berjalan.lock().unwrap_or_else(|e| e.into_inner());
+                    // Hanya melepas bila masih pembacaan ini; yang sudah ditinggalkan tidak menyentuh yang baru.
+                    if b.is_some_and(|(g, _)| g == self.1) {
+                        *b = None;
+                    }
                 }
             }
-            let _lepas = Lepas(&ini);
+            let _lepas = Lepas(&ini, gen_saya);
             let daftar = ini.sumber.daftar();
-            ini.simpan(daftar);
+            let masih_berlaku = ini.berjalan.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|(g, _)| g == gen_saya);
+            if masih_berlaku {
+                ini.simpan(daftar);
+            }
         });
         if mulai.is_err() {
-            self.berjalan.store(false, Ordering::SeqCst);
+            *self.berjalan.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return false;
         }
         true

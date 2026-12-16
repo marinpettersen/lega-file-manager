@@ -112,7 +112,7 @@ fn ac12_r21_pencarian_arsip_mengalir_membawa_id_dan_selesai_dengan_done() {
 }
 
 #[test]
-fn pencarian_arsip_dibatalkan_tidak_mengirim_hasil_sebagian() {
+fn pencarian_arsip_dibatalkan_pengguna_tetap_mengirim_hit_yang_sudah_ketemu_ditandai_tidak_lengkap() {
     let env = Lingkungan::baru();
     siapkan_arsip(&env);
     let st = env.st.clone();
@@ -125,7 +125,11 @@ fn pencarian_arsip_dibatalkan_tidak_mengirim_hasil_sebagian() {
     assert_eq!(d["id"], id);
     assert_eq!(d["ok"], false);
     assert_eq!(d["dibatalkan"], true);
-    assert!(env.em.ambil("archive://hit").is_empty());
+    assert_eq!(d["tidak_lengkap"], true);
+    assert_eq!(d["total"], 1);
+    let hit = env.em.ambil("archive://hit");
+    assert_eq!(hit.len(), 1, "hit yang sudah ketemu sebelum dibatalkan tidak dibuang");
+    assert_eq!(hit[0]["id"], id);
     assert!(!c::cancel_archive_search(&env.st), "tidak ada pencarian yang berjalan");
 }
 
@@ -154,6 +158,7 @@ fn pencarian_arsip_baru_membatalkan_yang_lama_dan_hasil_lama_bisa_dibedakan_dari
     let d1 = selesai.iter().find(|d| d["id"] == id1).unwrap();
     let d2 = selesai.iter().find(|d| d["id"] == id2).unwrap();
     assert_eq!(d1["dibatalkan"], true, "pencarian lama dibatalkan oleh yang baru");
+    assert_eq!(d1["total"], 0, "yang digantikan tidak membawa hasil");
     assert_eq!(d2["ok"], true);
     let hit = env.em.ambil("archive://hit");
     assert!(hit.iter().all(|h| h["id"] == id2), "tidak ada hasil dari pencarian lama");

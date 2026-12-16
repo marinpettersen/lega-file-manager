@@ -596,7 +596,7 @@ pub fn jalur_biasa(p: &Path) -> bool {
 
 /// Buka file untuk dibaca dan, di Windows, pastikan yang terbuka file di disk (bukan pipa atau perangkat
 /// yang lolos dari pemeriksaan nama).
-fn buka_file(path: &Path) -> io::Result<File> {
+pub fn buka_file(path: &Path) -> io::Result<File> {
     let f = File::open(path)?;
     #[cfg(windows)]
     {

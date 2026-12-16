@@ -9,4 +9,5 @@ mod palsu;
 mod pindai;
 mod pratinjau;
 mod resolusi;
+mod skema;
 mod sistem;

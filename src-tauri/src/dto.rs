@@ -257,10 +257,12 @@ pub struct OpReportDto {
     pub dibatalkan: bool,
     /// Akar pindaian yang angkanya tidak lagi bisa dipercaya dan perlu dipindai ulang.
     pub perlu_pindai_ulang: Vec<String>,
+    /// Pohon pindaian bersarang yang dibuang karena seluruh isinya hilang; UI menghapusnya dari daftar pindaian.
+    pub pohon_dibuang: Vec<String>,
 }
 
 impl OpReportDto {
-    pub fn dari(r: &OpReport, perlu: Vec<String>) -> OpReportDto {
+    pub fn dari(r: &OpReport, perlu: Vec<String>, dibuang: Vec<String>) -> OpReportDto {
         OpReportDto {
             op_id: r.op_id,
             done: r.done.iter().map(OpItemDto::from).collect(),
@@ -270,6 +272,7 @@ impl OpReportDto {
             journal_error: r.journal_error.clone(),
             dibatalkan: r.dibatalkan,
             perlu_pindai_ulang: perlu,
+            pohon_dibuang: dibuang,
         }
     }
 }

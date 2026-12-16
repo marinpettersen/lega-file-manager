@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use lega_core::ops::{OpReport, Target};
 use lega_core::{DupCtl, DupGroup, Journal, Node, NodeId, ProtectCtx, Tree, is_protected};
 
-use crate::aset::{GerbangAset, ScopeAset};
 use crate::drives::{DrivePoller, SumberDrive};
 use crate::error::AppError;
 use crate::events::Pemancar;
@@ -66,7 +65,6 @@ pub struct Konfigurasi {
     pub journal: Result<Arc<Journal>, String>,
     pub berkas: Arc<dyn Berkas>,
     pub em: Arc<dyn Pemancar>,
-    pub aset: Arc<dyn ScopeAset>,
     pub sumber_drive: Arc<dyn SumberDrive>,
 }
 
@@ -94,6 +92,8 @@ pub(crate) struct JobDup {
 pub(crate) struct JobArsip {
     pub id: u64,
     pub cancel: Arc<AtomicBool>,
+    /// Digantikan oleh pencarian yang lebih baru (bukan dibatalkan pengguna): hasilnya dibuang.
+    pub digantikan: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -120,13 +120,23 @@ pub(crate) struct Inner {
     pub batal_pindah: Option<Arc<AtomicBool>>,
 }
 
+impl Inner {
+    /// Pohon terluar (bukan di dalam pohon lain).
+    pub(crate) fn terluar(&self) -> Vec<(String, Arc<Tree>)> {
+        self.slots
+            .iter()
+            .filter(|s| !self.slots.iter().any(|o| di_bawah_ketat(&s.key, &o.key)))
+            .map(|s| (crate::dto::teks(&s.tree.root_path), s.tree.clone()))
+            .collect()
+    }
+}
+
 pub struct AppState {
     pub data_dir: PathBuf,
     pub protect: ProtectCtx,
     pub journal: Result<Arc<Journal>, String>,
     pub berkas: Arc<dyn Berkas>,
     pub em: Arc<dyn Pemancar>,
-    pub aset: GerbangAset,
     pub drives: Arc<DrivePoller>,
     pub terakhir: Terakhir,
     pub(crate) inner: Mutex<Inner>,
@@ -139,23 +149,51 @@ pub struct AppState {
 }
 
 /// Mengunci operasi berkas; dilepas di `Drop` (termasuk saat panik).
+///
+/// `epoch` hanya naik bila operasi benar-benar mulai mengubah berkas ([`KunciOperasi::mulai_ubah`]); operasi yang ditolak
+/// lebih awal atau tidak menyentuh data pindaian tidak membuat pindaian yang sedang berjalan ditandai usang. Bila panik
+/// terjadi sesudah `mulai_ubah`, berkas mungkin sudah berubah: pohon yang memuat path itu ditandai perlu dipindai ulang.
 pub struct KunciOperasi<'a> {
     st: &'a AppState,
+    menyentuh: std::cell::RefCell<Option<Vec<PathBuf>>>,
+}
+
+impl KunciOperasi<'_> {
+    /// Panggil tepat sebelum lega-core diminta mengubah berkas. `paths` = yang mungkin terpengaruh.
+    pub fn mulai_ubah(&self, paths: Vec<PathBuf>) {
+        self.st.epoch.fetch_add(1, Ordering::SeqCst);
+        *self.menyentuh.borrow_mut() = Some(paths);
+    }
 }
 
 impl Drop for KunciOperasi<'_> {
     fn drop(&mut self) {
+        let disentuh = self.menyentuh.borrow_mut().take();
         {
             let mut g = self.st.kunci();
             g.op_sibuk = false;
             g.batal_pindah = None;
         }
-        self.st.epoch.fetch_add(1, Ordering::SeqCst);
+        if let Some(paths) = disentuh {
+            if std::thread::panicking() {
+                self.st.tandai_terpengaruh(&paths);
+            }
+            self.st.epoch.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
 pub(crate) fn nama_huruf_kecil(n: &str) -> String {
     n.to_lowercase()
+}
+
+/// Akibat satu operasi pada pohon pindaian.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HasilTerap {
+    /// Root pohon yang ditandai perlu dipindai ulang.
+    pub perlu: Vec<String>,
+    /// Root pohon yang dibuang dari state karena seluruh isinya hilang.
+    pub dibuang: Vec<String>,
 }
 
 /// Hasil resolusi satu path.
@@ -236,7 +274,6 @@ impl AppState {
             journal: k.journal,
             berkas: k.berkas,
             em: k.em,
-            aset: GerbangAset::baru(k.aset),
             drives,
             terakhir,
             inner: Mutex::new(Inner::default()),
@@ -273,8 +310,7 @@ impl AppState {
             }
             g.op_sibuk = true;
         }
-        self.epoch.fetch_add(1, Ordering::SeqCst);
-        Ok(KunciOperasi { st: self })
+        Ok(KunciOperasi { st: self, menyentuh: std::cell::RefCell::new(None) })
     }
 
     pub(crate) fn pasang_bendera_batal_pindah(&self, b: Arc<AtomicBool>) {
@@ -309,12 +345,7 @@ impl AppState {
 
     /// Pohon terluar saja (bukan di dalam pohon lain), terurut menurut pemasangan. Mengembalikan `(root, pohon)`.
     pub(crate) fn pohon_terluar(&self) -> Vec<(String, Arc<Tree>)> {
-        let g = self.kunci();
-        g.slots
-            .iter()
-            .filter(|s| !g.slots.iter().any(|o| di_bawah_ketat(&s.key, &o.key)))
-            .map(|s| (crate::dto::teks(&s.tree.root_path), s.tree.clone()))
-            .collect()
+        self.kunci().terluar()
     }
 
     fn snapshot(&self) -> Vec<SnapSlot> {
@@ -391,13 +422,15 @@ impl AppState {
 
     /// Terapkan hasil operasi ke pohon dan grup duplikat tanpa memindai ulang (R-30).
     ///
-    /// - Item yang benar-benar hilang dari asalnya (`done`) dikeluarkan lewat `Tree::apply_removed`.
+    /// - Item yang benar-benar hilang dari asalnya (`done`) dikeluarkan lewat `Tree::apply_removed`, dan semua anggota
+    ///   grup duplikat di atau di bawah path itu ikut dibuang.
+    /// - Pohon yang root-nya di atau di bawah path yang hilang sepenuhnya (pindaian bersarang, mis. `C:\x\y` saat
+    ///   `C:\x\y` dihapus lewat pohon `C:\x`) dibuang dari state: [`HasilTerap::dibuang`].
     /// - Item yang dilewati di dalam folder yang `done` (tautan dan hanya-online yang tertinggal saat folder dipindah
-    ///   antar drive) membuat folder itu tidak dikeluarkan dan pohonnya ditandai perlu dipindai ulang.
+    ///   antar drive) membuat folder itu tidak dikeluarkan; pohon yang memuatnya DAN pohon bersarang di bawahnya
+    ///   ditandai perlu dipindai ulang.
     /// - `tandai`: path yang kini berisi item baru (tujuan pindah, hasil urungkan); pohon yang memuatnya ditandai.
-    ///
-    /// Mengembalikan root pohon yang ditandai perlu dipindai ulang oleh panggilan ini.
-    pub fn terapkan_laporan(&self, rep: &OpReport, tandai: &[PathBuf]) -> Vec<String> {
+    pub fn terapkan_laporan(&self, rep: &OpReport, tandai: &[PathBuf]) -> HasilTerap {
         let dilewati: Vec<Vec<String>> = rep.skipped.iter().map(|(p, _)| jalur::kunci(p)).collect();
         let mut hilang: Vec<PathBuf> = Vec::new();
         let mut sebagian: Vec<PathBuf> = Vec::new();
@@ -430,6 +463,14 @@ impl AppState {
                 }
             }
         }
+        for p in &sebagian {
+            let k = jalur::kunci(p);
+            for (si, s) in g.slots.iter().enumerate() {
+                if di_bawah_atau_sama(&s.key, &k) {
+                    perlu.insert(si);
+                }
+            }
+        }
         for (si, ids) in keluar.into_iter().enumerate() {
             if !ids.is_empty() {
                 Arc::make_mut(&mut g.slots[si].tree).apply_removed(&ids);
@@ -442,9 +483,24 @@ impl AppState {
         if !keys.is_empty() {
             kurangi_grup(&mut g.dup, &keys);
         }
-        let mut roots: Vec<String> = perlu.iter().map(|&si| crate::dto::teks(&g.slots[si].tree.root_path)).collect();
-        roots.sort();
-        roots
+        // Pohon bersarang di dalam path yang hilang sepenuhnya tidak punya isi lagi.
+        let mut dibuang: Vec<String> = Vec::new();
+        let mut roots_perlu: Vec<String> = Vec::new();
+        for (si, s) in g.slots.iter().enumerate() {
+            let root = crate::dto::teks(&s.tree.root_path);
+            if keys.iter().any(|k| di_bawah_atau_sama(&s.key, k)) {
+                dibuang.push(root);
+            } else if perlu.contains(&si) {
+                roots_perlu.push(root);
+            }
+        }
+        if !dibuang.is_empty() {
+            g.slots.retain(|s| !keys.iter().any(|k| di_bawah_atau_sama(&s.key, k)));
+            g.tree_gen += 1;
+        }
+        roots_perlu.sort();
+        dibuang.sort();
+        HasilTerap { perlu: roots_perlu, dibuang }
     }
 
     /// Grup duplikat saat ini (yang sudah pasti, final atau mengalir).
@@ -454,11 +510,12 @@ impl AppState {
     }
 }
 
-/// Buang `keys` dari semua grup; grup di bawah dua salinan dihapus, penghematan dihitung ulang.
+/// Buang dari semua grup setiap anggota yang berada di atau di bawah salah satu `keys` (file atau folder yang hilang);
+/// grup di bawah dua salinan dihapus, penghematan dihitung ulang.
 fn kurangi_grup(d: &mut StatusDup, keys: &HashSet<Vec<String>>) {
     for daftar in [&mut d.mengalir, &mut d.akhir] {
         for g in daftar.iter_mut() {
-            g.files.retain(|f| !keys.contains(&jalur::kunci(&f.path)));
+            g.files.retain(|f| !tercakup(&jalur::kunci(&f.path), keys));
             g.savings = g.size.saturating_mul(g.files.len().saturating_sub(1) as u64);
         }
         daftar.retain(|g| g.files.len() >= 2);
@@ -468,13 +525,31 @@ fn kurangi_grup(d: &mut StatusDup, keys: &HashSet<Vec<String>>) {
     }
 }
 
+/// `k` sama dengan atau di bawah salah satu path di `keys` (diperiksa lewat awalan, jadi murah untuk banyak path).
+pub(crate) fn tercakup(k: &[String], keys: &HashSet<Vec<String>>) -> bool {
+    (1..=k.len()).any(|n| keys.contains(&k[..n]))
+}
+
 impl AppState {
     /// Tandai pohon yang memuat salah satu `paths` sebagai perlu dipindai ulang; kembalikan root-nya.
     pub fn tandai_perlu_pindai(&self, paths: &[PathBuf]) -> Vec<String> {
+        self.tandai_dengan(paths, false)
+    }
+
+    /// Seperti [`Self::tandai_perlu_pindai`], tetapi juga pohon bersarang di bawah path (dipakai saat operasi panik
+    /// sesudah mungkin mengubah berkas: isi folder itu tidak lagi bisa dipercaya).
+    pub fn tandai_terpengaruh(&self, paths: &[PathBuf]) -> Vec<String> {
+        self.tandai_dengan(paths, true)
+    }
+
+    fn tandai_dengan(&self, paths: &[PathBuf], dengan_dalam: bool) -> Vec<String> {
         let mut g = self.kunci();
         let mut roots = Vec::new();
         for s in g.slots.iter_mut() {
-            if paths.iter().any(|p| di_bawah_atau_sama(&jalur::kunci(p), &s.key)) {
+            if paths.iter().any(|p| {
+                let k = jalur::kunci(p);
+                di_bawah_atau_sama(&k, &s.key) || (dengan_dalam && di_bawah_atau_sama(&s.key, &k))
+            }) {
                 s.perlu_pindai_ulang = true;
                 roots.push(crate::dto::teks(&s.tree.root_path));
             }

@@ -192,7 +192,17 @@ fn csp_ketat_lingkup_aset_kosong_dan_izin_minimal() {
     let conf = json(include_str!("../../tauri.conf.json"));
     let csp = conf["app"]["security"]["csp"].as_str().expect("CSP harus diisi (bukan null)");
     assert!(csp.contains("default-src 'self'"));
-    assert!(csp.contains("asset:") && csp.contains("http://asset.localhost"), "gambar/media/PDF lewat protokol aset");
+    assert!(csp.contains("lega:") && csp.contains("http://lega.localhost"), "gambar/media/PDF lewat skema lega");
+    assert!(!csp.contains("asset:") && !csp.contains("asset.localhost"), "protokol aset Tauri tidak dipakai lagi");
+    for arah in csp.split(';') {
+        let a = arah.trim_start();
+        if a.starts_with("frame-src") || a.starts_with("object-src") {
+            assert!(!a.contains("data:"), "data: tidak boleh di frame/object: {a}");
+        }
+        if a.starts_with("object-src") || a.starts_with("frame-src") || a.starts_with("media-src") {
+            assert!(a.contains("blob:"), "PDF/media inline lewat Blob URL: {a}");
+        }
+    }
     assert!(csp.contains("ipc:") && csp.contains("http://ipc.localhost"));
     assert!(!csp.contains('*'), "tanpa wildcard: {csp}");
     assert!(!csp.contains("unsafe-eval"));
@@ -202,33 +212,32 @@ fn csp_ketat_lingkup_aset_kosong_dan_izin_minimal() {
         }
     }
     for token in csp.split_whitespace().map(|t| t.trim_end_matches(';')).filter(|t| t.starts_with("http://") || t.starts_with("https://") || t.starts_with("ws")) {
-        assert!(token == "http://asset.localhost" || token == "http://ipc.localhost", "host luar di CSP: {token}");
+        assert!(token == "http://lega.localhost" || token == "http://ipc.localhost", "host luar di CSP: {token}");
     }
     // Mode dev tetap bisa memuat Vite, tanpa host jauh.
     assert_eq!(conf["build"]["devUrl"], "http://localhost:1420");
     let dev = conf["app"]["security"]["devCsp"].as_str().expect("devCsp untuk Vite");
     assert!(dev.contains("ws://localhost:1420") && dev.contains("http://localhost:1420"));
     assert!(!dev.contains('*'));
-    for token in dev.split_whitespace().map(|t| t.trim_end_matches(';')).filter(|t| t.contains("://") && !t.starts_with("asset:") && !t.starts_with("ipc:")) {
+    for token in dev.split_whitespace().map(|t| t.trim_end_matches(';')).filter(|t| t.contains("://") && !t.starts_with("lega:") && !t.starts_with("ipc:")) {
         assert!(token.contains("localhost"), "host luar di devCsp: {token}");
     }
     let aset = &conf["app"]["security"]["assetProtocol"];
-    assert_eq!(aset["enable"], true);
-    assert_eq!(aset["scope"], serde_json::json!([]), "lingkup aset dimulai kosong; file diizinkan satu per satu saat pratinjau");
+    assert!(aset.is_null() || aset["enable"] != true, "protokol aset Tauri mati: file dilayani skema lega per permintaan");
 }
 
 #[test]
-fn kapabilitas_hanya_core_default_tanpa_izin_berkas_atau_dialog_untuk_frontend() {
+fn kapabilitas_hanya_mendengarkan_event_tanpa_izin_berkas_atau_dialog_untuk_frontend() {
     let cap = json(include_str!("../../capabilities/default.json"));
-    assert_eq!(cap["permissions"], serde_json::json!(["core:default"]));
+    assert_eq!(cap["permissions"], serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten"]));
     assert_eq!(cap["windows"], serde_json::json!(["main"]));
 }
 
 #[test]
-fn manifes_mensyaratkan_rust_189_dan_fitur_aset_serta_plugin_resmi() {
+fn manifes_mensyaratkan_rust_189_dan_plugin_resmi() {
     let kita = include_str!("../../Cargo.toml");
     assert!(kita.contains("rust-version = \"1.89\""));
-    assert!(kita.contains("protocol-asset"));
+    assert!(!kita.contains("protocol-asset"), "protokol aset diganti skema lega");
     assert!(kita.contains("tauri-plugin-single-instance") && kita.contains("tauri-plugin-dialog"));
     let inti = include_str!("../../../crates/lega-core/Cargo.toml");
     assert!(inti.contains("rust-version = \"1.89\""));
@@ -236,3 +245,95 @@ fn manifes_mensyaratkan_rust_189_dan_fitur_aset_serta_plugin_resmi() {
 
 #[allow(dead_code)]
 fn _pakai(_: Arc<()>) {}
+
+#[test]
+fn r1_pembacaan_drive_yang_macet_ditinggalkan_dan_polling_berlanjut() {
+    let em = PemancarPalsu::baru();
+    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 1)], 1);
+    let g = Gerbang::baru();
+    *sumber.macet.lock().unwrap() = Some(g.clone());
+    let p = DrivePoller::baru(sumber.clone(), em.clone());
+    p.atur_batas_macet(Duration::from_millis(80));
+    assert!(p.poll_sekali());
+    g.tunggu_sampai();
+    assert!(!p.poll_sekali(), "belum lewat batas macet: tidak menumpuk");
+    std::thread::sleep(Duration::from_millis(120));
+    // Sudah lewat batas: pembacaan yang menggantung ditinggalkan dan yang baru boleh mulai. Pembacaan baru ikut macet
+    // di sini (gerbang yang sama), tetapi ia sudah dimulai: polling tidak berhenti selamanya.
+    *sumber.macet.lock().unwrap() = None;
+    assert!(p.poll_sekali(), "polling harus bisa jalan lagi walau pembacaan lama masih menggantung");
+    tunggu_diam(&p);
+    assert_eq!(em.ambil("drives://changed").len(), 1);
+    g.buka();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(em.ambil("drives://changed").len(), 1, "hasil pembacaan yang ditinggalkan dibuang");
+}
+
+#[test]
+fn r28a_gerbang_kapasitas_hanya_membaca_drive_target_dan_menolak_bila_lambat() {
+    use crate::fileops::baca_drive_target;
+    use lega_core::ops::Target;
+    let t = |p: &str| Target { path: p.into(), size: 1, mtime: 0 };
+    let dipanggil = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let d2 = dipanggil.clone();
+    let baca = Arc::new(move |r: &std::path::Path| {
+        d2.lock().unwrap().push(r.to_string_lossy().into_owned());
+        Some(drive_palsu('Q', 1))
+    });
+    let hasil = baca_drive_target(&[t("Q:\\a\\x.bin"), t("q:\\b\\y.bin")], baca, Duration::from_secs(5)).unwrap();
+    assert_eq!(hasil.len(), 1);
+    assert_eq!(*dipanggil.lock().unwrap(), vec!["Q:\\".to_string()], "drive lain (R:) tidak dibaca");
+
+    // Drive yang menggantung: ditolak dengan pesan jelas dalam batas waktu, tidak menunggu selamanya.
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    let macet = Arc::new(move |_: &std::path::Path| {
+        g2.tahan();
+        None
+    });
+    let t0 = Instant::now();
+    let e = baca_drive_target(&[t("R:\\a.bin")], macet, Duration::from_millis(150)).unwrap_err();
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert!(e.to_string().contains("tidak menjawab") && e.to_string().contains("Tidak ada yang dihapus"), "{e}");
+    g.buka();
+}
+
+#[test]
+fn operasi_yang_ditolak_lebih_awal_tidak_menaikkan_epoch_dan_yang_berjalan_menaikkannya() {
+    let env = Lingkungan::baru();
+    let a = env.file("a.bin", 10);
+    env.st.pasang_pohon(pohon_sintetis("Q:\\Windows", &[("x.dll", 5)]));
+    env.pindai_tmp();
+    let e0 = env.st.epoch_sekarang();
+    assert!(c::delete_items(&env.st, &["Z:\\tidak\\ada".to_string()]).is_err());
+    assert!(c::delete_items(&env.st, &["Q:\\Windows\\x.dll".to_string()]).is_err());
+    assert!(c::empty_recycle_bin(&env.st, "relatif").is_err());
+    assert_eq!(env.st.epoch_sekarang(), e0, "penolakan dini tidak boleh membuat pindaian lain dianggap usang");
+    c::delete_items(&env.st, &[a.to_string_lossy().into_owned()]).unwrap();
+    assert!(env.st.epoch_sekarang() > e0);
+}
+
+#[test]
+fn operasi_yang_panik_sesudah_mulai_mengubah_menandai_pohon_perlu_pindai_ulang() {
+    let env = Lingkungan::baru();
+    let a = env.file("a.bin", 10);
+    env.pindai_tmp();
+    *env.berkas.recycle_fn.lock().unwrap() = Some(Arc::new(|_| panic!("panik uji")));
+    let st = env.st.clone();
+    let pa = a.to_string_lossy().into_owned();
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c::delete_items(&st, &[pa]))).is_err());
+    assert!(c::list_scans(&env.st)[0].perlu_pindai_ulang, "berkas mungkin sudah berubah");
+}
+
+#[test]
+fn r28a_drive_target_yang_infonya_tak_terbaca_menolak_penghapusan_tanpa_pemeriksaan_kapasitas() {
+    use crate::fileops::baca_drive_target;
+    use lega_core::ops::{OpError, Target};
+    let t = Target { path: "Q:\\a.bin".into(), size: 1, mtime: 0 };
+    let baca = Arc::new(|_: &std::path::Path| None);
+    let e = baca_drive_target(&[t], baca, Duration::from_secs(5)).unwrap_err();
+    match e {
+        OpError::TidakBerlaku(m) => assert!(m.contains("tidak bisa dibaca") && m.contains("Tidak ada yang dihapus"), "{m}"),
+        lain => panic!("harusnya ditolak: {lain}"),
+    }
+}

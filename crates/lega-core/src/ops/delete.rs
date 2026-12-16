@@ -578,7 +578,7 @@ pub fn empty_quarantine(op_id: u64, ctx: &ProtectCtx, j: &Journal) -> Result<u64
         return Err(OpError::SebagianGagal { bytes, gagal });
     }
     j.set_status(op_id, OpStatus::TidakBisaDiurungkan { alasan: ALASAN_KARANTINA_KOSONG.into() })
-        .map_err(|err| OpError::Os(format!("Karantina sudah dikosongkan, tetapi riwayat gagal diperbarui ({})", kode_io(&err))))?;
+        .map_err(|err| OpError::SudahKosong(format!("Karantina sudah dikosongkan, tetapi riwayat gagal diperbarui ({})", kode_io(&err))))?;
     Ok(bytes)
 }
 
@@ -613,10 +613,10 @@ pub fn empty_recycle_bin(drive: &Path, j: &Journal) -> Result<u64, OpError> {
     platform::empty_bin(&root).map_err(OpError::Os)?;
     let sesudah = platform::free_space(&root);
     mark_recycle_emptied(&root, j)
-        .map_err(|e| OpError::Os(format!("Recycle Bin sudah dikosongkan, tetapi riwayat gagal diperbarui ({})", kode_io(&e))))?;
+        .map_err(|e| OpError::SudahKosong(format!("Recycle Bin sudah dikosongkan, tetapi riwayat gagal diperbarui ({})", kode_io(&e))))?;
     match (sebelum, sesudah) {
         (Some(a), Some(b)) => Ok(b.saturating_sub(a)),
-        _ => Err(OpError::Os("Recycle Bin sudah dikosongkan, tetapi ruang kosong drive tidak bisa diukur".into())),
+        _ => Err(OpError::SudahKosong("Recycle Bin sudah dikosongkan, tetapi ruang kosong drive tidak bisa diukur".into())),
     }
 }
 

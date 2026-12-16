@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Izin jendela utama",
+  "description": "Izin jendela utama: hanya mendengarkan event dari backend. Perintah aplikasi tidak butuh izin tambahan; berkas dan dialog hanya lewat perintah backend.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

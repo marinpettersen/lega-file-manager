@@ -2,8 +2,12 @@
 //! kosongkan, urungkan) lewat trait [`Berkas`], sehingga test memakai tiruan dan tidak pernah menyentuh
 //! Recycle Bin atau drive nyata.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use lega_core::drives::DriveInfo;
 
 use lega_core::ops::movefs::{Dest, MoveOpts};
 use lega_core::ops::{OpError, OpReport, Target};
@@ -45,9 +49,61 @@ pub trait Berkas: Send + Sync {
 pub fn terjemahkan_kosong(r: Result<u64, OpError>) -> Result<HasilKosong, OpError> {
     match r {
         Ok(freed) => Ok(HasilKosong { freed: Some(freed), bytes: None, peringatan: None }),
-        Err(OpError::Os(m)) if m.starts_with("Recycle Bin sudah dikosongkan") => Ok(HasilKosong { freed: None, bytes: None, peringatan: Some(m) }),
+        Err(OpError::SudahKosong(m)) => Ok(HasilKosong { freed: None, bytes: None, peringatan: Some(m) }),
         Err(e) => Err(e),
     }
+}
+
+/// Pembaca info satu drive (diganti di test).
+pub type PembacaDrive = Arc<dyn Fn(&Path) -> Option<DriveInfo> + Send + Sync>;
+
+/// Batas waktu membaca info drive untuk gerbang kapasitas Recycle Bin.
+pub const BATAS_BACA_DRIVE: Duration = Duration::from_secs(10);
+
+/// Info segar HANYA untuk drive yang memuat `targets` (R-28a butuh data terkini, tetapi drive lain yang lambat atau
+/// terputus tidak boleh ikut menahan operasi). Dibaca di thread terpisah dengan batas waktu; bila habis, ditolak
+/// dengan pesan jelas (thread yang macet ditinggalkan, tidak ada yang menunggunya).
+pub fn baca_drive_target(
+    targets: &[Target],
+    baca: PembacaDrive,
+    batas: Duration,
+) -> Result<Vec<DriveInfo>, OpError> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for t in targets {
+        if let Some(r) = crate::sistem::akar_drive(&t.path)
+            && !roots.iter().any(|x| crate::jalur::kunci(x) == crate::jalur::kunci(&r))
+        {
+            roots.push(r);
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let roots2 = roots.clone();
+    let _ = std::thread::Builder::new().name("lega-baca-drive".into()).spawn(move || {
+        let hasil: Vec<(PathBuf, Option<DriveInfo>)> = roots2.iter().map(|r| (r.clone(), baca(r))).collect();
+        let _ = tx.send(hasil);
+    });
+    let daftar_root = || roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", ");
+    let hasil = rx.recv_timeout(batas).map_err(|_| {
+        OpError::TidakBerlaku(format!(
+            "Drive {} tidak menjawab dalam {} detik, jadi kapasitas Recycle Bin tidak bisa diperiksa. Tidak ada yang dihapus. Coba lagi, atau periksa drive itu.",
+            daftar_root(),
+            batas.as_secs()
+        ))
+    })?;
+    // Drive yang infonya tidak terbaca: tolak (R-28a butuh data kapasitas; tidak boleh lanjut tanpa pemeriksaan).
+    let mut out = Vec::with_capacity(hasil.len());
+    for (root, info) in hasil {
+        match info {
+            Some(i) => out.push(i),
+            None => {
+                return Err(OpError::TidakBerlaku(format!(
+                    "Info drive {} tidak bisa dibaca, jadi kapasitas Recycle Bin tidak bisa diperiksa. Tidak ada yang dihapus. Pastikan drive terhubung, lalu coba lagi.",
+                    root.display()
+                )));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Implementasi sungguhan: meneruskan ke lega-core.
@@ -55,7 +111,7 @@ pub struct BerkasNyata;
 
 impl Berkas for BerkasNyata {
     fn recycle(&self, t: Vec<Target>, ctx: &ProtectCtx, j: &Journal) -> Result<OpReport, OpError> {
-        let drives = lega_core::drives::list_drives();
+        let drives = baca_drive_target(&t, Arc::new(lega_core::drives::drive_info_for), BATAS_BACA_DRIVE)?;
         lega_core::ops::delete::delete_to_recycle(t, &drives, ctx, j)
     }
 
@@ -91,7 +147,12 @@ impl Berkas for BerkasNyata {
             })
             .and_then(|r| crate::sistem::akar_drive(&r));
         let sebelum = drive.as_deref().and_then(crate::sistem::ruang_kosong);
-        let bytes = lega_core::ops::delete::empty_quarantine(op_id, ctx, j)?;
+        let bytes = match lega_core::ops::delete::empty_quarantine(op_id, ctx, j) {
+            Ok(b) => b,
+            // Sudah dikosongkan tetapi riwayat gagal diperbarui: bukan kegagalan, tampilkan sebagai peringatan.
+            Err(OpError::SudahKosong(m)) => return Ok(HasilKosong { freed: None, bytes: None, peringatan: Some(m) }),
+            Err(e) => return Err(e),
+        };
         let sesudah = drive.as_deref().and_then(crate::sistem::ruang_kosong);
         let freed = match (sebelum, sesudah) {
             (Some(a), Some(b)) => Some(b.saturating_sub(a)),

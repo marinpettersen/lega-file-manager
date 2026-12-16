@@ -204,6 +204,18 @@ pub fn list_drives() -> Vec<DriveInfo> {
     Vec::new()
 }
 
+/// Info satu drive saja (`root` berbentuk `C:\`), segar. Dipakai gerbang kapasitas Recycle Bin (R-28a) supaya drive
+/// lain yang lambat atau terputus tidak ikut dibaca. `None` bila drive tidak terbaca.
+#[cfg(windows)]
+pub fn drive_info_for(root: &std::path::Path) -> Option<DriveInfo> {
+    win::drive_info(&root.to_string_lossy())
+}
+
+#[cfg(not(windows))]
+pub fn drive_info_for(_root: &std::path::Path) -> Option<DriveInfo> {
+    None
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -242,7 +254,7 @@ mod win {
     }
 
     /// `root` berbentuk `C:\`.
-    fn drive_info(root: &str) -> Option<DriveInfo> {
+    pub fn drive_info(root: &str) -> Option<DriveInfo> {
         let w = wide(root);
         let p = PCWSTR(w.as_ptr());
 

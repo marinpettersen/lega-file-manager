@@ -1,4 +1,3 @@
-pub mod aset;
 pub mod bridge;
 pub mod commands;
 pub mod drives;
@@ -9,6 +8,7 @@ pub mod fileops;
 pub mod jalur;
 pub mod state;
 pub mod sistem;
+pub mod skema;
 pub mod terakhir;
 
 #[cfg(test)]
@@ -72,6 +72,25 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        // Foto, PDF, dan media: satu file per permintaan, diperiksa ulang tiap kali (lihat `skema`).
+        .register_asynchronous_uri_scheme_protocol(skema::NAMA_SKEMA, |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let uri_path = request.uri().path().to_string();
+            let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(String::from);
+            tauri::async_runtime::spawn_blocking(move || {
+                let r = match app.try_state::<Arc<AppState>>() {
+                    Some(st) => skema::layani(&st, &uri_path, range.as_deref()),
+                    None => skema::Respons { status: 503, headers: vec![], body: b"Lega belum siap".to_vec() },
+                };
+                let mut b = tauri::http::Response::builder().status(r.status);
+                for (k, v) in r.headers {
+                    b = b.header(k, v);
+                }
+                if let Ok(resp) = b.body(std::borrow::Cow::Owned(r.body)) {
+                    responder.respond(resp);
+                }
+            });
+        })
         .setup(|app| {
             let data_dir = folder_data();
             let jurnal = match data_dir.as_deref().map(buka_jurnal) {
@@ -87,8 +106,6 @@ pub fn run() {
                 journal: jurnal,
                 berkas: Arc::new(BerkasNyata),
                 em: Arc::new(PemancarTauri(app.handle().clone())),
-                // Lingkup aset dimulai kosong (tauri.conf.json); file diizinkan satu per satu oleh `preview`.
-                aset: Arc::new(app.asset_protocol_scope()),
                 sumber_drive: Arc::new(SumberNyata),
             });
             st.drives.mulai_polling();

@@ -679,3 +679,56 @@ fn r13_min_size_nol_dijepit_file_kosong_tidak_ikut() {
     assert_eq!(nama(&g[0]), ["k1.bin", "k2.bin"]);
     assert_eq!(g[0].size, 10);
 }
+
+// ------------------------------------------------------------------ R-17: file fisik yang sama di dua path
+
+#[test]
+fn r17_hardlink_bukan_salinan_dan_hanya_dihitung_sekali() {
+    let fx = Fixture::new();
+    let d = isi(80, 3000);
+    let a = tulis(&fx, "a/a.bin", &d);
+    fs::create_dir_all(fx.p("b")).unwrap();
+    fs::hard_link(&a, fx.p("b/tautan.bin")).unwrap();
+    let t = pindai(&fx);
+    assert!(cari(&t, 1, &ctx_bebas()).is_empty(), "dua nama untuk file yang sama bukan duplikat (menghapus satu tidak membebaskan apa pun)");
+    tulis(&fx, "c/c.bin", &d);
+    let t = pindai(&fx);
+    let g = cari(&t, 1, &ctx_bebas());
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].files.len(), 2, "hardlink dan aslinya satu entri: {:?}", nama(&g[0]));
+    assert_eq!(g[0].savings, 3000);
+}
+
+#[test]
+fn r17_akar_junction_membuat_file_sama_muncul_dua_kali_tetapi_bukan_dua_salinan() {
+    let fx = Fixture::new();
+    let d = isi(81, 3000);
+    let x = tulis(&fx, "asli/x.bin", &d);
+    tulis(&fx, "asli/y.bin", &d);
+    let j = fx.junction("tautan", "asli");
+    let t1 = scan::scan(&fx.p("asli"), &|_| {}, &AtomicBool::new(false)).unwrap();
+    let t2 = scan::scan(&j, &|_| {}, &AtomicBool::new(false)).unwrap();
+    let g = find_duplicates(&[&t1, &t2], 1, &ctx_bebas(), &DupCtl::default(), &|_| {}, &|_| {}).unwrap();
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].files.len(), 2, "x.bin lewat dua path tetap satu file: {:?}", g[0].files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
+
+    // removal_targets: salinan yang disimpan dan target yang ternyata file yang sama ditolak.
+    let md = fs::metadata(&x).unwrap();
+    let mk = |p: PathBuf| DupFile { id: NodeId(0), tree_idx: 0, path: p, size: 3000, mtime: lega_core::ops::Target::from_path(&x).unwrap().mtime, created: 0 };
+    let _ = md;
+    let grup_palsu = grup(vec![mk(x.clone()), mk(j.join("x.bin"))]);
+    assert!(matches!(removal_targets(&grup_palsu, 0), Err(OpError::TidakBerlaku(_))), "target yang file-nya sama dengan yang disimpan ditolak");
+}
+
+#[test]
+fn r17_removal_targets_menolak_bila_identitas_file_tidak_terbaca() {
+    let fx = Fixture::new();
+    let d = isi(82, 3000);
+    let a = tulis(&fx, "a.bin", &d);
+    let mtime = lega_core::ops::Target::from_path(&a).unwrap().mtime;
+    let mk = |p: PathBuf| DupFile { id: NodeId(0), tree_idx: 0, path: p, size: 3000, mtime, created: 0 };
+    // Target ada tetapi identitasnya tidak terbaca (folder tidak bisa dibuka sebagai file): gagal tertutup.
+    let folder = fx.dir("bukan_file");
+    let g = grup(vec![mk(a), mk(folder)]);
+    assert!(matches!(removal_targets(&g, 0), Err(OpError::TidakBerlaku(_))));
+}

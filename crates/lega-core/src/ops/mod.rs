@@ -211,6 +211,9 @@ pub enum OpError {
     TidakBerlaku(String),
     /// Kegagalan sistem; teks Indonesia.
     Os(String),
+    /// Pengosongan permanen SUDAH terjadi, tetapi hasilnya tidak lengkap (ruang kosong tidak terukur, atau riwayat gagal
+    /// diperbarui). Bukan kegagalan operasi: UI menampilkan pesannya sebagai peringatan, bukan angka 0.
+    SudahKosong(String),
     /// Sebagian item gagal; yang berhasil sudah terjadi (`bytes`).
     SebagianGagal { bytes: u64, gagal: Vec<(PathBuf, String)> },
 }
@@ -222,7 +225,7 @@ impl fmt::Display for OpError {
             OpError::EntriTidakAda(id) => write!(f, "Entri riwayat {id} tidak ditemukan"),
             OpError::TidakBisaDiurungkan(a) => write!(f, "Tidak bisa diurungkan: {a}"),
             OpError::TidakBerlaku(a) => f.write_str(a),
-            OpError::Os(a) => f.write_str(a),
+            OpError::Os(a) | OpError::SudahKosong(a) => f.write_str(a),
             OpError::SebagianGagal { gagal, .. } => write!(f, "{} item gagal diproses", gagal.len()),
         }
     }

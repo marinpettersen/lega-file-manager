@@ -47,6 +47,7 @@ impl From<OpError> for AppError {
             OpError::TidakBisaDiurungkan(_) => "tidak_bisa_diurungkan",
             OpError::TidakBerlaku(_) => "tidak_berlaku",
             OpError::Os(_) => "os",
+            OpError::SudahKosong(_) => "sudah_kosong",
             OpError::SebagianGagal { .. } => "sebagian_gagal",
         };
         AppError::new(kode, e.to_string())

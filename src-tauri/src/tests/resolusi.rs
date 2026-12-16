@@ -340,3 +340,29 @@ fn akar_dari_satu_satunya_pohon_tetap_ditolak_walau_ada_pohon_bersarang_di_bawah
     assert_eq!(c::delete_items(&env3.st, &[s(&env3.p("x/y"))]).unwrap_err().kode, "akar_pindaian");
     let _ = (y, y2);
 }
+
+#[test]
+fn r34_laporan_urungkan_bukan_penghapusan_pohon_tidak_dibuang_dan_node_tidak_dikeluarkan() {
+    use lega_core::{OpKind, OpStatus};
+    for luar_dulu in [true, false] {
+        let env = Lingkungan::baru();
+        let (x, y, f) = sarang(&env, luar_dulu);
+        let j = env.st.journal.as_ref().unwrap();
+        let item = lega_core::OpItem { from: y.clone(), to: None, size: 1, ok: true, error: None, dipulihkan: None };
+        let id = j.begin(OpKind::Recycle, std::slice::from_ref(&item)).unwrap();
+        j.finish(id, vec![item], OpStatus::Selesai).unwrap();
+        // Laporan urungkan: `from` = lokasi sebelum dipulihkan (di sini kebetulan path yang ada di pohon), `to` = path pulih.
+        *env.berkas.hasil_urungkan.lock().unwrap() = Some(Ok(lega_core::ops::OpReport {
+            op_id: id,
+            done: vec![lega_core::OpItem { from: y.clone(), to: Some(f.clone()), size: 100, ok: true, error: None, dipulihkan: None }],
+            ..Default::default()
+        }));
+        let hitung = c::list_scans(&env.st).iter().map(|i| i.bytes).sum::<u64>();
+        let r = c::undo(&env.st, Some(id)).unwrap();
+        assert!(r.pohon_dibuang.is_empty(), "urungkan tidak boleh membuang pohon (luar_dulu={luar_dulu})");
+        assert!(root_ada(&env, &y) && root_ada(&env, &x));
+        assert_eq!(c::list_scans(&env.st).iter().map(|i| i.bytes).sum::<u64>(), hitung, "tidak ada node yang dikeluarkan");
+        assert!(env.st.resolve_targets(&[s(&f)]).is_ok());
+        assert!(!r.perlu_pindai_ulang.is_empty(), "hanya ditandai perlu dipindai ulang");
+    }
+}

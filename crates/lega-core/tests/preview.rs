@@ -2003,3 +2003,25 @@ fn r36_jalur_normalisasi_titik_dan_spasi_ditolak() {
         assert!(jalur_biasa(Path::new(ok)), "{ok}");
     }
 }
+
+// ------------------------------------------------------------------ R-36/R-2: pembukaan file diperiksa pada pegangan
+
+#[test]
+fn r36_r2_buka_file_menolak_folder_junction_dan_symlink_dan_menerima_file_biasa() {
+    let fx = Fixture::new();
+    let biasa = fx.file("biasa.txt", 10);
+    assert!(lega_core::preview::buka_file(&biasa).is_ok());
+    let folder = fx.dir("folder");
+    assert!(lega_core::preview::buka_file(&folder).is_err(), "folder bukan file");
+    #[cfg(windows)]
+    {
+        let j = fx.junction("tautan_folder", "folder");
+        assert!(lega_core::preview::buka_file(&j).is_err(), "junction tidak diikuti dan bukan file");
+        // Symlink file butuh hak khusus (mode pengembang); dilewati bila tidak bisa dibuat.
+        let s = fx.p("tautan_file.txt");
+        if std::os::windows::fs::symlink_file(&biasa, &s).is_ok() {
+            assert!(lega_core::preview::buka_file(&s).is_err(), "symlink file tidak diikuti");
+        }
+        assert!(lega_core::preview::buka_file(Path::new("NUL")).is_err(), "perangkat ditolak");
+    }
+}

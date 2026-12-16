@@ -298,42 +298,59 @@ pub fn drive_palsu(huruf: char, free: u64) -> DriveInfo {
 }
 
 pub struct SumberPalsu {
-    pub topeng: Mutex<u32>,
+    /// `None` = diturunkan dari huruf drive di `daftar`.
+    pub topeng: Mutex<Option<u32>>,
     pub daftar: Mutex<Vec<DriveInfo>>,
-    pub panggilan_daftar: AtomicUsize,
-    /// Bila terpasang, `daftar()` memblokir sampai gerbang dibuka (drive yang menggantung).
-    pub macet: Mutex<Option<Arc<Gerbang>>>,
-    /// Hitungan `daftar()` yang sedang berjalan bersamaan (untuk membuktikan tidak menumpuk).
+    /// Jumlah `info()` per huruf drive.
+    pub panggilan: Mutex<std::collections::HashMap<char, usize>>,
+    /// Drive yang `info()`-nya memblokir sampai gerbang dibuka (drive yang menggantung).
+    pub macet: Mutex<std::collections::HashMap<char, Arc<Gerbang>>>,
     pub bersamaan: AtomicUsize,
     pub bersamaan_maks: AtomicUsize,
 }
 
 impl SumberPalsu {
-    pub fn baru(daftar: Vec<DriveInfo>, topeng: u32) -> Arc<SumberPalsu> {
+    pub fn baru(daftar: Vec<DriveInfo>, topeng: Option<u32>) -> Arc<SumberPalsu> {
         Arc::new(SumberPalsu {
             topeng: Mutex::new(topeng),
             daftar: Mutex::new(daftar),
-            panggilan_daftar: AtomicUsize::new(0),
-            macet: Mutex::new(None),
+            panggilan: Mutex::default(),
+            macet: Mutex::default(),
             bersamaan: AtomicUsize::new(0),
             bersamaan_maks: AtomicUsize::new(0),
         })
     }
+
+    pub fn total_panggilan(&self) -> usize {
+        self.panggilan.lock().unwrap().values().sum()
+    }
+
+    pub fn panggilan_drive(&self, c: char) -> usize {
+        self.panggilan.lock().unwrap().get(&c).copied().unwrap_or(0)
+    }
+}
+
+fn huruf_root(r: &Path) -> char {
+    r.to_string_lossy().chars().next().unwrap_or('?').to_ascii_uppercase()
 }
 
 impl SumberDrive for SumberPalsu {
     fn topeng(&self) -> u32 {
-        *self.topeng.lock().unwrap()
+        match *self.topeng.lock().unwrap() {
+            Some(t) => t,
+            None => self.daftar.lock().unwrap().iter().fold(0, |m, d| m | (1 << (huruf_root(&d.root) as u8 - b'A'))),
+        }
     }
-    fn daftar(&self) -> Vec<DriveInfo> {
-        self.panggilan_daftar.fetch_add(1, Ordering::SeqCst);
+    fn info(&self, root: &Path) -> Option<DriveInfo> {
+        let c = huruf_root(root);
+        *self.panggilan.lock().unwrap().entry(c).or_insert(0) += 1;
         let n = self.bersamaan.fetch_add(1, Ordering::SeqCst) + 1;
         self.bersamaan_maks.fetch_max(n, Ordering::SeqCst);
-        let g = self.macet.lock().unwrap().clone();
+        let g = self.macet.lock().unwrap().get(&c).cloned();
         if let Some(g) = g {
             g.tahan();
         }
-        let d = self.daftar.lock().unwrap().clone();
+        let d = self.daftar.lock().unwrap().iter().find(|d| huruf_root(&d.root) == c).cloned();
         self.bersamaan.fetch_sub(1, Ordering::SeqCst);
         d
     }
@@ -373,7 +390,7 @@ impl Lingkungan {
         let tmp = tempfile::tempdir().unwrap();
         let em = PemancarPalsu::baru();
         let berkas = BerkasPalsu::baru();
-        let sumber = SumberPalsu::baru(vec![drive_palsu('Q', 1 << 30)], 1);
+        let sumber = SumberPalsu::baru(vec![drive_palsu('Q', 1 << 30)], None);
         let jurnal = if jurnal_ok { Journal::open(data.path()).map(Arc::new).map_err(|e| e.to_string()) } else { Err("Riwayat tidak bisa dibuka (uji)".to_string()) };
         let st = AppState::baru(Konfigurasi {
             data_dir: data.path().to_path_buf(),

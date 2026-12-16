@@ -594,21 +594,76 @@ pub fn jalur_biasa(p: &Path) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') && komponen_biasa(&sisa[3..])
 }
 
-/// Buka file untuk dibaca dan, di Windows, pastikan yang terbuka file di disk (bukan pipa atau perangkat
-/// yang lolos dari pemeriksaan nama).
+/// Buka file untuk dibaca. Di Windows pemeriksaan dilakukan pada PEGANGAN yang sudah terbuka, bukan pada path:
+/// dibuka tanpa mengikuti tautan akhir (`FILE_FLAG_OPEN_REPARSE_POINT`), lalu harus berupa file disk (`GetFileType`),
+/// bukan folder, bukan tautan name-surrogate (symlink, junction), dan bukan placeholder hanya-online. Reparse point lain
+/// (file cloud yang sudah diunduh) dibuka ulang dengan cara biasa dan harus file yang sama (volume + file ID), sehingga
+/// path yang ditukar di antara pemeriksaan dan pembukaan tidak bisa menjadi pipa, perangkat, atau tautan.
 pub fn buka_file(path: &Path) -> io::Result<File> {
-    let f = File::open(path)?;
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
-        // SAFETY: handle milik `f` yang masih terbuka.
-        if unsafe { GetFileType(HANDLE(f.as_raw_handle())) } != FILE_TYPE_DISK {
+        buka_file_windows(path)
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+    }
+}
+
+#[cfg(windows)]
+fn periksa_pegangan(f: &File) -> io::Result<(u32, u32, (u32, u64))> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO, FILE_TYPE_DISK, FileAttributeTagInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, GetFileType,
+    };
+    let h = HANDLE(f.as_raw_handle());
+    // SAFETY: handle milik `f` yang masih terbuka; buffer keluaran milik kita dengan ukuran yang benar.
+    unsafe {
+        if GetFileType(h) != FILE_TYPE_DISK {
             return Err(io::Error::other("bukan file disk"));
         }
+        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+        GetFileInformationByHandleEx(h, FileAttributeTagInfo, (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32)
+            .map_err(|_| io::Error::other("atribut file tidak terbaca"))?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        GetFileInformationByHandle(h, &mut info).map_err(|_| io::Error::other("info file tidak terbaca"))?;
+        let id = (info.dwVolumeSerialNumber, (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow));
+        Ok((tag.FileAttributes, tag.ReparseTag, id))
     }
-    Ok(f)
+}
+
+#[cfg(windows)]
+fn buka_file_windows(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const ATTR_DIRECTORY: u32 = 0x10;
+    const ATTR_REPARSE_POINT: u32 = 0x400;
+    const TAG_NAME_SURROGATE: u32 = 0x2000_0000;
+    let tolak = |m: &str| io::Error::other(m.to_string());
+    let f = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let (attrs, tag, id) = periksa_pegangan(&f)?;
+    if attrs & ATTR_DIRECTORY != 0 {
+        return Err(tolak("folder"));
+    }
+    if hanya_online(attrs) {
+        return Err(tolak("hanya tersimpan online"));
+    }
+    if attrs & ATTR_REPARSE_POINT == 0 {
+        return Ok(f);
+    }
+    if tag & TAG_NAME_SURROGATE != 0 {
+        return Err(tolak("tautan"));
+    }
+    // Reparse point non-surrogate (file cloud yang sudah diunduh): data hanya terbaca lewat pembukaan biasa. Harus
+    // file yang sama dengan yang tadi diperiksa.
+    let g = File::open(path)?;
+    let (attrs2, _, id2) = periksa_pegangan(&g)?;
+    if id2 != id || attrs2 & ATTR_DIRECTORY != 0 || hanya_online(attrs2) {
+        return Err(tolak("file berubah saat dibuka"));
+    }
+    Ok(g)
 }
 
 fn daftar_arsip(path: &Path, cancel: &AtomicBool) -> Preview {

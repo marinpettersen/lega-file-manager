@@ -430,11 +430,14 @@ impl AppState {
     ///   antar drive) membuat folder itu tidak dikeluarkan; pohon yang memuatnya DAN pohon bersarang di bawahnya
     ///   ditandai perlu dipindai ulang.
     /// - `tandai`: path yang kini berisi item baru (tujuan pindah, hasil urungkan); pohon yang memuatnya ditandai.
-    pub fn terapkan_laporan(&self, rep: &OpReport, tandai: &[PathBuf]) -> HasilTerap {
+    ///
+    /// `urungkan`: laporan urungkan. Yang `done` di sana adalah item yang DIPULIHKAN (path itu ada lagi), bukan yang hilang:
+    /// tidak ada node dikeluarkan, tidak ada pohon dibuang, tidak ada anggota grup dibuang; hanya `tandai` yang dipakai.
+    pub fn terapkan_laporan(&self, rep: &OpReport, tandai: &[PathBuf], urungkan: bool) -> HasilTerap {
         let dilewati: Vec<Vec<String>> = rep.skipped.iter().map(|(p, _)| jalur::kunci(p)).collect();
         let mut hilang: Vec<PathBuf> = Vec::new();
         let mut sebagian: Vec<PathBuf> = Vec::new();
-        for it in &rep.done {
+        for it in rep.done.iter().filter(|_| !urungkan) {
             let k = jalur::kunci(&it.from);
             if dilewati.iter().any(|d| di_bawah_ketat(d, &k)) {
                 sebagian.push(it.from.clone());

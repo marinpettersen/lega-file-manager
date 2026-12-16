@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lega_core::drives::DriveInfo;
 
@@ -60,14 +61,15 @@ pub type PembacaDrive = Arc<dyn Fn(&Path) -> Option<DriveInfo> + Send + Sync>;
 /// Batas waktu membaca info drive untuk gerbang kapasitas Recycle Bin.
 pub const BATAS_BACA_DRIVE: Duration = Duration::from_secs(10);
 
+/// Jumlah pembacaan info drive untuk gerbang kapasitas yang boleh hidup sekaligus (termasuk yang menggantung). Lewat
+/// itu, penghapusan ditolak dengan pesan jelas alih-alih menumpuk thread di drive yang mati.
+pub const MAKS_BACAAN_TARGET: usize = 4;
+
 /// Info segar HANYA untuk drive yang memuat `targets` (R-28a butuh data terkini, tetapi drive lain yang lambat atau
-/// terputus tidak boleh ikut menahan operasi). Dibaca di thread terpisah dengan batas waktu; bila habis, ditolak
-/// dengan pesan jelas (thread yang macet ditinggalkan, tidak ada yang menunggunya).
-pub fn baca_drive_target(
-    targets: &[Target],
-    baca: PembacaDrive,
-    batas: Duration,
-) -> Result<Vec<DriveInfo>, OpError> {
+/// terputus tidak boleh ikut menahan operasi). Tiap drive dibaca di thread sendiri dengan batas waktu bersama; thread
+/// yang menggantung dihitung di `aktif` dan dibatasi keras oleh `maks` (tidak menumpuk pada drive yang mati). Drive yang
+/// lambat atau infonya tidak terbaca membuat seluruh penghapusan ditolak (tidak lanjut tanpa pemeriksaan kapasitas).
+pub fn baca_drive_target(targets: &[Target], baca: PembacaDrive, batas: Duration, aktif: &Arc<AtomicUsize>, maks: usize) -> Result<Vec<DriveInfo>, OpError> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for t in targets {
         if let Some(r) = crate::sistem::akar_drive(&t.path)
@@ -76,23 +78,43 @@ pub fn baca_drive_target(
             roots.push(r);
         }
     }
-    let (tx, rx) = mpsc::channel();
-    let roots2 = roots.clone();
-    let _ = std::thread::Builder::new().name("lega-baca-drive".into()).spawn(move || {
-        let hasil: Vec<(PathBuf, Option<DriveInfo>)> = roots2.iter().map(|r| (r.clone(), baca(r))).collect();
-        let _ = tx.send(hasil);
-    });
-    let daftar_root = || roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", ");
-    let hasil = rx.recv_timeout(batas).map_err(|_| {
-        OpError::TidakBerlaku(format!(
-            "Drive {} tidak menjawab dalam {} detik, jadi kapasitas Recycle Bin tidak bisa diperiksa. Tidak ada yang dihapus. Coba lagi, atau periksa drive itu.",
-            daftar_root(),
-            batas.as_secs()
-        ))
-    })?;
-    // Drive yang infonya tidak terbaca: tolak (R-28a butuh data kapasitas; tidak boleh lanjut tanpa pemeriksaan).
-    let mut out = Vec::with_capacity(hasil.len());
-    for (root, info) in hasil {
+    if aktif.load(Ordering::SeqCst) + roots.len() > maks {
+        return Err(OpError::TidakBerlaku(
+            "Ada drive yang tidak menjawab dari pembacaan sebelumnya, jadi kapasitas Recycle Bin tidak bisa diperiksa. Tidak ada yang dihapus. Cabut atau periksa drive itu, lalu coba lagi.".into(),
+        ));
+    }
+    let (tx, rx) = mpsc::channel::<(PathBuf, Option<DriveInfo>)>();
+    for r in &roots {
+        aktif.fetch_add(1, Ordering::SeqCst);
+        let (baca, tx, r2, aktif2) = (baca.clone(), tx.clone(), r.clone(), aktif.clone());
+        let spawn = std::thread::Builder::new().name("lega-baca-drive".into()).spawn(move || {
+            struct Lepas(Arc<AtomicUsize>);
+            impl Drop for Lepas {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            let _l = Lepas(aktif2);
+            let info = baca(&r2);
+            let _ = tx.send((r2, info));
+        });
+        if spawn.is_err() {
+            aktif.fetch_sub(1, Ordering::SeqCst);
+            return Err(OpError::TidakBerlaku("Pembacaan info drive tidak bisa dimulai. Tidak ada yang dihapus.".into()));
+        }
+    }
+    drop(tx);
+    let mulai = Instant::now();
+    let mut out = Vec::with_capacity(roots.len());
+    for _ in 0..roots.len() {
+        let sisa = batas.saturating_sub(mulai.elapsed());
+        let (root, info) = rx.recv_timeout(sisa).map_err(|_| {
+            OpError::TidakBerlaku(format!(
+                "Drive {} tidak menjawab dalam {} detik, jadi kapasitas Recycle Bin tidak bisa diperiksa. Tidak ada yang dihapus. Coba lagi, atau periksa drive itu.",
+                roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", "),
+                batas.as_secs()
+            ))
+        })?;
         match info {
             Some(i) => out.push(i),
             None => {
@@ -107,11 +129,20 @@ pub fn baca_drive_target(
 }
 
 /// Implementasi sungguhan: meneruskan ke lega-core.
-pub struct BerkasNyata;
+pub struct BerkasNyata {
+    /// Pembacaan info drive yang masih hidup (menggantung ikut terhitung), untuk batas keras.
+    bacaan_aktif: Arc<AtomicUsize>,
+}
+
+impl BerkasNyata {
+    pub fn baru() -> BerkasNyata {
+        BerkasNyata { bacaan_aktif: Arc::new(AtomicUsize::new(0)) }
+    }
+}
 
 impl Berkas for BerkasNyata {
     fn recycle(&self, t: Vec<Target>, ctx: &ProtectCtx, j: &Journal) -> Result<OpReport, OpError> {
-        let drives = baca_drive_target(&t, Arc::new(lega_core::drives::drive_info_for), BATAS_BACA_DRIVE)?;
+        let drives = baca_drive_target(&t, Arc::new(lega_core::drives::drive_info_for), BATAS_BACA_DRIVE, &self.bacaan_aktif, MAKS_BACAAN_TARGET)?;
         lega_core::ops::delete::delete_to_recycle(t, &drives, ctx, j)
     }
 

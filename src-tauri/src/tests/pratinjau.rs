@@ -110,3 +110,26 @@ fn r38_buka_di_explorer_menerima_path_dari_pohon_dan_dari_riwayat() {
     c::open_path(&env.st, &s(&f), false).unwrap();
     assert_eq!(tercatat("tampil_uji_4").len(), 1);
 }
+
+#[test]
+fn r36_foto_dan_pdf_di_atas_plafon_skema_menjadi_meta_dengan_keterangan_dan_video_tetap_media() {
+    use crate::skema::MAKS_UTUH;
+    let env = Lingkungan::baru();
+    let mut besar = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    besar.resize(MAKS_UTUH as usize + 100, 0);
+    let foto = env.file_isi("besar.png", &besar);
+    let pdf = env.file_isi("besar.pdf", &besar);
+    let video = env.file_isi("besar.mp4", &besar);
+    let kecil = env.file_isi("kecil.png", &besar[..100]);
+    env.pindai_tmp();
+    for f in [&foto, &pdf] {
+        let r = c::preview(&env.st, &s(f), None, None).unwrap();
+        match r.preview {
+            Preview::Meta { note } => assert!(note.contains("lebih besar") && note.contains("32 MB"), "{note}"),
+            lain => panic!("harusnya Meta: {lain:?}"),
+        }
+        assert_eq!(r.ukuran, MAKS_UTUH + 100);
+    }
+    assert!(matches!(c::preview(&env.st, &s(&video), None, None).unwrap().preview, Preview::Media { .. }), "media memakai Range, tanpa plafon");
+    assert!(matches!(c::preview(&env.st, &s(&kecil), None, None).unwrap().preview, Preview::Gambar { .. }));
+}

@@ -1,7 +1,7 @@
 //! Bagian sistem: galat, throttle progres, polling drive, tujuan terakhir dipakai, riwayat/instance tunggal, konfigurasi keamanan.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::palsu::*;
@@ -42,7 +42,7 @@ fn r5_progres_dibatasi_paling_sering_tiap_100_ms() {
 #[test]
 fn r1_polling_drive_memancarkan_hanya_saat_berubah() {
     let em = PemancarPalsu::baru();
-    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 100)], 1);
+    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 100)], None);
     let p = DrivePoller::baru(sumber.clone(), em.clone());
     assert!(p.poll_sekali());
     tunggu_diam(&p);
@@ -50,7 +50,7 @@ fn r1_polling_drive_memancarkan_hanya_saat_berubah() {
     assert!(p.poll_sekali());
     tunggu_diam(&p);
     assert_eq!(em.ambil("drives://changed").len(), 1, "tidak berubah, tidak dipancarkan");
-    *sumber.daftar.lock().unwrap() = vec![drive_palsu('C', 100), drive_palsu('E', 5)];
+    sumber.daftar.lock().unwrap().push(drive_palsu('E', 5));
     assert!(p.poll_sekali());
     tunggu_diam(&p);
     let semua = em.ambil("drives://changed");
@@ -60,9 +60,9 @@ fn r1_polling_drive_memancarkan_hanya_saat_berubah() {
 }
 
 #[test]
-fn r1_drive_dicolok_memicu_daftar_penuh_segera_dan_sisanya_dijarangkan() {
+fn r1_drive_dicolok_memicu_pembacaan_segera_dan_sisanya_dijarangkan() {
     let em = PemancarPalsu::baru();
-    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 100)], 0b100);
+    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 100)], None);
     let p = DrivePoller::baru(sumber.clone(), em);
     let jalan = |n: usize| {
         for _ in 0..n {
@@ -71,14 +71,14 @@ fn r1_drive_dicolok_memicu_daftar_penuh_segera_dan_sisanya_dijarangkan() {
         }
     };
     jalan(1);
-    assert_eq!(sumber.panggilan_daftar.load(Ordering::SeqCst), 1, "tick pertama membaca daftar penuh");
+    assert_eq!(sumber.total_panggilan(), 1, "tick pertama membaca info drive");
     jalan(4);
-    assert_eq!(sumber.panggilan_daftar.load(Ordering::SeqCst), 1, "tick biasa hanya memeriksa daftar huruf drive (murah), bukan Recycle Bin");
+    assert_eq!(sumber.total_panggilan(), 1, "tick biasa hanya memeriksa huruf drive (murah), bukan info drive");
     jalan(1);
-    assert_eq!(sumber.panggilan_daftar.load(Ordering::SeqCst), 2, "tiap kelima kalinya daftar penuh dibaca ulang (ruang kosong dan isi Recycle Bin)");
-    *sumber.topeng.lock().unwrap() = 0b1100; // drive dicolok
+    assert_eq!(sumber.total_panggilan(), 2, "tiap kelima kalinya info dibaca ulang (ruang kosong dan isi Recycle Bin)");
+    sumber.daftar.lock().unwrap().push(drive_palsu('E', 9)); // drive dicolok
     jalan(1);
-    assert_eq!(sumber.panggilan_daftar.load(Ordering::SeqCst), 3, "perubahan huruf drive memicu pembacaan penuh segera");
+    assert_eq!(sumber.total_panggilan(), 4, "perubahan huruf drive memicu pembacaan segera (C dan E)");
 }
 
 #[test]
@@ -86,23 +86,22 @@ fn r1_drive_macet_tidak_memblokir_perintah_lain_dan_polling_tidak_menumpuk() {
     let env = Lingkungan::baru();
     env.st.pasang_pohon(pohon_sintetis("Q:\\data", &[("a.txt", 1)]));
     let g = Gerbang::baru();
-    *env.sumber.macet.lock().unwrap() = Some(g.clone());
+    env.sumber.macet.lock().unwrap().insert('Q', g.clone());
     let p = env.st.drives.clone();
     let t0 = Instant::now();
     p.tick();
     g.tunggu_sampai();
     for _ in 0..10 {
         p.tick();
-        assert!(!p.poll_sekali(), "selagi satu pembacaan macet, tidak ada yang baru dimulai");
+        assert!(!p.poll_sekali(), "selagi pembacaan drive itu macet, tidak ada pembacaan baru untuknya");
     }
     assert!(t0.elapsed() < Duration::from_secs(5), "tick tidak boleh menunggu drive yang macet");
-    assert_eq!(env.sumber.panggilan_daftar.load(Ordering::SeqCst), 1);
+    assert_eq!(env.sumber.panggilan_drive('Q'), 1);
     assert_eq!(env.sumber.bersamaan_maks.load(Ordering::SeqCst), 1);
-    // Perintah lain tetap lancar selagi drive macet.
     assert!(c::view_children(&env.st, "Q:\\data", None, "size", true).is_ok());
     assert!(c::top_files(&env.st, 0, None, None).is_ok());
     assert!(c::list_scans(&env.st).len() == 1);
-    // Belum ada hasil di cache: perintah menunggu sebentar lalu menjawab dengan galat jelas, tidak menggantung.
+    // Belum ada hasil: perintah menunggu sebentar lalu menjawab dengan galat jelas, tidak menggantung.
     p.atur_tunggu(Duration::from_millis(150));
     assert_eq!(c::list_drives(&env.st).unwrap_err().kode, "drive_lambat");
     g.buka();
@@ -112,13 +111,113 @@ fn r1_drive_macet_tidak_memblokir_perintah_lain_dan_polling_tidak_menumpuk() {
 }
 
 #[test]
+fn r1_satu_drive_mati_dilaporkan_tidak_tersedia_dan_drive_lain_tetap_diperbarui_tanpa_menumpuk_thread() {
+    let em = PemancarPalsu::baru();
+    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 100), drive_palsu('E', 50)], None);
+    let g = Gerbang::baru();
+    sumber.macet.lock().unwrap().insert('C', g.clone());
+    let p = DrivePoller::baru(sumber.clone(), em.clone());
+    p.atur_batas_macet(Duration::from_millis(80));
+    assert!(p.poll_sekali());
+    g.tunggu_sampai();
+    let batas = Instant::now() + Duration::from_secs(10);
+    while p.terakhir().is_none() {
+        assert!(Instant::now() < batas);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let d = p.terakhir().unwrap();
+    assert_eq!(d.len(), 1, "C belum menjawab dan belum lewat batas macet: belum tampil; E sudah");
+    assert!(d[0].root.starts_with('E') && d[0].tersedia && d[0].free == Some(50));
+    std::thread::sleep(Duration::from_millis(120));
+    // Sudah lewat batas: C tidak tersedia (bukan 0 byte), E diperbarui, dan TIDAK ada pembacaan C yang baru.
+    sumber.daftar.lock().unwrap().iter_mut().find(|d| d.root.to_string_lossy().starts_with('E')).unwrap().free = 77;
+    assert!(p.poll_sekali(), "E dibaca ulang walau C macet");
+    let batas = Instant::now() + Duration::from_secs(10);
+    loop {
+        let d = p.terakhir().unwrap();
+        if d.len() == 2 && d.iter().any(|x| x.free == Some(77)) {
+            break;
+        }
+        assert!(Instant::now() < batas, "{d:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let d = p.terakhir().unwrap();
+    let c = d.iter().find(|x| x.root.starts_with('C')).unwrap();
+    assert!(!c.tersedia);
+    assert_eq!((c.total, c.free, c.recycle.clone()), (None, None, None), "tidak tersedia, bukan 0 (R-U5)");
+    assert_eq!(sumber.panggilan_drive('C'), 1, "pembacaan C tidak ditumpuk");
+    assert_eq!(p.bacaan_hidup(), 1);
+    // Hasil C yang datang terlambat dipakai (lebih baru dari apa pun yang sudah diterapkan untuk C).
+    g.buka();
+    let batas = Instant::now() + Duration::from_secs(10);
+    while p.terakhir().unwrap().iter().any(|x| !x.tersedia) {
+        assert!(Instant::now() < batas);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(p.bacaan_hidup(), 0);
+}
+
+#[test]
+fn r1_hasil_pembacaan_lama_yang_terlambat_tidak_menimpa_yang_lebih_baru() {
+    let em = PemancarPalsu::baru();
+    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 1)], None);
+    let g = Gerbang::baru();
+    sumber.macet.lock().unwrap().insert('C', g.clone());
+    let p = DrivePoller::baru(sumber.clone(), em);
+    assert!(p.poll_sekali());
+    g.tunggu_sampai();
+    // Drive dicabut (entri dibuang, pembacaan lama masih menggantung), lalu dicolok lagi dengan isi baru.
+    *sumber.topeng.lock().unwrap() = Some(0);
+    p.poll_sekali();
+    sumber.macet.lock().unwrap().clear();
+    sumber.daftar.lock().unwrap()[0].free = 2;
+    *sumber.topeng.lock().unwrap() = None;
+    assert!(p.poll_sekali());
+    let batas = Instant::now() + Duration::from_secs(10);
+    while p.terakhir().is_none_or(|d| d.is_empty()) {
+        assert!(Instant::now() < batas);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    sumber.daftar.lock().unwrap()[0].free = 1; // yang lama akan mengembalikan nilai ini
+    g.buka();
+    let batas = Instant::now() + Duration::from_secs(10);
+    while p.bacaan_hidup() > 0 {
+        assert!(Instant::now() < batas);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(p.terakhir().unwrap()[0].free, Some(2), "hasil lama yang terlambat dibuang");
+}
+
+#[test]
+fn r1_jumlah_pembacaan_drive_yang_hidup_dibatasi_keras() {
+    let em = PemancarPalsu::baru();
+    let drives: Vec<_> = ['C', 'D', 'E', 'F', 'G'].iter().map(|c| drive_palsu(*c, 1)).collect();
+    let sumber = SumberPalsu::baru(drives, None);
+    let g = Gerbang::baru();
+    for c in ['C', 'D', 'E', 'F', 'G'] {
+        sumber.macet.lock().unwrap().insert(c, g.clone());
+    }
+    let p = DrivePoller::baru(sumber.clone(), em);
+    p.atur_maks_bacaan(3);
+    p.poll_sekali();
+    for _ in 0..5 {
+        p.tick();
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(p.bacaan_hidup(), 3, "tidak lebih dari batas keras walau banyak drive dan banyak tick");
+    assert_eq!(sumber.total_panggilan(), 3);
+    g.buka();
+}
+
+#[test]
 fn list_drives_mengembalikan_hasil_polling_terakhir_dari_cache() {
     let env = Lingkungan::baru();
     env.st.drives.poll_sekali();
     tunggu_diam(&env.st.drives);
     let d = c::list_drives(&env.st).unwrap();
     assert_eq!(d.len(), 1);
-    assert_eq!(d[0].root.to_string_lossy(), "Q:\\");
+    assert_eq!(d[0].root, "Q:\\");
+    assert!(d[0].tersedia);
 }
 
 #[test]
@@ -247,29 +346,6 @@ fn manifes_mensyaratkan_rust_189_dan_plugin_resmi() {
 fn _pakai(_: Arc<()>) {}
 
 #[test]
-fn r1_pembacaan_drive_yang_macet_ditinggalkan_dan_polling_berlanjut() {
-    let em = PemancarPalsu::baru();
-    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 1)], 1);
-    let g = Gerbang::baru();
-    *sumber.macet.lock().unwrap() = Some(g.clone());
-    let p = DrivePoller::baru(sumber.clone(), em.clone());
-    p.atur_batas_macet(Duration::from_millis(80));
-    assert!(p.poll_sekali());
-    g.tunggu_sampai();
-    assert!(!p.poll_sekali(), "belum lewat batas macet: tidak menumpuk");
-    std::thread::sleep(Duration::from_millis(120));
-    // Sudah lewat batas: pembacaan yang menggantung ditinggalkan dan yang baru boleh mulai. Pembacaan baru ikut macet
-    // di sini (gerbang yang sama), tetapi ia sudah dimulai: polling tidak berhenti selamanya.
-    *sumber.macet.lock().unwrap() = None;
-    assert!(p.poll_sekali(), "polling harus bisa jalan lagi walau pembacaan lama masih menggantung");
-    tunggu_diam(&p);
-    assert_eq!(em.ambil("drives://changed").len(), 1);
-    g.buka();
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(em.ambil("drives://changed").len(), 1, "hasil pembacaan yang ditinggalkan dibuang");
-}
-
-#[test]
 fn r28a_gerbang_kapasitas_hanya_membaca_drive_target_dan_menolak_bila_lambat() {
     use crate::fileops::baca_drive_target;
     use lega_core::ops::Target;
@@ -280,7 +356,7 @@ fn r28a_gerbang_kapasitas_hanya_membaca_drive_target_dan_menolak_bila_lambat() {
         d2.lock().unwrap().push(r.to_string_lossy().into_owned());
         Some(drive_palsu('Q', 1))
     });
-    let hasil = baca_drive_target(&[t("Q:\\a\\x.bin"), t("q:\\b\\y.bin")], baca, Duration::from_secs(5)).unwrap();
+    let hasil = baca_drive_target(&[t("Q:\\a\\x.bin"), t("q:\\b\\y.bin")], baca, Duration::from_secs(5), &Arc::new(AtomicUsize::new(0)), 4).unwrap();
     assert_eq!(hasil.len(), 1);
     assert_eq!(*dipanggil.lock().unwrap(), vec!["Q:\\".to_string()], "drive lain (R:) tidak dibaca");
 
@@ -292,7 +368,7 @@ fn r28a_gerbang_kapasitas_hanya_membaca_drive_target_dan_menolak_bila_lambat() {
         None
     });
     let t0 = Instant::now();
-    let e = baca_drive_target(&[t("R:\\a.bin")], macet, Duration::from_millis(150)).unwrap_err();
+    let e = baca_drive_target(&[t("R:\\a.bin")], macet, Duration::from_millis(150), &Arc::new(AtomicUsize::new(0)), 4).unwrap_err();
     assert!(t0.elapsed() < Duration::from_secs(5));
     assert!(e.to_string().contains("tidak menjawab") && e.to_string().contains("Tidak ada yang dihapus"), "{e}");
     g.buka();
@@ -331,9 +407,42 @@ fn r28a_drive_target_yang_infonya_tak_terbaca_menolak_penghapusan_tanpa_pemeriks
     use lega_core::ops::{OpError, Target};
     let t = Target { path: "Q:\\a.bin".into(), size: 1, mtime: 0 };
     let baca = Arc::new(|_: &std::path::Path| None);
-    let e = baca_drive_target(&[t], baca, Duration::from_secs(5)).unwrap_err();
+    let e = baca_drive_target(&[t], baca, Duration::from_secs(5), &Arc::new(AtomicUsize::new(0)), 4).unwrap_err();
     match e {
         OpError::TidakBerlaku(m) => assert!(m.contains("tidak bisa dibaca") && m.contains("Tidak ada yang dihapus"), "{m}"),
         lain => panic!("harusnya ditolak: {lain}"),
+    }
+}
+
+#[test]
+fn r28a_pembacaan_drive_target_yang_menggantung_tidak_menumpuk_thread_dan_drive_lain_tetap_dibaca() {
+    use crate::fileops::baca_drive_target;
+    use lega_core::ops::Target;
+    let tg = |p: &str| Target { path: p.into(), size: 1, mtime: 0 };
+    let aktif = Arc::new(AtomicUsize::new(0));
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    let baca: crate::fileops::PembacaDrive = Arc::new(move |r: &std::path::Path| {
+        if r.to_string_lossy().starts_with('R') {
+            g2.tahan();
+            return None;
+        }
+        Some(drive_palsu('Q', 1))
+    });
+    // Dua drive: R menggantung. Drive Q tetap dibaca sendiri-sendiri, tetapi seluruh penghapusan ditolak.
+    let e = baca_drive_target(&[tg("Q:\\a"), tg("R:\\b")], baca.clone(), Duration::from_millis(150), &aktif, 2).unwrap_err();
+    assert!(e.to_string().contains("tidak menjawab"));
+    // R masih menggantung (thread hidup, terhitung): permintaan berikutnya yang butuh 2 slot ditolak seketika, tanpa thread baru.
+    assert_eq!(aktif.load(Ordering::SeqCst), 1);
+    let t0 = Instant::now();
+    let e = baca_drive_target(&[tg("R:\\b"), tg("S:\\c")], baca.clone(), Duration::from_secs(30), &aktif, 2).unwrap_err();
+    assert!(t0.elapsed() < Duration::from_secs(2), "ditolak seketika");
+    assert!(e.to_string().contains("Tidak ada yang dihapus"));
+    assert_eq!(aktif.load(Ordering::SeqCst), 1, "tidak ada thread baru");
+    g.buka();
+    let batas = Instant::now() + Duration::from_secs(10);
+    while aktif.load(Ordering::SeqCst) > 0 {
+        assert!(Instant::now() < batas);
+        std::thread::sleep(Duration::from_millis(5));
     }
 }

@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use lega_core::drives::DriveInfo;
 use lega_core::ops::movefs::MovePlan;
 use tauri::{AppHandle, State};
 
@@ -23,13 +22,13 @@ async fn blok<T: Send + 'static>(f: impl FnOnce() -> Result<T, AppError> + Send 
 // --- drive dan pindai ---
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn list_drives(st: S<'_>) -> Result<Vec<DriveInfo>, AppError> {
+pub async fn list_drives(st: S<'_>) -> Result<Vec<crate::drives::DriveDto>, AppError> {
     let st = st.inner().clone();
     blok(move || c::list_drives(&st)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn refresh_drives(st: S<'_>) -> Result<Vec<DriveInfo>, AppError> {
+pub async fn refresh_drives(st: S<'_>) -> Result<Vec<crate::drives::DriveDto>, AppError> {
     let st = st.inner().clone();
     blok(move || c::refresh_drives(&st)).await
 }

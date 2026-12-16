@@ -50,12 +50,12 @@ fn sekarang() -> i64 {
 // ---------------------------------------------------------------------------------------------
 
 /// Daftar drive dari hasil polling terakhir (R-1). Tidak menunggu drive yang lambat.
-pub fn list_drives(st: &St) -> Result<Vec<lega_core::drives::DriveInfo>, AppError> {
+pub fn list_drives(st: &St) -> Result<Vec<crate::drives::DriveDto>, AppError> {
     st.drives.daftar_atau_tunggu()
 }
 
 /// Baca ulang sekarang (menunggu sebentar); bila ada drive yang lambat, mengembalikan hasil terakhir.
-pub fn refresh_drives(st: &St) -> Result<Vec<lega_core::drives::DriveInfo>, AppError> {
+pub fn refresh_drives(st: &St) -> Result<Vec<crate::drives::DriveDto>, AppError> {
     st.drives.segarkan()
 }
 
@@ -366,8 +366,21 @@ fn jalankan_dupes(st: &St, id: u64, pohon: &[(String, Arc<Tree>)], min: u64, ctl
                 }
             },
             &|g| {
-                st.kunci().dup.mengalir.push(g.clone());
-                em.emit(DUPES_GROUP, json!({ "id": id, "group": dto_grup(st, g) }));
+                // Anggota yang sudah dihapus selagi pencarian berjalan tidak boleh disimpan atau dipancarkan.
+                let g = {
+                    let mut k = st.kunci();
+                    let mut g = g.clone();
+                    if !k.dup.dihapus.is_empty() {
+                        g.files.retain(|f| !tercakup(&jalur::kunci(&f.path), &k.dup.dihapus));
+                        g.savings = g.size.saturating_mul(g.files.len().saturating_sub(1) as u64);
+                    }
+                    if g.files.len() < 2 {
+                        return;
+                    }
+                    k.dup.mengalir.push(g.clone());
+                    g
+                };
+                em.emit(DUPES_GROUP, json!({ "id": id, "group": dto_grup(st, &g) }));
             },
         )
     }));
@@ -476,14 +489,23 @@ pub fn delete_duplicates(st: &St, pilihan: &[PilihanDuplikat]) -> Result<OpRepor
     st.tolak_terlindungi(&refs)?;
     _kunci.mulai_ubah(targets.iter().map(|t| t.path.clone()).collect());
     let rep = st.berkas.recycle(targets, &st.protect, &j)?;
-    Ok(selesai_operasi(st, &rep, &[]))
+    Ok(selesai_operasi(st, &rep, &[], false))
 }
 
 /// R-17: permintaan hapus yang memuat semua salinan satu grup ditolak (untuk `delete_items` dan karantina).
 fn tolak_semua_salinan(st: &AppState, targets: &[Target]) -> Result<(), AppError> {
     let dipilih: HashSet<Vec<String>> = targets.iter().map(|t| jalur::kunci(&t.path)).collect();
+    // Identitas fisik juga dibandingkan: alias lain (hardlink, subst, junction) dari salinan yang dipilih ikut dihitung
+    // terpilih, jadi tidak mungkin semua salinan hilang lewat nama yang berbeda.
+    let id_dipilih: HashSet<(u32, u64)> = targets.iter().filter_map(|t| lega_core::scan::identitas_file(&t.path)).collect();
     for g in st.semua_grup() {
-        if g.files.len() >= 2 && g.files.iter().all(|f| dipilih.contains(&jalur::kunci(&f.path))) {
+        if g.files.len() < 2 {
+            continue;
+        }
+        let semua = g.files.iter().all(|f| {
+            dipilih.contains(&jalur::kunci(&f.path)) || (!id_dipilih.is_empty() && lega_core::scan::identitas_file(&f.path).is_some_and(|i| id_dipilih.contains(&i)))
+        });
+        if semua {
             return Err(AppError::new(
                 "salinan_semua",
                 "Pilihan ini akan menghapus semua salinan dari satu grup duplikat. Sisakan satu salinan, atau pakai layar Duplikat.",
@@ -644,8 +666,8 @@ fn tujuan_inti(d: DestDto) -> Result<Dest, AppError> {
 }
 
 /// Hasil operasi: pohon diperbarui, drive dibaca ulang di latar, laporan ke frontend.
-fn selesai_operasi(st: &AppState, rep: &lega_core::ops::OpReport, tandai: &[PathBuf]) -> OpReportDto {
-    let HasilTerap { perlu, dibuang } = st.terapkan_laporan(rep, tandai);
+fn selesai_operasi(st: &AppState, rep: &lega_core::ops::OpReport, tandai: &[PathBuf], urungkan: bool) -> OpReportDto {
+    let HasilTerap { perlu, dibuang } = st.terapkan_laporan(rep, tandai, urungkan);
     st.drives.poll_sekali();
     OpReportDto::dari(rep, perlu, dibuang)
 }
@@ -694,7 +716,7 @@ pub fn move_items(st: &St, paths: &[String], dest: DestDto) -> Result<OpReportDt
     }
     // Tujuan kini berisi item baru yang tidak ada di pohon manapun yang memuatnya.
     let tandai: Vec<PathBuf> = if ada_pindah { vec![dir] } else { Vec::new() };
-    Ok(selesai_operasi(st, &rep, &tandai))
+    Ok(selesai_operasi(st, &rep, &tandai, false))
 }
 
 pub fn cancel_move(st: &St) -> bool {
@@ -718,7 +740,7 @@ fn hapus_umum(st: &St, paths: &[String], karantina: bool) -> Result<OpReportDto,
     let rep = if karantina { st.berkas.quarantine(targets, &st.protect, &j, sekarang())? } else { st.berkas.recycle(targets, &st.protect, &j)? };
     // Karantina menaruh item di `.lega-karantina` pada root drive: pohon pindaian drive itu tidak memuatnya.
     let tandai: Vec<PathBuf> = if karantina { rep.done.iter().filter_map(|i| crate::sistem::akar_drive(&i.from)).collect() } else { Vec::new() };
-    Ok(selesai_operasi(st, &rep, &tandai))
+    Ok(selesai_operasi(st, &rep, &tandai, false))
 }
 
 /// Hapus ke Recycle Bin (R-28). Path terlindungi menolak seluruh permintaan (R-12).
@@ -793,7 +815,7 @@ pub fn undo(st: &St, op_id: Option<u64>) -> Result<OpReportDto, AppError> {
     let rep = st.berkas.undo(id, &j)?;
     // File kembali ke tempat asalnya: pohon yang memuatnya tidak lagi cocok dengan disk.
     let tandai: Vec<PathBuf> = rep.done.iter().flat_map(|i| i.to.clone().into_iter().chain(std::iter::once(i.from.clone()))).collect();
-    Ok(selesai_operasi(st, &rep, &tandai))
+    Ok(selesai_operasi(st, &rep, &tandai, true))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -806,6 +828,15 @@ pub fn undo(st: &St, op_id: Option<u64>) -> Result<OpReportDto, AppError> {
 pub fn preview(st: &St, path: &str, kw: Option<&str>, entry: Option<&str>) -> Result<PreviewResultDto, AppError> {
     let t = st.selesaikan(&[path.to_string()])?.remove(0);
     let hasil = lega_core::preview::preview(&t.path, kw, entry);
+    // Foto dan PDF dimuat utuh lewat skema `lega` (tanpa Range); di atas plafon tidak dimuat, UI cukup menampilkan keterangan.
+    let hasil = match &hasil {
+        lega_core::preview::Preview::Gambar { path, .. } | lega_core::preview::Preview::Pdf { path }
+            if std::fs::metadata(path).is_ok_and(|m| m.len() > crate::skema::MAKS_UTUH) =>
+        {
+            lega_core::preview::Preview::Meta { note: format!("File ini lebih besar dari {} MB, jadi tidak ditampilkan di pratinjau. Gunakan Buka untuk melihatnya.", crate::skema::MAKS_UTUH / (1024 * 1024)) }
+        }
+        _ => hasil,
+    };
     Ok(PreviewResultDto {
         preview: hasil,
         ukuran: t.size,

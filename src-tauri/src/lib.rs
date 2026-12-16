@@ -78,17 +78,12 @@ pub fn run() {
             let uri_path = request.uri().path().to_string();
             let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(String::from);
             tauri::async_runtime::spawn_blocking(move || {
-                let r = match app.try_state::<Arc<AppState>>() {
+                // Selalu menjawab: panik dan kegagalan membangun respons menjadi 500.
+                let r = skema::jawab_aman(|| match app.try_state::<Arc<AppState>>() {
                     Some(st) => skema::layani(&st, &uri_path, range.as_deref()),
                     None => skema::Respons { status: 503, headers: vec![], body: b"Lega belum siap".to_vec() },
-                };
-                let mut b = tauri::http::Response::builder().status(r.status);
-                for (k, v) in r.headers {
-                    b = b.header(k, v);
-                }
-                if let Ok(resp) = b.body(std::borrow::Cow::Owned(r.body)) {
-                    responder.respond(resp);
-                }
+                });
+                responder.respond(skema::ke_http(r));
             });
         })
         .setup(|app| {
@@ -104,7 +99,7 @@ pub fn run() {
                 data_dir: data_dir.unwrap_or_else(|| std::env::temp_dir().join("Lega")),
                 protect: lega_core::ProtectCtx::from_env(),
                 journal: jurnal,
-                berkas: Arc::new(BerkasNyata),
+                berkas: Arc::new(BerkasNyata::baru()),
                 em: Arc::new(PemancarTauri(app.handle().clone())),
                 sumber_drive: Arc::new(SumberNyata),
             });

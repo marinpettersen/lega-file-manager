@@ -473,7 +473,7 @@ pub(crate) fn waktu(md: &Metadata) -> (i64, i64) {
 /// terbaca atau file ID tidak bisa dipercaya (indeks 0: sebagian filesystem jaringan tidak memberi ID nyata); pemanggil
 /// yang menghapus harus gagal tertutup pada `None`.
 #[cfg(windows)]
-pub(crate) fn identitas_file(path: &Path) -> Option<(u32, u64)> {
+pub fn identitas_file(path: &Path) -> Option<(u32, u64)> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -496,7 +496,7 @@ pub(crate) fn identitas_file(path: &Path) -> Option<(u32, u64)> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn identitas_file(path: &Path) -> Option<(u32, u64)> {
+pub fn identitas_file(path: &Path) -> Option<(u32, u64)> {
     use std::os::unix::fs::MetadataExt;
     let md = fs::symlink_metadata(path).ok()?;
     Some((md.dev() as u32, md.ino()))

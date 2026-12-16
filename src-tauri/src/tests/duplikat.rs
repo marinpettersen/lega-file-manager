@@ -294,3 +294,50 @@ fn salinan_di_bawah_folder_yang_dihapus_selagi_pencarian_berjalan_tidak_muncul_d
     assert_eq!(hasil.total, 1);
     assert!(hasil.groups[0].files.iter().all(|f| !f.path.contains("satu")));
 }
+
+#[test]
+fn grup_yang_dialirkan_menghormati_salinan_yang_sudah_dihapus_sebelum_disimpan_atau_dipancarkan() {
+    let env = Lingkungan::baru();
+    let (a, _b, _cc) = siapkan_tiga_salinan(&env);
+    // Hash diperlambat supaya progres pertama (sekitar 20 ms) pasti datang sebelum ada grup yang dialirkan.
+    env.st.uji_vertraging_dup_ms.store(100, std::sync::atomic::Ordering::Relaxed);
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    env.em.pada("dupes://progress", move |_| g2.tahan());
+    c::start_dupes(&env.st, Some(1)).unwrap();
+    g.tunggu_sampai();
+    c::delete_items(&env.st, &[s(&a)]).unwrap();
+    g.buka();
+    let d = env.em.tunggu("dupes://done");
+    assert_eq!(d["ok"], true, "{d}");
+    let grup = env.em.ambil("dupes://group");
+    assert!(!grup.is_empty(), "grup sempat dialirkan");
+    for ev in &grup {
+        let files = ev["group"]["files"].as_array().unwrap();
+        assert!(files.iter().all(|f| f["path"].as_str().unwrap() != s(&a)), "a sudah dihapus: {ev}");
+        assert!(files.len() >= 2);
+        assert_eq!(ev["group"]["savings"], 3000);
+    }
+}
+
+#[test]
+fn r17_delete_items_menolak_bila_alias_fisik_semua_salinan_ikut_dipilih() {
+    let env = Lingkungan::baru();
+    let isi = vec![5u8; 3000];
+    let a = env.file_isi("satu/a.bin", &isi);
+    let b = env.file_isi("dua/b.bin", &isi);
+    let cc = env.file_isi("tiga/c.bin", &isi);
+    std::fs::create_dir_all(env.p("zz")).unwrap();
+    let alias = env.p("zz/alias.bin");
+    std::fs::hard_link(&a, &alias).unwrap();
+    env.pindai_tmp();
+    let g = jalankan_dupes(&env);
+    assert_eq!(g[0].files.len(), 3, "hardlink hanya satu entri");
+    // b, c, dan ALIAS dari a: path a sendiri tidak dipilih, tetapi file fisiknya iya.
+    let e = c::delete_items(&env.st, &[s(&b), s(&cc), s(&alias)]).unwrap_err();
+    assert_eq!(e.kode, "salinan_semua");
+    let e = c::quarantine_items(&env.st, &[s(&b), s(&cc), s(&alias)]).unwrap_err();
+    assert_eq!(e.kode, "salinan_semua");
+    assert!(env.berkas.semua().is_empty());
+    assert!(c::delete_items(&env.st, &[s(&b), s(&alias)]).is_ok(), "c tetap tersisa");
+}

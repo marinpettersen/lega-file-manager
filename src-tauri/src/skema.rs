@@ -2,25 +2,41 @@
 //! dicabut): tiap permintaan melayani SATU file dan memeriksa ulang aturan yang sama dengan pratinjau.
 //!
 //! - Alamat: `convertFileSrc(path, "lega")` (di Windows `http://lega.localhost/<path dikodekan persen>`).
-//! - Aturan: path harus node hidup di pohon pindaian atau tercatat di Riwayat (`izinkan_buka`), file biasa bukan tautan
-//!   dan bukan hanya-online (`shell::jalur_aman_baca`), dan jenisnya foto/PDF/video/audio yang dikenal.
-//! - Dukungan Range (video dan audio butuh): potongan paling banyak [`MAKS_POTONGAN`] per respons, dibaca per
-//!   [`BUF`] byte. Tanpa Range, file sampai [`MAKS_UTUH`] dikirim utuh; yang lebih besar dijawab 206 potongan pertama.
+//! - Aturan: path harus node HIDUP di pohon pindaian (seperti `preview`; Riwayat tidak cukup), file biasa bukan tautan
+//!   dan bukan hanya-online (`shell::jalur_aman_baca`), jenisnya foto/PDF/video/audio yang dikenal, dan pegangan yang
+//!   dibuka diperiksa lagi (`preview::buka_file`: tanpa mengikuti tautan akhir, file disk, bukan folder).
+//! - **Tanpa Range** (foto, PDF, dan media tanpa header Range): selalu 200 dengan seluruh isi, sampai [`MAKS_UTUH`];
+//!   di atasnya 413. Tidak pernah 206 tanpa header Range yang sah. Header Range yang rusak diabaikan (RFC 9110 §14.2);
+//!   yang sah tetapi tidak terpenuhi dijawab 416.
+//! - **Plafon [`MAKS_UTUH`] = 32 MiB**: seluruh isi dibaca ke satu `Vec` di memori (respons Tauri tidak bisa dialirkan),
+//!   dan paling banyak [`MAKS_BERSAMAAN`] = 4 pembacaan berjalan sekaligus (sisanya 503), jadi puncak sementaranya
+//!   ~128 MiB, jauh di bawah anggaran 400 MB (P-3) yang juga dipakai pohon pindaian. `commands::preview` mengganti foto
+//!   dan PDF di atas plafon menjadi `Meta` dengan keterangan, sehingga UI tidak pernah memintanya.
+//! - **Range hanya untuk video dan audio** (jenis yang memang butuh): potongan paling banyak [`MAKS_POTONGAN`] (4 MiB),
+//!   `Accept-Ranges: bytes` hanya untuk keduanya (foto dan PDF `none`). Elemen media di WebView2 (Chromium) selalu
+//!   memulai dengan `Range: bytes=0-`, yang dijawab 206 potongan pertama, jadi file video/audio sebesar apa pun bisa
+//!   mulai diputar. Permintaan media TANPA Range pada file di atas plafon dijawab 413 (tidak ada cara jujur mengirim
+//!   200 untuk file sebesar itu tanpa memuat seluruhnya); klien Chromium tidak pernah melakukannya.
+//! - Isi dibaca langsung ke `Vec` tujuan (`read_exact`); bacaan yang kurang = 502, tidak pernah mengaku utuh.
 //! - Selalu `X-Content-Type-Options: nosniff` dan `Cache-Control: no-store`.
-//! - Dijalankan dari `spawn_blocking` (bukan thread UI).
 //! - Tanpa header CORS (tidak ada `Access-Control-*`, apalagi wildcard): `<img>`, `<video>`, `<audio>`, dan `<iframe>`
-//!   tanpa atribut `crossorigin` tidak membutuhkannya. Frontend tidak boleh memakai `crossorigin` atau `fetch()` ke skema ini
-//!   (CSP `connect-src` juga tidak mengizinkannya).
+//!   tanpa atribut `crossorigin` tidak membutuhkannya. Frontend tidak boleh memakai `crossorigin` atau `fetch()` ke skema
+//!   ini (CSP `connect-src` juga tidak mengizinkannya).
+//! - Dijalankan dari `spawn_blocking` (bukan thread UI) dan SELALU menjawab: panik atau gagal membangun respons
+//!   menjadi 500 ([`jawab_aman`], [`ke_http`]).
 
+use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::state::AppState;
 
 pub const NAMA_SKEMA: &str = "lega";
 pub const MAKS_POTONGAN: u64 = 4 * 1024 * 1024;
 pub const MAKS_UTUH: u64 = 32 * 1024 * 1024;
-const BUF: usize = 1 << 20;
+pub const MAKS_BERSAMAAN: usize = 4;
 
 pub struct Respons {
     pub status: u16,
@@ -39,6 +55,37 @@ fn galat(status: u16, pesan: &str) -> Respons {
         body: pesan.as_bytes().to_vec(),
     }
 }
+
+/// Pembatas jumlah pembacaan yang berjalan bersamaan.
+pub struct Pembatas {
+    aktif: AtomicUsize,
+    maks: usize,
+}
+
+pub struct Izin<'a>(&'a Pembatas);
+
+impl Drop for Izin<'_> {
+    fn drop(&mut self) {
+        self.0.aktif.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Pembatas {
+    pub const fn baru(maks: usize) -> Pembatas {
+        Pembatas { aktif: AtomicUsize::new(0), maks }
+    }
+
+    pub fn ambil(&self) -> Option<Izin<'_>> {
+        let sebelum = self.aktif.fetch_add(1, Ordering::SeqCst);
+        if sebelum >= self.maks {
+            self.aktif.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Izin(self))
+    }
+}
+
+static PEMBATAS: Pembatas = Pembatas::baru(MAKS_BERSAMAAN);
 
 /// MIME menurut ekstensi, hanya untuk jenis yang boleh dilayani.
 pub fn mime_dari(p: &Path) -> Option<&'static str> {
@@ -59,6 +106,10 @@ pub fn mime_dari(p: &Path) -> Option<&'static str> {
     })
 }
 
+fn jenis_media(mime: &str) -> bool {
+    mime.starts_with("video/") || mime.starts_with("audio/")
+}
+
 /// Dekode persen (UTF-8). `None` bila rusak.
 pub fn dekode_persen(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -77,12 +128,12 @@ pub fn dekode_persen(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Header `Range: bytes=...` satu rentang. `Ok(None)` = header tidak dikenali atau banyak rentang (abaikan, layani
-/// seperti tanpa Range); `Err(())` = rentang tidak terpenuhi (416). Hasil `(awal, akhir)` inklusif dan sudah dijepit ke ukuran.
-/// Rentang yang diminta tidak bisa dipenuhi (416).
+/// Rentang yang diminta sah tetapi tidak bisa dipenuhi (416).
 #[derive(Debug, PartialEq, Eq)]
 pub struct RentangTakTerpenuhi;
 
+/// Header `Range: bytes=...` satu rentang. `Ok(None)` = header diabaikan (bukan `bytes`, banyak rentang, atau sintaks
+/// rusak, RFC 9110 §14.2); `Err` = sah tetapi tidak terpenuhi (416). Hasil `(awal, akhir)` inklusif dan dijepit ke ukuran.
 pub fn parse_range(h: &str, size: u64) -> Result<Option<(u64, u64)>, RentangTakTerpenuhi> {
     let Some(r) = h.trim().strip_prefix("bytes=") else { return Ok(None) };
     if r.contains(',') {
@@ -90,46 +141,59 @@ pub fn parse_range(h: &str, size: u64) -> Result<Option<(u64, u64)>, RentangTakT
     }
     let Some((a, b)) = r.split_once('-') else { return Ok(None) };
     let (a, b) = (a.trim(), b.trim());
-    if size == 0 {
-        return Err(RentangTakTerpenuhi);
-    }
+    let angka = |t: &str| -> Option<u64> { (!t.is_empty() && t.bytes().all(|c| c.is_ascii_digit())).then(|| t.parse().ok()).flatten() };
     let (awal, akhir) = if a.is_empty() {
-        let n: u64 = b.parse().map_err(|_| RentangTakTerpenuhi)?;
-        if n == 0 {
+        // Sufiks: `-N`.
+        let Some(n) = angka(b) else { return Ok(None) };
+        if n == 0 || size == 0 {
             return Err(RentangTakTerpenuhi);
         }
         (size.saturating_sub(n), size - 1)
     } else {
-        let awal: u64 = a.parse().map_err(|_| RentangTakTerpenuhi)?;
-        let akhir = if b.is_empty() { size - 1 } else { b.parse::<u64>().map_err(|_| RentangTakTerpenuhi)?.min(size - 1) };
-        (awal, akhir)
+        let Some(awal) = angka(a) else { return Ok(None) };
+        let akhir = if b.is_empty() {
+            None
+        } else {
+            match angka(b) {
+                Some(x) if x >= awal => Some(x),
+                _ => return Ok(None), // akhir < awal atau bukan angka: sintaks rusak, abaikan
+            }
+        };
+        if size == 0 || awal >= size {
+            return Err(RentangTakTerpenuhi);
+        }
+        (awal, akhir.map_or(size - 1, |x| x.min(size - 1)))
     };
-    if awal >= size || awal > akhir {
-        return Err(RentangTakTerpenuhi);
-    }
     Ok(Some((awal, akhir)))
 }
 
 /// Layani satu permintaan. `uri_path` = path URI (dengan `/` di depan), `range` = nilai header Range bila ada.
 pub fn layani(st: &AppState, uri_path: &str, range: Option<&str>) -> Respons {
+    layani_dengan(&PEMBATAS, st, uri_path, range)
+}
+
+pub fn layani_dengan(pembatas: &Pembatas, st: &AppState, uri_path: &str, range: Option<&str>) -> Respons {
     let Some(path) = dekode_persen(uri_path.trim_start_matches('/')) else { return galat(400, "Alamat tidak valid") };
-    let p = match crate::commands::izinkan_buka(st, &path) {
-        Ok(p) => p,
-        Err(_) => return galat(403, "File ini tidak ada di hasil pindaian maupun Riwayat"),
+    // Hanya node hidup di pohon pindaian (seperti `preview`).
+    let p = match st.selesaikan(&[path]) {
+        Ok(mut v) if !v[0].is_dir && !v[0].link => v.remove(0).path,
+        _ => return galat(403, "File ini tidak ada di hasil pindaian"),
     };
     let Some(mime) = mime_dari(&p) else { return galat(415, "Jenis file ini tidak dilayani") };
     if lega_core::shell::jalur_aman_baca(&p).is_err() {
         return galat(403, "File ini tidak boleh dibaca (bukan file biasa, tautan, atau hanya tersimpan online)");
     }
-    // Buka dengan pemeriksaan jenis pegangan (GetFileType = disk): file yang ditukar jadi pipa atau perangkat setelah
-    // pemeriksaan path ditolak.
-    let Ok(mut f) = lega_core::preview::buka_file(&p) else { return galat(404, "File tidak bisa dibuka") };
+    let Some(_izin) = pembatas.ambil() else { return galat(503, "Terlalu banyak file yang sedang dibaca. Coba lagi sebentar.") };
+    // Pegangan dibuka dan diperiksa pada pegangan itu sendiri (tanpa mengikuti tautan akhir, file disk, bukan folder).
+    let Ok(mut f) = lega_core::preview::buka_file(&p) else { return galat(403, "File ini tidak boleh dibaca") };
     let Ok(md) = f.metadata() else { return galat(404, "File tidak bisa dibaca") };
     if !md.is_file() {
         return galat(403, "File ini tidak boleh dibaca");
     }
     let size = md.len();
-    let (status, awal, panjang) = match range.map(|r| parse_range(r, size)) {
+    let media = jenis_media(mime);
+    // Range hanya berlaku untuk video dan audio; untuk jenis lain diabaikan.
+    let (status, awal, panjang) = match range.map(|r| parse_range(r, size)).filter(|_| media) {
         Some(Err(RentangTakTerpenuhi)) => {
             let mut r = galat(416, "Rentang tidak terpenuhi");
             r.headers.push(("Content-Range", format!("bytes */{size}")));
@@ -137,33 +201,20 @@ pub fn layani(st: &AppState, uri_path: &str, range: Option<&str>) -> Respons {
         }
         Some(Ok(Some((a, b)))) => (206, a, (b - a + 1).min(MAKS_POTONGAN)),
         _ if size <= MAKS_UTUH => (200, 0, size),
-        _ => (206, 0, MAKS_POTONGAN),
+        _ => return galat(413, "File ini terlalu besar untuk dimuat utuh"),
     };
     if f.seek(SeekFrom::Start(awal)).is_err() {
         return galat(404, "File tidak bisa dibaca");
     }
-    let mut body = Vec::with_capacity(panjang as usize);
-    let mut sisa = panjang;
-    let mut buf = vec![0u8; BUF.min(panjang.max(1) as usize)];
-    while sisa > 0 {
-        let mau = (sisa as usize).min(buf.len());
-        match f.read(&mut buf[..mau]) {
-            Ok(0) => break,
-            Ok(n) => {
-                body.extend_from_slice(&buf[..n]);
-                sisa -= n as u64;
-            }
-            Err(_) => return galat(404, "File tidak bisa dibaca"),
-        }
-    }
-    // Bacaan kurang dari yang dijanjikan (file menyusut, disk terputus): jangan mengaku mengirim seluruhnya.
-    if body.len() as u64 != panjang {
+    // Langsung ke tujuan; gagal atau kurang = 502, bukan respons utuh palsu.
+    let mut body = vec![0u8; panjang as usize];
+    if f.read_exact(&mut body).is_err() {
         return galat(502, "File berubah saat dibaca. Coba lagi.");
     }
     let mut headers = vec![
         ("Content-Type", mime.to_string()),
         ("X-Content-Type-Options", "nosniff".into()),
-        ("Accept-Ranges", "bytes".into()),
+        ("Accept-Ranges", if media { "bytes" } else { "none" }.into()),
         ("Cache-Control", "no-store".into()),
         ("Content-Length", body.len().to_string()),
     ];
@@ -171,4 +222,23 @@ pub fn layani(st: &AppState, uri_path: &str, range: Option<&str>) -> Respons {
         headers.push(("Content-Range", format!("bytes {}-{}/{}", awal, awal + body.len() as u64 - 1, size)));
     }
     Respons { status, headers, body }
+}
+
+/// Jalankan `f`; panik menjadi 500 (skema harus selalu menjawab).
+pub fn jawab_aman(f: impl FnOnce() -> Respons) -> Respons {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| galat(500, "Terjadi kesalahan tak terduga"))
+}
+
+/// `Respons` ke respons HTTP Tauri. Header yang tidak sah atau kegagalan membangun menjadi 500 polos, tidak pernah
+/// tanpa jawaban.
+pub fn ke_http(r: Respons) -> tauri::http::Response<Cow<'static, [u8]>> {
+    let mut b = tauri::http::Response::builder().status(r.status);
+    for (k, v) in r.headers {
+        b = b.header(k, v);
+    }
+    b.body(Cow::Owned(r.body)).unwrap_or_else(|_| {
+        let mut gagal = tauri::http::Response::new(Cow::Borrowed(&b"Terjadi kesalahan tak terduga"[..]));
+        *gagal.status_mut() = tauri::http::StatusCode::INTERNAL_SERVER_ERROR;
+        gagal
+    })
 }

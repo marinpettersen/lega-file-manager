@@ -170,6 +170,9 @@ pub fn scan(root: &Path, on_progress: &dyn Fn(&ScanProgress), cancel: &AtomicBoo
     if cancel.load(Ordering::Relaxed) {
         return Err(ScanError::Cancelled);
     }
+    // Akar yang hilang di tengah jalan (drive dicabut) membuat hasilnya sebagian. Itu kegagalan, supaya hasil lama
+    // tidak digantikan (R-5).
+    fs::metadata(&vroot).and_then(|_| fs::read_dir(&vroot)).map_err(ScanError::RootUnreadable)?;
 
     let root_name: Box<str> = match root_path.file_name() {
         Some(n) => n.to_string_lossy().into(),

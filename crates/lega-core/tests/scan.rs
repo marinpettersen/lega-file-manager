@@ -352,3 +352,30 @@ fn r17_rincian_file_membedakan_nama_kedua_hardlink_dari_file_kosong_dan_yang_tak
     assert_ne!(rincian_file(&kosong).id, a.id);
     assert_eq!(rincian_file(&dir.path().join("tidak-ada")), IdentitasFile::default());
 }
+
+#[test]
+fn r5_r4_akar_yang_hilang_di_tengah_pindaian_adalah_galat_bukan_pohon_sebagian() {
+    // Meniru drive yang dicabut: akar lenyap sebelum pindaian selesai. Hasil sebagian tidak boleh dianggap berhasil.
+    let fx = Fixture::new();
+    for f in 0..20 {
+        fx.file(&format!("sub{f}/g.txt"), 3);
+    }
+    let akar = fx.path().join("drive");
+    std::fs::rename(fx.path().join("sub0"), fx.path().join("cadangan")).unwrap();
+    std::fs::create_dir(&akar).unwrap();
+    std::fs::write(akar.join("a.txt"), b"abc").unwrap();
+    let dihapus = Cell::new(false);
+    let cancel = AtomicBool::new(false);
+    let res = scan(
+        &akar,
+        &|_| {
+            if !dihapus.replace(true) {
+                // Tunggu penelusur selesai dan melepas handle, baru akarnya dihilangkan.
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::remove_dir_all(&akar).unwrap();
+            }
+        },
+        &cancel,
+    );
+    assert!(matches!(res, Err(ScanError::RootUnreadable(_))), "{res:?}");
+}

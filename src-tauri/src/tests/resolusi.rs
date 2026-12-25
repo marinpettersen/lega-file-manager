@@ -127,7 +127,7 @@ fn ru5_waktu_tak_dikenal_dikirim_null_bukan_angka_sentinel() {
     let mut t = pohon_sintetis("Q:\\data", &[("a.txt", 10), ("b.txt", 10)]);
     t.nodes[2].mtime = WAKTU_TIDAK_DIKETAHUI; // b.txt (indeks 0 = akar, 1 = a.txt)
     env.st.pasang_pohon(t);
-    let v = c::view_children(&env.st, "Q:\\data", None, "name", false).unwrap();
+    let v = lihat(&env.st, "Q:\\data", None, "name", false).unwrap();
     let a = v.items.iter().find(|i| i.name == "a.txt").unwrap();
     let b = v.items.iter().find(|i| i.name == "b.txt").unwrap();
     assert_eq!(a.mtime, Some(MTIME));
@@ -143,34 +143,40 @@ fn view_children_crumbs_total_dan_tidak_bisa_dibaca_untuk_folder_yang_dilihat() 
     t.unreadable.push(lega_core::Unreadable { path: "Q:\\data\\a\\rahasia".into(), reason: "Akses ditolak".into() });
     t.unreadable.push(lega_core::Unreadable { path: "Q:\\data\\lain".into(), reason: "Akses ditolak".into() });
     env.st.pasang_pohon(t);
-    let akar = c::view_children(&env.st, "Q:\\data", None, "size", true).unwrap();
+    let akar = lihat(&env.st, "Q:\\data", None, "size", true).unwrap();
     assert_eq!(akar.total, 1000);
     assert_eq!(akar.unreadable, 2);
     assert_eq!(akar.crumbs.len(), 1);
     let a = akar.items.iter().find(|i| i.name == "a").unwrap();
-    let dalam = c::view_children(&env.st, "q:\\DATA", a.id, "size", true).unwrap();
+    let dalam = lihat(&env.st, "q:\\DATA", a.id, "size", true).unwrap();
     assert_eq!(dalam.total, 400);
     assert_eq!(dalam.unreadable, 1, "hanya yang berada di folder ini");
     assert_eq!(dalam.crumbs.len(), 2);
     assert_eq!(dalam.crumbs[1].1, "a");
     assert_eq!(dalam.node, a.id.unwrap());
     // Node tidak sah.
-    assert_eq!(c::view_children(&env.st, "Q:\\data", Some(9999), "size", true).unwrap_err().kode, "node_tidak_ada");
-    assert_eq!(c::view_children(&env.st, "Q:\\tidak", None, "size", true).unwrap_err().kode, "tidak_ada_pindaian");
-    assert_eq!(c::view_children(&env.st, "Q:\\data", None, "acak", true).unwrap_err().kode, "urutan_tidak_dikenal");
+    assert_eq!(lihat(&env.st, "Q:\\data", Some(9999), "size", true).unwrap_err().kode, "node_tidak_ada");
+    assert_eq!(lihat(&env.st, "Q:\\tidak", None, "size", true).unwrap_err().kode, "tidak_ada_pindaian");
+    assert_eq!(lihat(&env.st, "Q:\\data", None, "acak", true).unwrap_err().kode, "urutan_tidak_dikenal");
 }
 
 #[test]
-fn ru7_view_children_dibatasi_dengan_total_dan_penanda_terpotong() {
+fn ru7_view_children_mengirim_per_halaman_dengan_total_sebenarnya() {
     let env = Lingkungan::baru();
-    // Total 0 B: tidak ada yang digabung ke "Lainnya", jadi tanpa batas semuanya akan terkirim.
     let nama: Vec<String> = (0..1500).map(|i| format!("f{i:04}.txt")).collect();
     let daftar: Vec<(&str, u64)> = nama.iter().map(|n| (n.as_str(), 0u64)).collect();
     env.st.pasang_pohon(pohon_sintetis("Q:\\besar", &daftar));
-    let v = c::view_children(&env.st, "Q:\\besar", None, "name", false).unwrap();
-    assert_eq!(v.items.len(), 1000);
-    assert_eq!(v.items_total, 1500);
-    assert!(v.terpotong);
+    let v = lihat(&env.st, "Q:\\besar", None, "name", false).unwrap();
+    assert_eq!((v.items.len(), v.offset, v.items_total, v.peta.len()), (200, 0, 1500, 0));
+    let hal = |offset, limit, pilih: Option<&str>| c::view_children(&env.st, "Q:\\besar", None, None, "name", false, offset, limit, pilih).unwrap();
+    assert_eq!(hal(0, Some(9000), None).items.len(), 1000, "batas atas satu halaman");
+    let akhir = hal(1400, Some(200), None);
+    assert_eq!((akhir.items.len(), akhir.items[0].name.as_str(), akhir.items[0].indeks), (100, "f1400.txt", Some(1400)));
+    // `pilih` mencari item menurut nama dan mengembalikan halaman yang memuatnya.
+    let p = hal(0, Some(200), Some("f0999.txt"));
+    assert_eq!((p.pilih, p.offset, p.items[199].name.as_str()), (Some(999), 800, "f0999.txt"));
+    let hilang = hal(0, None, Some("tidak-ada"));
+    assert_eq!((hilang.pilih, hilang.offset), (None, 0));
 }
 
 #[test]

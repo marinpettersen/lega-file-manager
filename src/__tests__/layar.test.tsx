@@ -4,26 +4,30 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { InvokeArgs } from "@tauri-apps/api/core";
 import App from "../App";
+import appCss from "../styles/app.css?raw";
 import { resetPeta } from "../screens/PetaDisk";
 import { resetPindai, usePindai } from "../lib/scan";
 import { formatLalu } from "../lib/format";
 import { useApp } from "../lib/store";
-import { auditKontras } from "../test/contrast";
+import { auditKontras, rasio, tokenHex } from "../test/contrast";
+import { susunTampilan, type Permintaan } from "../dev/tampilan";
+import { bigFilesSample } from "../dev/data";
 import type { BigFile, Child, ChildrenView, DriveDto, OpReport, ScanInfo } from "../lib/types";
 import { DRIVE_MATI, DRIVE_MEMERIKSA, DRIVE_SIAP, DRIVE_TANPA_RECYCLE } from "../test/fixtures";
 
 const GB = 1024 ** 3;
 const anak = (o: Partial<Child> & { id: number | null; name: string }): Child => ({
-  is_dir: true, size: GB, files: 10, mtime: 1_797_000_000, category: "doc", share: 0.1, other_count: 0, link: false, unreadable: false, protected: false, ...o,
+  is_dir: true, size: GB, files: 10, mtime: 1_797_000_000, category: "doc", share: 0.1, other_count: 0, link: false, unreadable: false, protected: false, tidak_lengkap: false, alasan: null, indeks: null, ...o,
 });
 
 const AKAR: Child[] = [
   anak({ id: 2, name: "Proyek Aurora", size: 60 * GB, share: 0.6, category: "app", files: 412_380 }),
   anak({ id: 3, name: "Foto 📷 Zéta", size: 25 * GB, share: 0.25, category: "media" }),
   anak({ id: 4, name: "Sistem Contoh", size: 14 * GB, share: 0.14, protected: true, category: "lainnya" }),
-  anak({ id: 5, name: "Terkunci Contoh", size: 0, files: 0, share: 0, unreadable: true }),
+  anak({ id: 5, name: "Terkunci Contoh", size: 0, files: 0, share: 0, unreadable: true, alasan: "Akses ditolak" }),
   anak({ id: 6, name: "Pintasan Contoh", size: 0, files: 0, share: 0, link: true }),
-  anak({ id: null, name: "Lainnya", size: GB, share: 0.01, is_dir: false, other_count: 7, category: "lainnya" }),
+  // Di bawah 0,5%: di treemap digabung jadi "Lainnya" (bersama dua item 0 B), di tabel tetap satu per satu.
+  ...Array.from({ length: 7 }, (_, i) => anak({ id: 40 + i, name: `kecil-${i + 1}.log`, is_dir: false, size: (100 - i) * 1024 ** 2, files: 1, category: "lainnya" })),
 ];
 const ISI: Record<number, Child[]> = {
   1: AKAR,
@@ -34,16 +38,17 @@ const ISI: Record<number, Child[]> = {
 const NAMA: Record<number, string> = { 1: "C:\\", 2: "Proyek Aurora", 3: "Foto 📷 Zéta", 20: "Sketsa" };
 const INDUK: Record<number, number> = { 2: 1, 3: 1, 20: 2 };
 
-function tampilan(root: string, node: number | null | undefined, items?: Child[]): ChildrenView {
+function tampilan(root: string, node: number | null | undefined, items?: Child[], q: Partial<Permintaan> = {}, versi = 1): ChildrenView {
   const id = node ?? 1;
   const crumbs: [number, string][] = [];
   for (let n: number | undefined = id; n !== undefined; n = INDUK[n]) crumbs.unshift([n, n === 1 ? root : NAMA[n]]);
   const isi = items ?? ISI[id] ?? [];
-  return { root, crumbs, node: id, total: isi.reduce((a, c) => a + c.size, 0), unreadable: id === 1 ? 3 : 0, node_unreadable: false, items: isi, items_total: isi.length, terpotong: false };
+  return { root, versi, crumbs, node: id, unreadable: id === 1 ? 3 : 0, node_unreadable: false, ...susunTampilan(isi, { sort: "size", desc: true, ...q }) };
 }
+const jawab = (a: Record<string, unknown>, items?: Child[], versi = 1) => tampilan(String(a.root), a.node as number | null, items, a as unknown as Permintaan, versi);
 
 const pindaian = (root: string, o: Partial<ScanInfo> = {}): ScanInfo => ({
-  root, files: 412_380, bytes: 100 * GB, perlu_pindai_ulang: false, terluar: true, tidak_terbaca: 3, waktu: Math.floor(Date.now() / 1000) - 125, ...o,
+  root, versi: 1, files: 412_380, bytes: 100 * GB, perlu_pindai_ulang: false, terluar: true, tidak_terbaca: 3, waktu: Math.floor(Date.now() / 1000) - 125, ...o,
 });
 
 const BESAR: BigFile[] = [
@@ -76,7 +81,7 @@ function pasangMock() {
         case "app_status": return { versi: "t", riwayat_tersedia: true, riwayat_pesan: null };
         case "history": return { total: 0, items: [] };
         case "list_scans": return scans;
-        case "view_children": return tampilan(String(a.root), a.node as number | null);
+        case "view_children": return jawab(a);
         case "top_files": return { total: BESAR.length, items: BESAR };
         case "start_scan": return { id: 7 };
         case "cancel_scan": return true;
@@ -165,7 +170,7 @@ describe("Peta Disk", () => {
     await waitFor(() => expect(document.activeElement).toBe(petak(/^Sketsa,/)));
   });
 
-  it("r7_r9_r12_petak_menyebut_kategori_kunci_dan_lainnya_tidak_bisa_dimasuki", async () => {
+  it("r7_r9_r12_petak_menyebut_kategori_dan_kunci", async () => {
     await buka();
     expect(petak(/^Proyek Aurora,/)).toHaveAccessibleName(expect.stringContaining("Aplikasi & cache"));
     expect(petak(/^Proyek Aurora,/).getAttribute("title")).toContain("Aplikasi & cache");
@@ -174,12 +179,6 @@ describe("Peta Disk", () => {
     expect(within(baris("Sistem Contoh")).getByTitle("File sistem, dilindungi")).toBeInTheDocument();
     const legenda = screen.getByRole("list", { name: "Arti warna" });
     for (const k of ["Aplikasi & cache", "Dokumen", "Media", "Arsip & unduhan", "Kode & toolchain", "Lainnya"]) expect(legenda).toHaveTextContent(k);
-    const n = dipanggil("view_children").length;
-    fireEvent.click(petak(/^Lainnya/));
-    expect(petak(/^Lainnya/)).toHaveAttribute("aria-pressed", "true");
-    expect(dipanggil("view_children").length).toBe(n);
-    expect(baris("Lainnya (7 item)")).toBeInTheDocument();
-    expect(within(bawah()).getByRole("button", { name: /Buka di Explorer/ })).toBeDisabled();
     // Item berukuran 0 tidak punya petak, tetapi ada di tabel.
     expect(within(petaEl()).queryByRole("button", { name: /^Pintasan Contoh/ })).toBeNull();
     expect(baris("Pintasan Contoh")).toHaveTextContent("tautan");
@@ -196,12 +195,12 @@ describe("Peta Disk", () => {
     await waitFor(() => expect(d).toHaveTextContent("Akses ditolak"));
     expect(d).toHaveTextContent("Sedang dipakai");
     expect(d).toHaveTextContent("Rahasia");
-    expect(dipanggil("unreadable_list")).toEqual([{ root: "C:\\", node: 1 }]);
+    expect(dipanggil("unreadable_list")).toEqual([{ root: "C:\\", node: 1, versi: 1 }]);
   });
 
   it("r10_kolom_tabel_mengurutkan_lewat_backend_default_ukuran_terbesar", async () => {
     await buka();
-    expect(dipanggil("view_children")[0]).toEqual({ root: "C:\\", node: null, sort: "size", desc: true });
+    expect(dipanggil("view_children")[0]).toEqual({ root: "C:\\", node: null, sort: "size", desc: true, limit: 200 });
     const kepala = (n: string) => within(tabel()).getByRole("button", { name: n });
     fireEvent.click(kepala("Nama"));
     await waitFor(() => expect(dipanggil("view_children").at(-1)).toMatchObject({ sort: "name", desc: false }));
@@ -215,7 +214,7 @@ describe("Peta Disk", () => {
   it("r8_jawaban_terlambat_tidak_menimpa_folder_yang_lebih_baru", async () => {
     await buka();
     const lambat = tunda<ChildrenView>();
-    timpa.view_children = (a) => (a.node === 2 ? lambat.janji : tampilan("C:\\", a.node as number));
+    timpa.view_children = (a) => (a.node === 2 ? lambat.janji : jawab(a));
     fireEvent.click(petak(/^Proyek Aurora,/));
     // Baris lama tetap terlihat selagi memuat.
     expect(petak(/^Foto 📷 Zéta,/)).toBeInTheDocument();
@@ -299,6 +298,160 @@ describe("Peta Disk", () => {
     await act(async () => usePindai.getState().terapkanLaporan(laporan));
     expect(usePindai.getState().scans?.map((s) => s.root)).toEqual(["C:\\"]);
     expect(screen.queryByRole("combobox", { name: "Hasil pindaian" })).toBeNull();
+  });
+
+  it("r7_r10_tabel_memuat_setiap_anak_dan_petak_lainnya_menuju_item_kecil", async () => {
+    await buka();
+    for (let i = 1; i <= 7; i++) expect(baris(`kecil-${i}.log`)).toBeDefined();
+    expect(within(tabel()).queryByText(/^Lainnya/)).toBeNull();
+    // Urutkan menurut nama dulu: klik "Lainnya" mengembalikan urutan ukuran supaya item kecilnya berurutan.
+    fireEvent.click(within(tabel()).getByRole("button", { name: "Nama" }));
+    await waitFor(() => expect(within(tabel()).getByRole("columnheader", { name: "Nama" })).toHaveAttribute("aria-sort", "ascending"));
+    fireEvent.click(petak(/^Lainnya, 9 item kecil digabung/));
+    await waitFor(() => expect(bawah()).toHaveTextContent("kecil-1.log dipilih"));
+    expect(within(tabel()).getByRole("columnheader", { name: "Ukuran" })).toHaveAttribute("aria-sort", "descending");
+    expect(document.activeElement).toBe(tabel());
+    expect(petak(/^Lainnya/)).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(bawah()).getByRole("button", { name: /Buka di Explorer/ }));
+    expect(dipanggil("reveal_path")).toEqual([{ path: "C:\\kecil-1.log" }]);
+  });
+
+  it("r10_urutkan_mempertahankan_item_terpilih_dengan_mencari_namanya", async () => {
+    await buka();
+    fireEvent.click(baris("kecil-3.log"));
+    fireEvent.click(within(tabel()).getByRole("button", { name: "Nama" }));
+    await waitFor(() => expect(dipanggil("view_children").at(-1)).toMatchObject({ sort: "name", pilih: "kecil-3.log" }));
+    await waitFor(() => expect(baris("kecil-3.log")).toHaveAttribute("aria-selected", "true"));
+    expect(bawah()).toHaveTextContent("kecil-3.log dipilih");
+  });
+
+  it("ru7_r10_seratus_ribu_baris_dimuat_per_halaman", async () => {
+    const banyak = Array.from({ length: 100_000 }, (_, i) => anak({ id: 1000 + i, name: `f${String(i).padStart(6, "0")}`, is_dir: false, size: 4096, files: 1 }));
+    timpa.view_children = (a) => jawab(a, banyak);
+    await buka();
+    // Ribuan file sama kecil: treemap tetap mengatakan sesuatu.
+    expect(petak(/^Lainnya, 100\.000 item kecil digabung/)).toBeInTheDocument();
+    expect(within(tabel()).getAllByRole("row").length).toBeLessThan(60);
+    fireEvent.keyDown(tabel(), { key: "End" });
+    await waitFor(() => expect(baris("f099999")).toBeDefined());
+    expect(dipanggil("view_children").at(-1)).toMatchObject({ offset: 99_800, limit: 200 });
+    expect(bawah()).toHaveTextContent("f099999 dipilih");
+    expect(within(tabel()).getAllByRole("row").length).toBeLessThan(60);
+    expect(dipanggil("view_children").length).toBeLessThan(6);
+  });
+
+  it("r2_r4_tautan_dan_folder_tak_terbaca_tidak_dibuka_dan_menyebut_sebabnya", async () => {
+    await buka();
+    for (const [nama, sebab] of [["Terkunci Contoh", "Tidak bisa dibaca: Akses ditolak"], ["Pintasan Contoh", "Tautan ke tempat lain"]]) {
+      const n = dipanggil("view_children").length;
+      fireEvent.click(baris(nama));
+      fireEvent.doubleClick(baris(nama));
+      fireEvent.keyDown(tabel(), { key: "Enter" });
+      expect(dipanggil("view_children").length).toBe(n);
+      expect(bawah()).toHaveTextContent(sebab);
+    }
+    expect(bawah()).toHaveTextContent("Pintasan Contoh dipilih");
+  });
+
+  it("r4_folder_terbaca_sebagian_bisa_dibuka_dan_ditandai_di_semua_tempat", async () => {
+    ISI[1] = AKAR.map((c) => (c.id === 2 ? { ...c, tidak_lengkap: true } : c));
+    try {
+      await buka();
+      const p = petak(/^Proyek Aurora,/);
+      expect(p).toHaveAccessibleName(expect.stringContaining("≥ 60 GB, tidak lengkap"));
+      expect(baris("Proyek Aurora")).toHaveTextContent("tidak lengkap");
+      expect(baris("Proyek Aurora")).toHaveTextContent("≥ 60 GB");
+      expect(bawah()).toHaveTextContent("≥ 60 GB (tidak lengkap)");
+      expect(screen.getByText(/di folder ini/)).toHaveTextContent("≥");
+      fireEvent.click(p);
+      await waitFor(() => expect(petak(/^Sketsa,/)).toBeInTheDocument());
+    } finally {
+      ISI[1] = AKAR;
+    }
+  });
+
+  it("r6_pohon_yang_diganti_pindaian_batal_tidak_menerima_id_lama", async () => {
+    await buka();
+    fireEvent.click(petak(/^Proyek Aurora,/));
+    await waitFor(() => expect(petak(/^Sketsa,/)).toBeInTheDocument());
+    // Pindaian yang sudah dibatalkan tetap selesai dan mengganti pohon.
+    scans = [pindaian("C:\\", { versi: 2 })];
+    const lambat = tunda<ChildrenView>();
+    timpa.view_children = () => lambat.janji;
+    const sebelum = dipanggil("view_children").length;
+    await kirim("scan://done", { id: 99, ok: true, dibatalkan: false, pesan: null, root: "C:\\", files: 1, bytes: 1 });
+    await waitFor(() => expect(dipanggil("view_children").length).toBeGreaterThan(sebelum));
+    expect(screen.queryByRole("button", { name: /^Sketsa,/ })).toBeNull();
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(dipanggil("view_children").slice(sebelum).every((a) => a.node === null && a.pilih === undefined)).toBe(true);
+    await act(async () => lambat.selesai(tampilan("C:\\", null, undefined, {}, 2)));
+    expect(petak(/^Proyek Aurora,/)).toBeInTheDocument();
+  });
+
+  it("r6_backend_menolak_id_pohon_lama_lalu_kembali_ke_akar", async () => {
+    await buka();
+    timpa.view_children = (a) => {
+      if (a.node !== null) throw { kode: "pohon_berganti", pesan: "diganti" };
+      return jawab(a, [anak({ id: 2, name: "Isi Baru" })], 2);
+    };
+    fireEvent.click(petak(/^Proyek Aurora,/));
+    await waitFor(() => expect(petak(/^Isi Baru,/)).toBeInTheDocument());
+    expect(dipanggil("view_children").at(-2)).toMatchObject({ node: 2, versi: 1 });
+  });
+
+  it("r6_laporan_operasi_memuat_ulang_folder_yang_sama_dan_yang_terhapus_kembali_ke_akar", async () => {
+    await buka();
+    fireEvent.click(petak(/^Proyek Aurora,/));
+    await waitFor(() => expect(petak(/^Sketsa,/)).toBeInTheDocument());
+    const kosong: OpReport = { op_id: 1, done: [], skipped: [], bytes: 0, renamed: [], journal_error: null, dibatalkan: false, perlu_pindai_ulang: [], pohon_dibuang: [] };
+    await act(async () => usePindai.getState().terapkanLaporan(kosong));
+    await waitFor(() => expect(dipanggil("view_children").at(-1)).toMatchObject({ node: 2, versi: 1 }));
+    timpa.view_children = (a) => {
+      if (a.node !== null) throw { kode: "node_tidak_ada", pesan: "hilang" };
+      return jawab(a);
+    };
+    await act(async () => usePindai.getState().terapkanLaporan(kosong));
+    await waitFor(() => expect(petak(/^Proyek Aurora,/)).toBeInTheDocument());
+  });
+
+  it("r8_fokus_tetap_di_tampilan_sesudah_folder_kosong_backspace_dan_remah", async () => {
+    await buka();
+    fireEvent.click(petak(/^Foto 📷 Zéta,/));
+    await screen.findByText("Folder ini kosong.");
+    await waitFor(() => expect(document.activeElement).toHaveTextContent("Foto 📷 Zéta"));
+    expect(document.activeElement).toHaveAttribute("aria-current", "location");
+    tekan("Backspace", document.activeElement!);
+    await waitFor(() => expect(document.activeElement).toBe(petak(/^Foto 📷 Zéta,/)));
+    fireEvent.click(petak(/^Proyek Aurora,/));
+    await waitFor(() => expect(document.activeElement).toBe(petak(/^Sketsa,/)));
+    fireEvent.click(within(remah()).getByRole("button", { name: "C:\\" }));
+    await waitFor(() => expect(document.activeElement).toBe(petak(/^Proyek Aurora,/)));
+  });
+
+  it("r7_penjelasan_lainnya_terlihat_saat_dipilih_dengan_keyboard", async () => {
+    await buka();
+    act(() => petak(/^Proyek Aurora,/).focus());
+    fireEvent.keyDown(document.activeElement!, { key: "End" });
+    expect(bawah()).toHaveTextContent("Gabungan 9 item kecil. Enter menampilkannya di tabel.");
+    expect(within(bawah()).getByRole("button", { name: /Buka di Explorer/ })).toBeDisabled();
+  });
+
+  it("r8_jawaban_yang_belum_datang_ditandai_memperbarui", async () => {
+    await buka();
+    expect(screen.queryByText("Memperbarui daftar…")).toBeNull();
+    timpa.view_children = () => tunda<ChildrenView>().janji;
+    fireEvent.click(within(tabel()).getByRole("button", { name: "Nama" }));
+    expect(screen.getByText("Memperbarui daftar…")).toBeInTheDocument();
+  });
+
+  it("ru1_cincin_fokus_petak_minimal_3_banding_1_di_semua_kategori_dan_beda_dari_terpilih", async () => {
+    await buka();
+    const p = petak(/^Proyek Aurora,/);
+    expect(p).toHaveClass("focus-visible:outline-text", "focus-visible:outline-dashed", "focus-visible:-outline-offset-4", "border-text");
+    const t = tokenHex();
+    for (const k of ["app", "doc", "media", "arsip", "kode", "lainnya"]) for (const tema of [0, 1]) expect(rasio(t.text[tema], t[`cat-${k}`][tema])).toBeGreaterThanOrEqual(3);
+    // Aturan dasar tidak boleh mengalahkan kelas cincin: harus berada di lapisan dasar.
+    expect(appCss).toMatch(/@layer base \{\s*:focus-visible/);
   });
 
   it("ru1_ac22_peta_disk_terbaca_di_dua_tema", async () => {
@@ -471,6 +624,39 @@ describe("File Besar", () => {
     expect(screen.getByText("Belum ada hasil pindaian")).toBeInTheDocument();
   });
 
+  it("r11_gagal_membaca_daftar_pindaian_menawarkan_coba_lagi", async () => {
+    useApp.setState({ screen: "besar" });
+    let gagal = true;
+    timpa.list_scans = () => {
+      if (gagal) throw { kode: "gagal", pesan: "Daftar tidak terbaca." };
+      return scans;
+    };
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Daftar tidak terbaca.");
+    expect(screen.queryByText("Memuat…")).toBeNull();
+    gagal = false;
+    fireEvent.click(tombol("Coba lagi"));
+    expect(await screen.findByRole("grid")).toBeInTheDocument();
+  });
+
+  it("r11_saringan_yang_gagal_tidak_menyisakan_baris_dan_hitungan_lama", async () => {
+    await bukaBesar();
+    const lambat = tunda<unknown>();
+    timpa.top_files = () => lambat.janji;
+    fireEvent.click(tombol("Video"));
+    expect(screen.getByText("Memperbarui daftar…")).toBeInTheDocument();
+    await act(async () => lambat.gagal({ kode: "gagal", pesan: "Tidak bisa menyaring." }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Tidak bisa menyaring.");
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(screen.queryByText(/file cocok/)).toBeNull();
+    expect(screen.queryByText("rekaman.mp4")).toBeNull();
+  });
+
+  it("r11_data_contoh_jenisnya_sesuai_ekstensi", () => {
+    const jenis: Record<string, string> = { mp4: "video", zip: "arsip", iso: "imagedisk", exe: "installer", jpg: "gambar", docx: "dokumen", xlsx: "dokumen", txt: "teks", mp3: "audio", bin: "lainnya" };
+    for (const f of bigFilesSample(200)) expect(f.kind).toBe(jenis[f.path.split(".").at(-1)!]);
+  });
+
   it("r38_file_terpilih_bisa_dibuka_di_explorer", async () => {
     await bukaBesar();
     fireEvent.click(baris("halaman.sys"));
@@ -478,6 +664,20 @@ describe("File Besar", () => {
     expect(bawah()).toHaveTextContent("File sistem, dilindungi");
     fireEvent.click(within(bawah()).getByRole("button", { name: /Buka di Explorer/ }));
     expect(dipanggil("reveal_path")).toEqual([{ path: "C:\\Contoh\\Sistem\\halaman.sys" }]);
+  });
+});
+
+describe("sisi kiri", () => {
+  it("r1_daftar_drive_memberi_tanda_bila_masih_bisa_digulir", async () => {
+    const tinggi = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get: () => 10_000 });
+    try {
+      await buka();
+      expect(screen.getByText("Gulir untuk drive lain")).toBeInTheDocument();
+    } finally {
+      if (tinggi) Object.defineProperty(HTMLElement.prototype, "scrollHeight", tinggi);
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+    }
   });
 });
 

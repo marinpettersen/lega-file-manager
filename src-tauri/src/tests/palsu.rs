@@ -521,3 +521,9 @@ pub fn tar_sederhana(entri: &[(&str, &[u8])]) -> Vec<u8> {
     out.extend(std::iter::repeat_n(0u8, 1024));
     out
 }
+
+/// `view_children` halaman pertama memakai versi pohon yang sedang terpasang.
+pub fn lihat(st: &std::sync::Arc<crate::state::AppState>, root: &str, node: Option<u32>, sort: &str, desc: bool) -> Result<crate::dto::ChildrenViewDto, crate::error::AppError> {
+    let versi = node.and_then(|_| crate::commands::view_children(st, root, None, None, "size", true, 0, None, None).ok().map(|v| v.versi));
+    crate::commands::view_children(st, root, node, versi, sort, desc, 0, None, None)
+}

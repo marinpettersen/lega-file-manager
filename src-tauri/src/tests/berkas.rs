@@ -183,7 +183,7 @@ fn r33_semua_operasi_berkas_ditolak_bila_riwayat_tidak_bisa_dibuka_tetapi_pindai
     let a = env.file("a.bin", 10);
     c::start_scan(&env.st, &s(env.tmp.path())).unwrap();
     env.em.tunggu("scan://done");
-    assert!(c::view_children(&env.st, &s(env.tmp.path()), None, "size", true).is_ok());
+    assert!(lihat(&env.st, &s(env.tmp.path()), None, "size", true).is_ok());
     assert!(c::top_files(&env.st, 0, None, None).is_ok());
     assert!(!c::app_status(&env.st).riwayat_tersedia);
     let tujuan = DestDto::Ada { path: s(env.tmp.path()) };

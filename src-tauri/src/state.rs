@@ -361,15 +361,14 @@ impl AppState {
         self.kunci().slots.iter().map(|s| SnapSlot { seq: s.seq, key: s.key.clone(), tree: s.tree.clone() }).collect()
     }
 
-    /// Cari pohon menurut root (tanpa membedakan huruf besar-kecil).
-    pub(crate) fn pohon_menurut_root(&self, root: &str) -> Result<(Arc<Tree>, bool), AppError> {
-        let p = jalur::dari_frontend(root)?;
-        let k = jalur::kunci(&p);
-        let g = self.kunci();
-        g.slots
+    /// Pohon menurut root beserta versinya (berubah tiap pohon root itu diganti).
+    pub(crate) fn pohon_berversi(&self, root: &str) -> Result<(Arc<Tree>, u64), AppError> {
+        let k = jalur::kunci(&jalur::dari_frontend(root)?);
+        self.kunci()
+            .slots
             .iter()
             .find(|s| s.key == k)
-            .map(|s| (s.tree.clone(), s.perlu_pindai_ulang))
+            .map(|s| (s.tree.clone(), s.seq))
             .ok_or_else(|| AppError::new("tidak_ada_pindaian", format!("Belum ada hasil pindaian untuk {root}. Pindai dulu.")))
     }
 

@@ -52,15 +52,16 @@ pub fn list_scans(st: S<'_>) -> Vec<ScanInfoDto> {
 // --- Peta Disk, File Besar ---
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn view_children(st: S<'_>, root: String, node: Option<u32>, sort: String, desc: bool) -> Result<ChildrenViewDto, AppError> {
+#[allow(clippy::too_many_arguments)]
+pub async fn view_children(st: S<'_>, root: String, node: Option<u32>, versi: Option<u64>, sort: String, desc: bool, offset: Option<usize>, limit: Option<usize>, pilih: Option<String>) -> Result<ChildrenViewDto, AppError> {
     let st = st.inner().clone();
-    blok(move || c::view_children(&st, &root, node, &sort, desc)).await
+    blok(move || c::view_children(&st, &root, node, versi, &sort, desc, offset.unwrap_or(0), limit, pilih.as_deref())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn unreadable_list(st: S<'_>, root: String, node: Option<u32>) -> Result<UnreadableListDto, AppError> {
+pub async fn unreadable_list(st: S<'_>, root: String, node: Option<u32>, versi: Option<u64>) -> Result<UnreadableListDto, AppError> {
     let st = st.inner().clone();
-    blok(move || c::unreadable_list(&st, &root, node)).await
+    blok(move || c::unreadable_list(&st, &root, node, versi)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

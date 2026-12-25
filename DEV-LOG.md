@@ -2,6 +2,19 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 16: putaran perbaikan 1 (hasil tinjauan)
+- **Apa dan kenapa:**
+  - **Pohon yang diganti** (R-6): `list_scans` dan `view_children` membawa `versi`; backend menolak id folder tanpa versi yang cocok (`pohon_berganti`), dan UI membuang petak lama begitu versinya berubah. Sebelumnya pindaian batal yang tetap selesai membuat id lama dikirim ke pohon baru.
+  - **Tidak terbaca dan tautan** (R-2, R-4): tabel memuat setiap anak, jadi keduanya tidak lagi hilang di "Lainnya" sebagai 0 B. Folder yang sama sekali tidak terbaca dan tautan tidak bisa dibuka dan sebabnya ditulis; folder yang terbaca sebagian bisa dibuka dan ukurannya bertanda "≥" (tidak lengkap) di petak, tabel, bilah bawah, total folder, dan nama aksesibel.
+  - **Tabel** (R-7, R-10, R-U7): semua anak, diurutkan dan dihalamankan di backend (200 baris per permintaan); hanya treemap yang menggabung. Klik atau Enter pada "Lainnya" menuju item pertamanya di tabel. Pilihan dicari lagi menurut nama sesudah diurutkan.
+  - **Cincin fokus** (R-U1, R-U4): garis putus warna teks di dalam petak. Aturan `:focus-visible` dipindah ke `@layer base`; sebelumnya aturan itu mengalahkan semua kelas cincin.
+  - **File Besar:** galat `list_scans` punya "Coba lagi"; saringan yang gagal tidak menyisakan baris dan hitungan lama.
+  - **Drive dicabut saat dipindai** (R-5): pemindai memeriksa akar lagi di akhir. Sebelumnya hasil sebagian dianggap berhasil dan menggantikan hasil lama.
+  - **Lain-lain:** tanda "Memperbarui daftar…", fokus tetap di tampilan saat berpindah folder (naik menandai folder asal), penjelasan "Lainnya" terlihat di bilah bawah, kartu drive ringkas pada jendela setinggi <= 720 px dengan tanda "Gulir untuk drive lain", data mock yang masuk akal dan meniru penggabungan backend (`dev/tampilan.ts`).
+- **Verifikasi:** `npm test` (179), `npm run build`, `cargo test -p lega-core` (319), `cargo test -p lega` (121), clippy `-D warnings` lulus. Tampilan dicek di mock peramban, dua tema, 1200x800 dan 960x600; dari sana diperbaiki nama yang terpotong habis di tabel sempit, "Tidak tersedia" yang terbungkus, dan ukuran Recycle Bin yang terpotong di kartu ringkas. Aplikasi Tauri nyata tidak dijalankan.
+- **Bukti gagal:** test akar hilang gagal pada kode lama (hasil `Ok`). Test Rust lain gagal kompilasi dulu, lalu 5 mutasi (versi, tautan, tidak lengkap, halaman `pilih`, perambatan leluhur) semuanya tertangkap. 18 test layar baru atau yang diubah dijalankan pada salinan sumber HEAD: 18 gagal, semua lulus sesudah perbaikan. Test data contoh tidak ikut dibuktikan begitu (data mock baru ikut disalin).
+- **Checklist UI (R-U8):** arti tidak hanya lewat warna; semua bisa dengan keyboard; keadaan memuat, galat, dan tidak lengkap terlihat. *unslop:* tanpa amber, warna literal, atau gradien. *NN/g:* status sistem (memperbarui, gulir), pencegahan kesalahan (petak lama tidak bisa diklik), sebab yang terbaca. *Laws of UX:* Jakob (tabel memuat semua item seperti Explorer), Fitts (item yang terlalu kecil untuk petak tersedia di tabel).
+
 ## 2026-12-25 — Layar Peta Disk, Memindai, File Besar (Tugas 16)
 - **Apa:**
   - **Peta Disk** (R-4, R-7 sampai R-10, R-12, R-38): treemap squarified yang bisa dipakai dengan mouse dan keyboard (satu perhentian Tab, panah/Home/End, Enter masuk, Backspace naik), breadcrumb, legenda enam kategori, tabel yang bisa diurutkan, daftar "Tidak bisa dibaca", keterangan kapan dipindai, tawaran "Pindai ulang" untuk hasil usang, dan bilah bawah dengan "Buka di Explorer".

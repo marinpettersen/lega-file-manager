@@ -80,6 +80,8 @@ pub struct Tree {
     kid_range: Vec<(u32, u32)>,
     /// Node yang sudah dihapus dari tampilan lewat [`Tree::apply_removed`].
     removed: Vec<bool>,
+    /// Node yang dirinya atau isinya tidak seluruhnya terbaca (R-4).
+    tak_lengkap: Vec<bool>,
 }
 
 /// Kolom pengurutan tabel Peta Disk (R-10).
@@ -108,6 +110,8 @@ pub struct ChildView {
     pub share: f32,
     /// Jumlah anak yang digabung; 0 untuk baris biasa.
     pub other_count: u32,
+    /// Ukurannya belum tentu utuh karena ada bagian yang tidak terbaca (R-4). "Lainnya": salah satu anaknya begitu.
+    pub tak_lengkap: bool,
 }
 
 /// Satu baris File Besar (R-11).
@@ -238,7 +242,19 @@ impl Tree {
             }
         }
         let removed = vec![false; n];
-        Tree { nodes, root, root_path, unreadable, kids, kid_range, removed }
+        let mut tak_lengkap = vec![false; n];
+        for i in 0..n {
+            if !nodes[i].unreadable {
+                continue;
+            }
+            let mut cur = Some(NodeId(i as u32));
+            // Berhenti di leluhur yang sudah ditandai: seluruhnya O(n).
+            while let Some(c) = cur.filter(|c| !tak_lengkap[c.idx()]) {
+                tak_lengkap[c.idx()] = true;
+                cur = nodes[c.idx()].parent;
+            }
+        }
+        Tree { nodes, root, root_path, unreadable, kids, kid_range, removed, tak_lengkap }
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -274,16 +290,42 @@ impl Tree {
         self.removed[id.idx()]
     }
 
-    /// Anak yang masih ada, siap ditampilkan (R-7, R-10). Anak di bawah 0,5% dari total folder
-    /// digabung jadi satu baris "Lainnya" yang selalu terakhir, apa pun urutannya (bila hanya satu anak, barisnya
-    /// memakai nama dan id anak itu dengan `other_count` 1). Seri diurut
+    /// Apakah ukuran `id` belum tentu utuh karena dirinya atau isinya tidak seluruhnya terbaca (R-4).
+    pub fn tak_lengkap(&self, id: NodeId) -> bool {
+        self.tak_lengkap[id.idx()]
+    }
+
+    /// Semua anak yang masih ada, terurut (R-10): tabel memuat setiap anak, juga yang di treemap digabung. Seri diurut
     /// menurut nama (tanpa membedakan huruf besar/kecil), lalu urutan pindai.
+    pub fn anak_terurut(&self, id: NodeId, sort: SortKey, desc: bool) -> Vec<NodeId> {
+        let anak = self.children(id).iter().copied().filter(|c| !self.removed[c.idx()]).collect();
+        self.urutkan(anak, sort, desc)
+    }
+
+    fn urutkan(&self, anak: Vec<NodeId>, sort: SortKey, desc: bool) -> Vec<NodeId> {
+        // Nama huruf kecil disiapkan sekali: folder bisa berisi ratusan ribu item.
+        let mut v: Vec<(String, NodeId)> = anak.into_iter().map(|c| (self.node(c).name.to_lowercase(), c)).collect();
+        v.sort_by(|a, b| {
+            let (x, y) = (self.node(a.1), self.node(b.1));
+            let utama = match sort {
+                SortKey::Size => x.size.cmp(&y.size),
+                SortKey::Name => a.0.cmp(&b.0),
+                SortKey::Files => x.files.cmp(&y.files),
+                SortKey::Mtime => x.mtime.cmp(&y.mtime),
+            };
+            (if desc { utama.reverse() } else { utama }).then_with(|| a.0.cmp(&b.0))
+        });
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    /// Petak treemap (R-7): anak di bawah 0,5% dari total folder digabung jadi satu "Lainnya" yang selalu terakhir,
+    /// apa pun urutannya (bila hanya satu anak, barisnya memakai nama dan id anak itu dengan `other_count` 1).
     pub fn view_children(&self, id: NodeId, sort: SortKey, desc: bool) -> Vec<ChildView> {
         let total = self.node(id).size;
         let share = |s: u64| if total == 0 { 0.0 } else { (s as f64 / total as f64) as f32 };
         let mut tampil: Vec<NodeId> = Vec::new();
         let mut kecil_terakhir = None;
-        let (mut m_size, mut m_files, mut m_count, mut m_mtime) = (0u64, 0u64, 0u32, WAKTU_TIDAK_DIKETAHUI);
+        let (mut m_size, mut m_files, mut m_count, mut m_mtime, mut m_tak_lengkap) = (0u64, 0u64, 0u32, WAKTU_TIDAK_DIKETAHUI, false);
         for &c in self.children(id) {
             if self.removed[c.idx()] {
                 continue;
@@ -293,23 +335,14 @@ impl Tree {
                 m_size += n.size;
                 m_files += n.files;
                 m_count += 1;
+                m_tak_lengkap |= self.tak_lengkap(c);
                 kecil_terakhir = Some(c);
                 m_mtime = m_mtime.max(n.mtime);
             } else {
                 tampil.push(c);
             }
         }
-        let kunci = |c: &NodeId| self.node(*c).name.to_lowercase();
-        tampil.sort_by(|a, b| {
-            let (x, y) = (self.node(*a), self.node(*b));
-            let utama = match sort {
-                SortKey::Size => x.size.cmp(&y.size),
-                SortKey::Name => kunci(a).cmp(&kunci(b)),
-                SortKey::Files => x.files.cmp(&y.files),
-                SortKey::Mtime => x.mtime.cmp(&y.mtime),
-            };
-            (if desc { utama.reverse() } else { utama }).then_with(|| kunci(a).cmp(&kunci(b)))
-        });
+        let tampil = self.urutkan(tampil, sort, desc);
         let baris = |c: NodeId, other_count: u32| {
             let n = self.node(c);
             ChildView {
@@ -322,6 +355,7 @@ impl Tree {
                 category: n.category,
                 share: share(n.size),
                 other_count,
+                tak_lengkap: self.tak_lengkap(c),
             }
         };
         let mut out: Vec<ChildView> = tampil.into_iter().map(|c| baris(c, 0)).collect();
@@ -339,6 +373,7 @@ impl Tree {
                 category: Category::Lainnya,
                 share: share(m_size),
                 other_count: m_count,
+                tak_lengkap: m_tak_lengkap,
             });
         }
         out

@@ -25,6 +25,8 @@ pub struct IdDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanInfoDto {
     pub root: String,
+    /// Versi pohon root ini; sama dengan `versi` pada `view_children`.
+    pub versi: u64,
     pub files: u64,
     pub bytes: u64,
     /// Ada operasi file (pindah sebagian, urungkan, atau pindaian yang bertumpang tindih dengan operasi)
@@ -50,8 +52,14 @@ pub struct ChildDto {
     pub share: f32,
     pub other_count: u32,
     pub link: bool,
-    /// Folder yang isinya tidak seluruhnya terbaca (R-4): ukurannya hanya bagian yang terbaca.
+    /// Folder yang sama sekali tidak terbaca (R-4): ukurannya tidak diketahui dan tidak bisa dibuka.
     pub unreadable: bool,
+    /// Terbaca sebagian (dirinya atau isinya): ukurannya hanya mencakup bagian yang terbaca.
+    pub tidak_lengkap: bool,
+    /// Sebab `unreadable`, mis. "Akses ditolak".
+    pub alasan: Option<String>,
+    /// Posisi di tabel menurut urutan yang diminta; `null` untuk "Lainnya".
+    pub indeks: Option<usize>,
     /// Area terlindungi (R-12): UI menampilkan gembok dan tidak menawarkan hapus/pindah.
     pub protected: bool,
 }
@@ -72,6 +80,8 @@ pub struct UnreadableListDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct ChildrenViewDto {
     pub root: String,
+    /// Versi pohon. Berubah tiap pohon root ini diganti; `node` hanya berlaku bersama versinya.
+    pub versi: u64,
     /// Dari akar sampai folder ini: `[id, nama]`.
     pub crumbs: Vec<(u32, String)>,
     pub node: u32,
@@ -79,9 +89,14 @@ pub struct ChildrenViewDto {
     /// Jumlah path tidak terbaca di bawah folder ini (R-4).
     pub unreadable: u32,
     pub node_unreadable: bool,
+    /// Petak treemap: anak >= 0,5% menurut ukuran, lalu "Lainnya"; item 0 B tidak disertakan (R-7).
+    pub peta: Vec<ChildDto>,
+    /// Satu halaman tabel berisi semua anak (R-10), mulai dari `offset`.
     pub items: Vec<ChildDto>,
+    pub offset: usize,
     pub items_total: usize,
-    pub terpotong: bool,
+    /// Posisi `pilih` yang diminta, bila masih ada.
+    pub pilih: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]

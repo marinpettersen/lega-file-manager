@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from "react";
-import { Copy, Eraser, File, FolderInput, HardDrive, History, LayoutGrid, Trash2, TriangleAlert, Unplug, Usb, type LucideIcon } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, Copy, Eraser, File, FolderInput, HardDrive, History, LayoutGrid, Trash2, TriangleAlert, Unplug, Usb, type LucideIcon } from "lucide-react";
 import { api, toAppError } from "../lib/api";
 import { driveFree, driveLetter, driveTitle, isLowSpace, recycleText, recycleView, usedFraction } from "../lib/drive";
 import { formatCount, NA } from "../lib/format";
@@ -41,7 +41,7 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
         disabled={!siap}
         aria-pressed={siap ? dipilih : undefined}
         onClick={onPilih}
-        className={cx("block w-full rounded-control px-3 py-2 text-left", siap ? "hover:bg-raised" : "cursor-default")}
+        className={cx("block w-full rounded-control px-3 py-2 text-left pendek:py-1", siap ? "hover:bg-raised" : "cursor-default")}
       >
         <span className="flex items-center gap-3">
           <Ikon aria-hidden="true" size={16} className="shrink-0 text-sec" />
@@ -50,8 +50,8 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
         </span>
         {siap ? (
           <>
-            <Meter label={`Ruang terpakai ${judul}`} value={used} tone={hampirPenuh ? "strong" : "ink"} className="mt-2" />
-            <span className="mt-1 flex items-baseline gap-1 text-meta text-sec">
+            <Meter label={`Ruang terpakai ${judul}`} value={used} tone={hampirPenuh ? "strong" : "ink"} className="mt-2 pendek:hidden" />
+            <span className="mt-1 flex items-baseline gap-1 text-meta text-sec pendek:mt-0 pendek:pl-7">
               <Num>{bebas.free}</Num>
               <span>kosong dari</span>
               <Num>{bebas.total}</Num>
@@ -65,13 +65,13 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
         )}
       </button>
       {recycle ? (
-        <div className="px-3 pb-2 text-meta text-sec">
+        <div className="px-3 pb-2 text-meta text-sec pendek:flex pendek:items-center pendek:justify-between pendek:gap-2 pendek:pb-0 pendek:pl-10">
           {recycle.jenis === "ada" && !recycle.kosong ? (
-            <p>
-              Recycle Bin <Num>{recycle.ukuran}</Num> · <Num>{formatCount(recycle.items)}</Num> item
+            <p className="pendek:truncate">
+              <span className="pendek:sr-only">Recycle </span>Bin <Num>{recycle.ukuran}</Num><span className="pendek:hidden"> · <Num>{formatCount(recycle.items)}</Num> item</span>
             </p>
           ) : (
-            <p title={recycle.jenis === "mati" ? "Windows diatur menghapus langsung, jadi Lega tidak menghapus ke drive ini." : undefined}>{recycleText(drive)}</p>
+            <p className="pendek:truncate" title={recycle.jenis === "mati" ? "Windows diatur menghapus langsung, jadi Lega tidak menghapus ke drive ini." : undefined}>{recycleText(drive)}</p>
           )}
           {recycle.jenis === "ada" && !recycle.kosong ? (
             // Aksi hapus: teks netral (merah gagal AA di kartu terpilih) dengan ikon sampah merah; tidak pernah merah penuh.
@@ -121,6 +121,21 @@ export function Sidebar() {
   const riwayatMati = useApp((s) => s.status?.riwayat_tersedia === false);
   const [kosongkan, setKosongkan] = useState<DriveDto | null>(null);
 
+  const daftarDrive = useRef<HTMLDivElement>(null);
+  const [adaSisa, setAdaSisa] = useState(false);
+  const periksaSisa = () => {
+    const el = daftarDrive.current;
+    if (el) setAdaSisa(el.scrollHeight - el.clientHeight - el.scrollTop > 4);
+  };
+  useEffect(() => {
+    periksaSisa();
+    const el = daftarDrive.current;
+    if (!el) return;
+    const amati = new ResizeObserver(periksaSisa);
+    amati.observe(el);
+    return () => amati.disconnect();
+  }, [drives]);
+
   async function jalankanKosongkan(d: DriveDto) {
     try {
       const r = await api.emptyRecycleBin({ drive: d.root });
@@ -139,7 +154,7 @@ export function Sidebar() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <h2 className="px-3 pb-2 text-meta text-muted">Drive</h2>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={daftarDrive} onScroll={periksaSisa} className="min-h-0 flex-1 overflow-y-auto">
         {drivesError && drives ? (
           <div role="alert" className="mb-2 px-3 text-small text-sec">
             <p>Tidak bisa memperbarui daftar drive. {drivesError.pesan}</p>
@@ -163,10 +178,16 @@ export function Sidebar() {
           )}
         </div>
       </div>
+      {adaSisa ? (
+        <p className="flex shrink-0 items-center gap-2 border-t border-line px-3 pt-1 text-meta text-sec">
+          <ChevronDown aria-hidden="true" size={14} />
+          Gulir untuk drive lain
+        </p>
+      ) : null}
 
-      <div className="mt-4 shrink-0">
-        <h2 className="px-3 pb-2 text-meta text-muted">Analisis</h2>
-        <ul className="flex flex-col gap-1">
+      <div className="mt-4 shrink-0 pendek:mt-2">
+        <h2 className="px-3 pb-2 text-meta text-muted pendek:sr-only">Analisis</h2>
+        <ul className="flex flex-col gap-1 pendek:gap-0">
           {MENU.map((m) => (
             <ItemMenu key={m.screen} icon={m.icon} label={m.label} aktif={screen === m.screen} onClick={() => setScreen(m.screen)} />
           ))}

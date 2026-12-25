@@ -16,16 +16,29 @@ export type DriveDto = {
   free: number | null;
   recycle: RecycleInfo | null; // semua null bila status != "siap"
 };
-export type ScanInfo = { root: string; files: number; bytes: number; perlu_pindai_ulang: boolean; terluar: boolean; tidak_terbaca: number; waktu: number };
+export type ScanInfo = { root: string; files: number; bytes: number; perlu_pindai_ulang: boolean; terluar: boolean; tidak_terbaca: number; waktu: number; /** Versi pohon root ini; berubah tiap hasilnya diganti. */ versi: number };
 export type Category = "app" | "doc" | "media" | "arsip" | "kode" | "lainnya";
 export type Child = {
   id: number | null; name: string; is_dir: boolean; size: number; files: number; mtime: number | null; category: Category;
   share: number; other_count: number; link: boolean; unreadable: boolean; protected: boolean;
+  /** Terbaca sebagian: ukurannya hanya mencakup bagian yang terbaca (R-4). */
+  tidak_lengkap: boolean;
+  /** Sebab `unreadable`. */
+  alasan: string | null;
+  /** Posisi di tabel menurut urutan yang diminta; null untuk "Lainnya". */
+  indeks: number | null;
 };
 export type SortKey = "size" | "name" | "files" | "mtime";
 export type ChildrenView = {
   root: string; crumbs: [number, string][]; node: number; total: number; unreadable: number; node_unreadable: boolean;
-  items: Child[]; items_total: number; terpotong: boolean;
+  /** `node` hanya berlaku bersama versi ini. */
+  versi: number;
+  /** Petak treemap: anak >= 0,5% menurut ukuran, lalu "Lainnya". */
+  peta: Child[];
+  /** Satu halaman tabel berisi semua anak, mulai dari `offset`. */
+  items: Child[]; offset: number; items_total: number;
+  /** Posisi nama yang diminta lewat `pilih`, bila masih ada. */
+  pilih: number | null;
 };
 /** `items` paling banyak 1000; `total` = jumlah sebenarnya. */
 export type UnreadableList = { total: number; items: { path: string; reason: string }[] };

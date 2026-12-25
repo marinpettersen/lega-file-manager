@@ -3,6 +3,7 @@ import { File, HardDrive, Play } from "lucide-react";
 import { Button } from "../components/Button";
 import { Num } from "../components/Num";
 import { PathText } from "../components/PathText";
+import { Spinner } from "../components/Spinner";
 import { ColumnHeader, GridCell, VirtualList } from "../components/VirtualList";
 import { api, toAppError } from "../lib/api";
 import { cx } from "../lib/cx";
@@ -55,6 +56,7 @@ function Saringan<T>({ label, pilihan, nilai, onPilih }: { label: string; piliha
 /** Layar File Besar (R-11): 500 file terbesar dari semua hasil pindaian. */
 export function FileBesar() {
   const scans = usePindai((s) => s.scans);
+  const galatDaftar = usePindai((s) => s.galatDaftar);
   const revisi = usePindai((s) => s.revisi);
   const { drive } = useSelectedDrive();
   const [min, setMin] = useState(UKURAN_MIN[0].nilai);
@@ -80,6 +82,8 @@ export function FileBesar() {
       },
       (e) => {
         if (lepas) return;
+        // Baris dan hitungan milik saringan sebelumnya tidak boleh tampil di bawah saringan ini.
+        setHasil(null);
         setGalat(toAppError(e).pesan);
         setMemuat(false);
       },
@@ -93,6 +97,17 @@ export function FileBesar() {
   const kunciBaris = useCallback((i: number) => kunciFile(items[i]), [items]);
   const terpilih = items.find((f) => kunciFile(f) === pilih) ?? items[0] ?? null;
   const usang = scans?.filter((s) => s.perlu_pindai_ulang) ?? [];
+
+  if (scans === null && galatDaftar) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+        <HardDrive aria-hidden="true" size={32} className="text-sec" />
+        <h1 className="text-panel font-semibold text-text">Hasil pindaian tidak bisa dibaca</h1>
+        <p role="alert" className="text-body text-sec">{galatDaftar.pesan}</p>
+        <Button onClick={() => void usePindai.getState().muat()}>Coba lagi</Button>
+      </div>
+    );
+  }
 
   if (scans !== null && !ada) {
     return (
@@ -125,7 +140,11 @@ export function FileBesar() {
           {galat} <Button size="sm" onClick={() => setUlang((n) => n + 1)}>Coba lagi</Button>
         </p>
       ) : null}
-      {hasil ? (
+      {memuat && hasil ? (
+        <p className="flex shrink-0 items-center gap-2 text-small text-sec" role="status">
+          <Spinner className="size-3" />Memperbarui daftar…
+        </p>
+      ) : hasil ? (
         <p className="shrink-0 text-small text-sec" role="status">
           <Num>{formatCount(hasil.total)}</Num> file cocok dari semua hasil pindaian
           {hasil.total > items.length ? <>, menampilkan <Num>{formatCount(items.length)}</Num> terbesar</> : null}
@@ -177,7 +196,7 @@ export function FileBesar() {
             }}
           />
         </div>
-      ) : (
+      ) : galat ? null : (
         <p className="text-body text-sec">Memuat…</p>
       )}
       {terpilih ? <BilahPilihan nama={namaDanFolder(terpilih.path).nama} ukuran={formatBytes(terpilih.size)} path={terpilih.path} terlindungi={terpilih.protected} /> : null}

@@ -2,8 +2,8 @@
 //! menerjemahkan argumen, memindahkan kerja disk ke `spawn_blocking`, dan meneruskan hasilnya.
 //!
 //! Batas data ke frontend (R-U7): tidak ada perintah yang mengirim seluruh pohon.
-//! - `view_children`: paling banyak [`MAKS_ITEM_TAMPILAN`] baris (R-7 sudah menggabung anak < 0,5% jadi "Lainnya",
-//!   jadi biasanya <= 201; batas hanya melindungi folder berisi file 0 B).
+//! - `view_children`: tabel per halaman (bawaan [`HALAMAN_ANAK`], paling banyak [`MAKS_ITEM_TAMPILAN`]) berisi semua
+//!   anak; petak treemap paling banyak 201 (R-7 menggabung anak < 0,5%).
 //! - `top_files`: paling banyak 500 (R-11), `total` = semua yang lolos filter.
 //! - `search`: halaman `offset`/`limit` (bawaan 500, paling banyak 2000), `total` dan hitungan per kelompok.
 //! - `dup_groups`: halaman `offset`/`limit` (paling banyak 200 grup), tiap grup paling banyak 500 salinan.
@@ -33,6 +33,7 @@ use crate::jalur::{self, di_bawah_atau_sama};
 use crate::state::{AppState, HasilTerap, JobArsip, JobDup, JobPindai, Terpilih, tercakup};
 
 pub const MAKS_ITEM_TAMPILAN: usize = 1000;
+pub const HALAMAN_ANAK: usize = 200;
 pub const BATAS_TOP_FILES: usize = 500;
 pub const HIT_BAWAAN: usize = 500;
 pub const HIT_MAKS: usize = 2000;
@@ -143,6 +144,7 @@ pub fn list_scans(st: &St) -> Vec<ScanInfoDto> {
         .iter()
         .map(|s| ScanInfoDto {
             root: teks(&s.tree.root_path),
+            versi: s.seq,
             files: s.tree.node(s.tree.root).files,
             bytes: s.tree.node(s.tree.root).size,
             perlu_pindai_ulang: s.perlu_pindai_ulang,
@@ -167,10 +169,14 @@ fn urutan(s: &str) -> Result<SortKey, AppError> {
     }
 }
 
-pub fn view_children(st: &St, root: &str, node: Option<u32>, sort: &str, desc: bool) -> Result<ChildrenViewDto, AppError> {
+/// Satu folder Peta Disk: petak treemap dan satu halaman tabel. `node` hanya diterima bersama `versi` pohon yang
+/// memberikannya, jadi id dari pohon yang sudah diganti tidak pernah menunjuk folder lain. `pilih` = nama item yang
+/// dicari; bila ada, halaman yang dikembalikan adalah yang memuatnya.
+#[allow(clippy::too_many_arguments)]
+pub fn view_children(st: &St, root: &str, node: Option<u32>, versi: Option<u64>, sort: &str, desc: bool, offset: usize, limit: Option<usize>, pilih: Option<&str>) -> Result<ChildrenViewDto, AppError> {
     let kunci_urut = urutan(sort)?;
-    let (tree, _) = st.pohon_menurut_root(root)?;
-    let id = folder_di_pohon(&tree, node)?;
+    let (tree, versi_kini) = st.pohon_berversi(root)?;
+    let id = folder_di_pohon(&tree, node, versi, versi_kini)?;
     let mut crumbs: Vec<(u32, String)> = Vec::new();
     let mut cur = id;
     loop {
@@ -184,53 +190,100 @@ pub fn view_children(st: &St, root: &str, node: Option<u32>, sort: &str, desc: b
     crumbs.reverse();
     let kunci_node = jalur::kunci(&tree.path_of(id));
     let tidak_terbaca = tree.unreadable.iter().filter(|u| di_bawah_atau_sama(&jalur::kunci(&u.path), &kunci_node)).count() as u32;
-    let semua = tree.view_children(id, kunci_urut, desc);
-    let items_total = semua.len();
-    let items = semua
+
+    let urut = tree.anak_terurut(id, kunci_urut, desc);
+    let items_total = urut.len();
+    let limit = limit.unwrap_or(HALAMAN_ANAK).clamp(1, MAKS_ITEM_TAMPILAN);
+    let pilih = pilih.and_then(|n| urut.iter().position(|&c| &*tree.node(c).name == n));
+    let offset = pilih.map_or(offset, |i| i / limit * limit).min(items_total);
+    let total = tree.node(id).size;
+
+    let baris = |c: lega_core::NodeId, indeks: usize| {
+        let n = tree.node(c);
+        let path = tree.path_of(c);
+        let sama_sekali = tidak_terbaca_sama_sekali(&tree, c);
+        let alasan = sama_sekali.then(|| {
+            let k = jalur::kunci(&path);
+            tree.unreadable.iter().find(|u| jalur::kunci(&u.path) == k).map(|u| u.reason.clone())
+        });
+        ChildDto {
+            id: Some(c.0),
+            name: n.name.to_string(),
+            is_dir: n.is_dir,
+            size: n.size,
+            files: n.files,
+            mtime: waktu(n.mtime),
+            category: kategori(n.category),
+            share: if total == 0 { 0.0 } else { (n.size as f64 / total as f64) as f32 },
+            other_count: 0,
+            link: n.link,
+            unreadable: sama_sekali,
+            tidak_lengkap: !sama_sekali && tree.tak_lengkap(c),
+            alasan: alasan.flatten(),
+            indeks: Some(indeks),
+            protected: is_protected(&path, &st.protect),
+        }
+    };
+
+    let items = urut.iter().enumerate().skip(offset).take(limit).map(|(i, &c)| baris(c, i)).collect();
+    // Treemap selalu menurut ukuran; jumlah petaknya terbatas (tiap anak yang tidak digabung >= 0,5%).
+    let posisi: std::collections::HashMap<lega_core::NodeId, usize> = urut.iter().enumerate().map(|(i, &c)| (c, i)).collect();
+    let peta = tree
+        .view_children(id, SortKey::Size, true)
         .into_iter()
-        .take(MAKS_ITEM_TAMPILAN)
-        .map(|c| {
-            let (link, unreadable, protected) = match c.id {
-                Some(cid) => {
-                    let n = tree.node(cid);
-                    (n.link, n.unreadable, is_protected(&tree.path_of(cid), &st.protect))
-                }
-                None => (false, false, false),
-            };
-            ChildDto {
-                id: c.id.map(|i| i.0),
-                name: c.name,
-                is_dir: c.is_dir,
-                size: c.size,
-                files: c.files,
-                mtime: waktu(c.mtime),
-                category: serde_json::to_value(c.category).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
-                share: c.share,
-                other_count: c.other_count,
-                link,
-                unreadable,
-                protected,
-            }
+        .filter(|v| v.size > 0)
+        .map(|v| match v.id {
+            Some(c) => ChildDto { other_count: v.other_count, ..baris(c, posisi[&c]) },
+            None => ChildDto {
+                id: None,
+                name: v.name,
+                is_dir: false,
+                size: v.size,
+                files: v.files,
+                mtime: waktu(v.mtime),
+                category: kategori(v.category),
+                share: v.share,
+                other_count: v.other_count,
+                link: false,
+                unreadable: false,
+                tidak_lengkap: v.tak_lengkap,
+                alasan: None,
+                indeks: None,
+                protected: false,
+            },
         })
         .collect();
+
     Ok(ChildrenViewDto {
         root: teks(&tree.root_path),
+        versi: versi_kini,
         crumbs,
         node: id.0,
-        total: tree.node(id).size,
+        total,
         unreadable: tidak_terbaca,
-        node_unreadable: tree.node(id).unreadable,
+        node_unreadable: tidak_terbaca_sama_sekali(&tree, id),
+        peta,
         items,
+        offset,
         items_total,
-        terpotong: items_total > MAKS_ITEM_TAMPILAN,
+        pilih,
     })
+}
+
+fn kategori(c: lega_core::Category) -> String {
+    serde_json::to_value(c).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+}
+
+/// Folder yang isinya gagal dibaca dan tidak ada satu pun yang tercatat.
+fn tidak_terbaca_sama_sekali(tree: &Tree, id: lega_core::NodeId) -> bool {
+    tree.node(id).unreadable && tree.children(id).is_empty()
 }
 
 /// Folder dan file yang tidak bisa dibaca di bawah `node` (R-4), dengan alasannya. Cakupannya sama dengan hitungan
 /// `unreadable` pada `view_children`.
-pub fn unreadable_list(st: &St, root: &str, node: Option<u32>) -> Result<UnreadableListDto, AppError> {
-    let (tree, _) = st.pohon_menurut_root(root)?;
-    let id = folder_di_pohon(&tree, node)?;
+pub fn unreadable_list(st: &St, root: &str, node: Option<u32>, versi: Option<u64>) -> Result<UnreadableListDto, AppError> {
+    let (tree, versi_kini) = st.pohon_berversi(root)?;
+    let id = folder_di_pohon(&tree, node, versi, versi_kini)?;
     let kunci_node = jalur::kunci(&tree.path_of(id));
     let mut total = 0;
     let mut items = Vec::new();
@@ -243,10 +296,14 @@ pub fn unreadable_list(st: &St, root: &str, node: Option<u32>) -> Result<Unreada
     Ok(UnreadableListDto { total, items })
 }
 
-fn folder_di_pohon(tree: &Tree, node: Option<u32>) -> Result<lega_core::NodeId, AppError> {
+/// Tautan tidak pernah bisa dibuka (R-2).
+fn folder_di_pohon(tree: &Tree, node: Option<u32>, versi: Option<u64>, versi_kini: u64) -> Result<lega_core::NodeId, AppError> {
     let Some(n) = node else { return Ok(tree.root) };
+    if versi != Some(versi_kini) {
+        return Err(AppError::new("pohon_berganti", "Hasil pindaian sudah diganti. Folder dibuka lagi dari awal."));
+    }
     let id = lega_core::NodeId(n);
-    if (n as usize) >= tree.nodes.len() || tree.is_removed(id) || !tree.node(id).is_dir {
+    if (n as usize) >= tree.nodes.len() || tree.is_removed(id) || !tree.node(id).is_dir || tree.node(id).link {
         return Err(AppError::new("node_tidak_ada", "Folder ini sudah tidak ada di hasil pindaian."));
     }
     Ok(id)

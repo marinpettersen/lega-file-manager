@@ -72,8 +72,8 @@ export const api = {
   startScan: (a: { path: string }) => call<Id>("start_scan", a),
   cancelScan: () => call<boolean>("cancel_scan"),
   listScans: () => call<ScanInfo[]>("list_scans"),
-  viewChildren: (a: { root: string; node?: number | null; sort: SortKey; desc: boolean }) => call<ChildrenView>("view_children", a),
-  unreadableList: (a: { root: string; node?: number | null }) => call<UnreadableList>("unreadable_list", a),
+  viewChildren: (a: { root: string; node?: number | null; versi?: number; sort: SortKey; desc: boolean; offset?: number; limit?: number; pilih?: string }) => call<ChildrenView>("view_children", a),
+  unreadableList: (a: { root: string; node?: number | null; versi?: number }) => call<UnreadableList>("unreadable_list", a),
   topFiles: (a: { min_size: number; kind?: string | null; limit?: number | null }) => call<TopFiles>("top_files", a),
 
   startDupes: (a: { min_size?: number | null } = {}) => call<Id>("start_dupes", a),

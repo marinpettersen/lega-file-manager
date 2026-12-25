@@ -229,3 +229,26 @@ fn apply_removed_mengurangi_leluhur() {
     assert_eq!(r[0].path.file_name().unwrap(), "z");
     assert!(t.view_children(NodeId(1), SortKey::Size, true).is_empty());
 }
+
+#[test]
+fn r4_tak_lengkap_menandai_folder_yang_tidak_terbaca_dan_semua_leluhurnya() {
+    let mut nodes = vec![node("R:\\data", None, true, 10), node("a", Some(0), true, 10), node("b", Some(1), true, 0), node("c", Some(0), true, 0), node("x", Some(1), false, 10)];
+    nodes[2].unreadable = true;
+    let t = Tree::from_nodes(PathBuf::from("R:\\data"), nodes, vec![]);
+    let tl: Vec<bool> = (0..5).map(|i| t.tak_lengkap(NodeId(i))).collect();
+    assert_eq!(tl, [true, true, true, false, false]);
+    // Petak gabungan yang memuat folder tak lengkap ikut ditandai.
+    let mut nodes = vec![node("R:\\data", None, true, 1003), node("besar", Some(0), false, 1000), node("k1", Some(0), true, 2), node("k2", Some(0), false, 1)];
+    nodes[2].unreadable = true;
+    let t = Tree::from_nodes(PathBuf::from("R:\\data"), nodes, vec![]);
+    let v = t.view_children(t.root, SortKey::Size, true);
+    assert_eq!((v[1].id, v[1].tak_lengkap, v[0].tak_lengkap), (None, true, false));
+}
+
+#[test]
+fn r7_r10_anak_terurut_memuat_semua_anak_termasuk_yang_kecil() {
+    let t = tree_datar(&[("besar.bin", 1000), ("a.bin", 4), ("B.bin", 3), ("nol.bin", 0)]);
+    let nama = |s, d| t.anak_terurut(t.root, s, d).into_iter().map(|i| t.node(i).name.to_string()).collect::<Vec<_>>();
+    assert_eq!(nama(SortKey::Size, true), ["besar.bin", "a.bin", "B.bin", "nol.bin"]);
+    assert_eq!(nama(SortKey::Name, false), ["a.bin", "B.bin", "besar.bin", "nol.bin"]);
+}

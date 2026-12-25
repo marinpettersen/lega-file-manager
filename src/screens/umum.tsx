@@ -42,26 +42,29 @@ export function useDriveHilang(path: string | null): string | null {
  * Bilah bawah: item terpilih dan "Buka di Explorer" (R-38). Tombol hapus belum ditampilkan sampai alur hapus dibuat;
  * yang membuatnya harus menolak item terlindungi (R-12).
  */
-export function BilahPilihan({ nama, ukuran, path, terlindungi, alasanMati }: { nama: string; ukuran: string; path: string | null; terlindungi: boolean; alasanMati?: string }) {
+export function BilahPilihan({ nama, ukuran, path, terlindungi, keterangan }: { nama: string; ukuran: string; path: string | null; terlindungi: boolean; keterangan?: string | null }) {
   return (
     <BottomBar
       left={
-        <p className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-semibold" title={nama}>{nama} dipilih</span>
-          <Num className="shrink-0 text-small text-sec">{ukuran}</Num>
-          {terlindungi ? (
-            <span className="flex shrink-0 items-center gap-1 text-small text-sec">
-              <Lock aria-hidden="true" size={14} />
-              {TERLINDUNGI}
-            </span>
-          ) : null}
-        </p>
+        <div className="min-w-0">
+          <p className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-semibold" title={nama}>{nama} dipilih</span>
+            <Num className="shrink-0 text-small text-sec">{ukuran}</Num>
+            {terlindungi ? (
+              <span className="flex shrink-0 items-center gap-1 text-small text-sec">
+                <Lock aria-hidden="true" size={14} />
+                {TERLINDUNGI}
+              </span>
+            ) : null}
+          </p>
+          {/* Teks terlihat, bukan tooltip: terbaca juga tanpa mouse. */}
+          {keterangan ? <p role="status" className="truncate text-meta text-sec" title={keterangan}>{keterangan}</p> : null}
+        </div>
       }
       right={
         <Button
           icon={ExternalLink}
           disabled={path === null}
-          title={path === null ? alasanMati : undefined}
           onClick={() => {
             if (path !== null) api.revealPath({ path }).catch((e) => useApp.getState().pushToast({ tone: "error", message: toAppError(e).pesan }));
           }}

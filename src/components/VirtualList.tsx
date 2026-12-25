@@ -48,6 +48,10 @@ export interface VirtualListProps {
   className?: string;
   /** Baris aktif juga diberi garis tepi tebal (R-8). */
   tandaiTepi?: boolean;
+  /** Bila diisi, daftar menggulir ke baris aktif tiap nilai ini atau baris aktif berubah, juga tanpa keyboard. */
+  gulirKe?: unknown;
+  /** Indeks baris yang sedang dirender, untuk memuat datanya per halaman. */
+  onTampil?: (indeks: number[]) => void;
 }
 
 const NAVIGASI = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"]);
@@ -78,6 +82,8 @@ export function VirtualList({
   overscan = 8,
   className,
   tandaiTepi,
+  gulirKe,
+  onTampil,
 }: VirtualListProps) {
   const induk = useRef<HTMLDivElement>(null);
   const wadah = useRef<HTMLDivElement>(null);
@@ -172,15 +178,28 @@ export function VirtualList({
     indeksTerakhir.current = baru;
     if (multiselectable && opsi.perluas) ubahPilihan(kunciRentang(indeksJangkar(), baru));
     else jangkar.current = k;
-    // Tinggi baris tetap, jadi posisi gulir dihitung langsung (scrollToIndex bawaan pustaka tidak menggulir di WebView).
-    const el = induk.current;
-    if (el) {
-      const atas = baru * rowHeight;
-      const tinggi = (el.clientHeight || el.offsetHeight) - margin; // judul lengket menutup bagian atas
-      if (atas < el.scrollTop) el.scrollTop = atas;
-      else if (atas + rowHeight > el.scrollTop + tinggi) el.scrollTop = atas + rowHeight - tinggi;
-    }
+    gulirKeBaris(baru);
   }
+
+  // Tinggi baris tetap, jadi posisi gulir dihitung langsung (scrollToIndex bawaan pustaka tidak menggulir di WebView).
+  function gulirKeBaris(i: number) {
+    const el = induk.current;
+    if (!el) return;
+    const atas = i * rowHeight;
+    const tinggi = (el.clientHeight || el.offsetHeight) - margin; // judul lengket menutup bagian atas
+    if (atas < el.scrollTop) el.scrollTop = atas;
+    else if (atas + rowHeight > el.scrollTop + tinggi) el.scrollTop = atas + rowHeight - tinggi;
+  }
+
+  useEffect(() => {
+    if (gulirKe !== undefined && count > 0) gulirKeBaris(aktif);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gulirKe, aktif]);
+
+  const tampil = v.getVirtualItems().map((x) => x.index).join(",");
+  useEffect(() => {
+    if (onTampil && tampil) onTampil(tampil.split(",").map(Number));
+  }, [tampil, onTampil]);
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (!interaktif || e.altKey || e.metaKey) return;

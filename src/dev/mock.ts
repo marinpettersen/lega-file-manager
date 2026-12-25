@@ -16,8 +16,9 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type { InvokeArgs } from "@tauri-apps/api/core";
-import type { BigFile, ChildrenView, OpReport, Preview, ScanInfo, SortKey } from "../lib/types";
+import type { BigFile, ChildrenView, OpReport, Preview, ScanInfo } from "../lib/types";
 import { useApp } from "../lib/store";
+import { susunTampilan, type Permintaan } from "./tampilan";
 import { MOCK_SENTINEL, bigFilesSample, FOLDER, driveSample, dupGroupsSample, hitsSample, historySample, longPath, opSample } from "./data";
 
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
@@ -31,28 +32,19 @@ let dupesBatal = false;
 let cabut = false;
 
 const hasil = (root: string, o: Partial<ScanInfo> = {}): ScanInfo => ({
-  root, files: 412_380, bytes: 142 * 1024 ** 3, perlu_pindai_ulang: false, terluar: true, tidak_terbaca: 3, waktu: Math.floor(Date.now() / 1000) - 130, ...o,
+  root, versi: 1, files: 412_380, bytes: 142 * 1024 ** 3, perlu_pindai_ulang: false, terluar: true, tidak_terbaca: 3, waktu: Math.floor(Date.now() / 1000) - 130, ...o,
 });
 const usang = params.get("pindaian") === "usang";
 let pindaian: ScanInfo[] =
   params.get("pindaian") === "kosong" ? [] : [...(usang ? [hasil("C:\\Contoh\\Folder Kerja", { waktu: 1 })] : []), hasil("C:\\", { perlu_pindai_ulang: usang })];
 const daftarDrive = () => driveSample(fSiap).filter((d) => !cabut || d.root !== "C:\\");
 
-function isiFolder(root: string, node: number, sort: SortKey, desc: boolean): ChildrenView {
+function isiFolder(root: string, node: number, q: Permintaan): ChildrenView {
   const f = FOLDER[node];
   if (!f) throw galat("node_tidak_ada", "Folder ini sudah tidak ada di hasil pindaian.");
-  const nilai = (c: (typeof f.anak)[number]) => (sort === "name" ? c.name.toLowerCase() : sort === "files" ? c.files : sort === "mtime" ? (c.mtime ?? 0) : c.size);
-  const items = [...f.anak].sort((a, b) => {
-    if (a.id === null || b.id === null) return a.id === null ? 1 : -1;
-    const [x, y] = [nilai(a), nilai(b)];
-    return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1);
-  });
   const crumbs: [number, string][] = [];
   for (let n: number | null = node; n !== null; n = FOLDER[n].induk) crumbs.unshift([n, n === 1 ? root : FOLDER[n].nama]);
-  return {
-    root, crumbs, node, total: items.reduce((a, c) => a + c.size, 0), unreadable: node === 1 ? 3 : 0, node_unreadable: false,
-    items, items_total: node === 11 ? 4321 : items.length, terpotong: node === 11,
-  };
+  return { root, versi: 1, crumbs, node, unreadable: node === 1 || node === 5 ? 3 : 0, node_unreadable: false, ...susunTampilan(f.anak, q) };
 }
 
 function laporan(paths: string[], extra: Partial<OpReport> = {}): OpReport {
@@ -131,7 +123,7 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
     case "list_scans":
       return pindaian;
     case "view_children":
-      return isiFolder(String(args.root), Number(args.node ?? 1), args.sort as SortKey, Boolean(args.desc));
+      return isiFolder(String(args.root), Number(args.node ?? 1), args as unknown as Permintaan);
     case "unreadable_list":
       return {
         total: 3,

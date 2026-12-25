@@ -98,7 +98,7 @@ fn r1_drive_macet_tidak_memblokir_perintah_lain_dan_daftar_langsung_menyebutnya_
     }
     assert!(t0.elapsed() < Duration::from_secs(5), "tick tidak boleh menunggu drive yang macet");
     assert_eq!(env.sumber.panggilan_drive('Q'), 1);
-    assert!(c::view_children(&env.st, "Q:\\data", None, "size", true).is_ok());
+    assert!(lihat(&env.st, "Q:\\data", None, "size", true).is_ok());
     assert!(c::top_files(&env.st, 0, None, None).is_ok());
     assert!(c::list_scans(&env.st).len() == 1);
     // Daftar langsung memuat drive itu dengan status "memeriksa" (tidak terlewat, tidak menggantung, angka null).

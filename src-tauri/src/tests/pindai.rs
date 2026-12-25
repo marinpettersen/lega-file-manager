@@ -153,14 +153,14 @@ fn r4_ac2_daftar_tidak_bisa_dibaca_berisi_path_dan_alasan_per_folder() {
     ];
     env.st.pasang_pohon(pohon);
 
-    let semua = c::unreadable_list(&env.st, "R:\\data", None).unwrap();
+    let semua = c::unreadable_list(&env.st, "R:\\data", None, None).unwrap();
     assert_eq!(semua.total, 2);
     assert_eq!((semua.items[0].path.as_str(), semua.items[0].reason.as_str()), ("R:\\data\\a\\rahasia", "Akses ditolak"));
 
     // Dibatasi ke folder yang sedang dibuka, sama dengan hitungan di kepala Peta Disk.
-    let view = c::view_children(&env.st, "R:\\data", None, "name", false).unwrap();
+    let view = lihat(&env.st, "R:\\data", None, "name", false).unwrap();
     let b = view.items.iter().find(|i| i.name == "b").unwrap().id.unwrap();
-    let hanya_b = c::unreadable_list(&env.st, "R:\\data", Some(b)).unwrap();
+    let hanya_b = c::unreadable_list(&env.st, "R:\\data", Some(b), Some(view.versi)).unwrap();
     assert_eq!(hanya_b.total, 1);
     assert_eq!(hanya_b.items[0].reason, "Sedang dipakai");
 
@@ -168,6 +168,55 @@ fn r4_ac2_daftar_tidak_bisa_dibaca_berisi_path_dan_alasan_per_folder() {
     let mut banyak = pohon_sintetis("R:\\banyak", &[("x.bin", 1)]);
     banyak.unreadable = (0..1500).map(|i| Unreadable { path: format!("R:\\banyak\\{i}").into(), reason: "Akses ditolak".into() }).collect();
     env.st.pasang_pohon(banyak);
-    let l = c::unreadable_list(&env.st, "R:\\banyak", None).unwrap();
+    let l = c::unreadable_list(&env.st, "R:\\banyak", None, None).unwrap();
     assert_eq!((l.total, l.items.len()), (1500, 1000));
+}
+
+#[test]
+fn r6_id_folder_dari_pohon_yang_sudah_diganti_ditolak() {
+    let env = Lingkungan::baru();
+    env.st.pasang_pohon(pohon_sintetis("R:\\data", &[("a/x.bin", 10)]));
+    env.st.pasang_pohon(pohon_sintetis("R:\\data\\a", &[("dalam/x.bin", 10)]));
+    let lama = lihat(&env.st, "R:\\data", None, "size", true).unwrap();
+    let a = lama.items[0].id.unwrap();
+    let minta = |versi| c::view_children(&env.st, "R:\\data", Some(a), versi, "size", true, 0, None, None);
+    assert!(minta(Some(lama.versi)).is_ok());
+    assert_eq!(minta(None).unwrap_err().kode, "pohon_berganti", "id tanpa versi tidak diterima");
+    // Pindaian bersarang yang diganti tidak membatalkan id pohon luar.
+    env.st.pasang_pohon(pohon_sintetis("R:\\data\\a", &[("lain/x.bin", 10)]));
+    assert!(minta(Some(lama.versi)).is_ok());
+    // Pohon yang sama diganti: id lama menunjuk folder lain, jadi ditolak.
+    env.st.pasang_pohon(pohon_sintetis("R:\\data", &[("z/x.bin", 10)]));
+    assert_eq!(minta(Some(lama.versi)).unwrap_err().kode, "pohon_berganti");
+    assert_eq!(c::unreadable_list(&env.st, "R:\\data", Some(a), Some(lama.versi)).unwrap_err().kode, "pohon_berganti");
+    assert_ne!(lihat(&env.st, "R:\\data", None, "size", true).unwrap().versi, lama.versi);
+}
+
+#[test]
+fn r4_r2_folder_tidak_terbaca_dan_tautan_tetap_terlihat_dengan_penandanya() {
+    let env = Lingkungan::baru();
+    let mut t = pohon_sintetis("R:\\data", &[("besar/x.bin", 10_000), ("sebagian/y.bin", 4), ("terkunci/z", 0), ("tautan", 0)]);
+    let cari = |t: &lega_core::Tree, n: &str| t.nodes.iter().position(|x| &*x.name == n).unwrap();
+    let (s, k, z, l) = (cari(&t, "sebagian"), cari(&t, "terkunci"), cari(&t, "z"), cari(&t, "tautan"));
+    let mut nodes = t.nodes.clone();
+    nodes[s].unreadable = true;
+    nodes[k].unreadable = true;
+    nodes[l].link = true;
+    nodes[l].is_dir = true;
+    nodes[z].parent = Some(lega_core::NodeId(l as u32));
+    t = lega_core::Tree::from_nodes("R:\\data".into(), nodes, vec![Unreadable { path: "R:\\data\\terkunci".into(), reason: "Akses ditolak".into() }]);
+    env.st.pasang_pohon(t);
+    let v = lihat(&env.st, "R:\\data", None, "size", true).unwrap();
+    let item = |n: &str| v.items.iter().find(|i| i.name == n).unwrap_or_else(|| panic!("{n} tidak ada di tabel"));
+    let terkunci = item("terkunci");
+    assert_eq!((terkunci.unreadable, terkunci.tidak_lengkap, terkunci.alasan.as_deref()), (true, false, Some("Akses ditolak")));
+    let sebagian = item("sebagian");
+    assert_eq!((sebagian.unreadable, sebagian.tidak_lengkap), (false, true));
+    assert!(item("tautan").link);
+    // Petak gabungan memuat folder yang tak lengkap: ditandai, dan jumlahnya hanya untuk peta.
+    let lain = v.peta.iter().find(|i| i.id.is_none()).unwrap();
+    assert_eq!((lain.other_count, lain.tidak_lengkap), (3, true));
+    // Tautan tidak pernah bisa dibuka.
+    let id = item("tautan").id;
+    assert_eq!(lihat(&env.st, "R:\\data", id, "size", true).unwrap_err().kode, "node_tidak_ada");
 }

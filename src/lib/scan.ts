@@ -29,8 +29,6 @@ interface PindaiState {
   gagal: { path: string; pesan: string } | null;
   /** Root hasil pindaian yang sedang dilihat di Peta Disk. */
   lihatRoot: string | null;
-  /** Naik saat pohon sebuah root diganti (pindai ulang): id node lama tidak berlaku lagi. */
-  generasi: Record<string, number>;
   /** Naik tiap isi pohon mungkin berubah: tampilan membaca ulang. */
   revisi: number;
   muat: () => Promise<void>;
@@ -77,7 +75,7 @@ async function selesai(b: Berjalan, root: string) {
   const app = useApp.getState();
   const drive = driveRoot(root);
   const pindah = app.selectedDrive !== b.driveSaatMulai && app.selectedDrive !== drive;
-  usePindai.setState((s) => ({ berjalan: null, generasi: { ...s.generasi, [root]: (s.generasi[root] ?? 0) + 1 }, revisi: s.revisi + 1 }));
+  usePindai.setState((s) => ({ berjalan: null, revisi: s.revisi + 1 }));
   if (pindah) {
     app.pushToast({ message: `Pemindaian ${root} selesai.` });
     return;
@@ -108,7 +106,6 @@ export const usePindai = create<PindaiState>((set, get) => ({
   berjalan: null,
   gagal: null,
   lihatRoot: null,
-  generasi: {},
   revisi: 0,
 
   muat: async () => {
@@ -184,7 +181,7 @@ export function resetPindai(): void {
   idBatal.clear();
   adaBatal = false;
   nomorMuat++;
-  usePindai.setState({ scans: null, galatDaftar: null, berjalan: null, gagal: null, lihatRoot: null, generasi: {}, revisi: 0 });
+  usePindai.setState({ scans: null, galatDaftar: null, berjalan: null, gagal: null, lihatRoot: null, revisi: 0 });
 }
 
 /** Memuat hasil yang ada, mengikuti event pindai, permintaan pindai, dan pilihan drive. Mengembalikan pelepas. */

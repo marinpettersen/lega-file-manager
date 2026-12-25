@@ -6,6 +6,9 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "./tokens.css";
 
+/* Jendela pendek (R-U: 960×600): kartu drive dan menu dirapatkan. */
+@custom-variant pendek (@media (max-height: 720px));
+
 /* Warna, tipografi, dan sudut tema Tailwind dipetakan ke token (R-U1 sampai R-U3). */
 @theme inline {
   /* Palet bawaan Tailwind dimatikan: hanya token Lega yang ada, jadi kelas warna palet bawaan tidak menghasilkan gaya (R-U1). */
@@ -90,10 +93,13 @@ th {
   font-weight: 600;
 }
 
-/* Cincin fokus selalu terlihat untuk navigasi keyboard (kontras 3:1 terhadap semua permukaan). */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* Cincin fokus selalu terlihat untuk navigasi keyboard (kontras 3:1 terhadap semua permukaan). Di lapisan dasar supaya
+   komponen di atas warna lain (petak treemap) bisa menggantinya lewat kelas. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 ::selection {

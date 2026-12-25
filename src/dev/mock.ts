@@ -199,7 +199,7 @@ function siapkanRapikan(cara: string | null): void {
     if (cara === "pratinjau") s.pilihBaris("C:\\Contoh\\Unduhan\\zeta catatan.txt");
     if (cara === "arsip") s.pilihBaris("C:\\Contoh\\Unduhan\\zeta cadangan.zip");
     if (cara === "arsipdibuka") s.pilihBaris("C:\\Contoh\\Cadangan\\surel.tar");
-    if (["dialog", "salin", "ruang", "tidaktahu", "blokir", "progres", "ringkasan"].includes(cara ?? "")) {
+    if (["dialog", "salin", "ruang", "tidaktahu", "blokir", "progres", "ringkasan", "adafolder"].includes(cara ?? "")) {
       s.setTujuan({ induk: "D:\\Contoh\\Tujuan" });
       s.bukaDialog();
       if (cara === "progres" || cara === "ringkasan") {

@@ -184,3 +184,66 @@ fn r12_hasil_cari_menandai_item_terlindungi() {
         assert_eq!(h.protected, h.path.contains("System Volume Information"), "{}", h.path);
     }
 }
+
+#[test]
+fn r19_ru7_halaman_dilayani_dari_satu_pencarian_sampai_pohon_berubah() {
+    let env = Lingkungan::baru();
+    env.st.pasang_pohon(pohon_sintetis("Q:\\data", &[("zeta1.txt", 1), ("zeta2.txt", 1), ("zeta3.txt", 1)]));
+    let satu = |o: usize| c::search(&env.st, "zeta", opsi(), Some(o), Some(1)).unwrap();
+    let (a, b) = (satu(0), satu(1));
+    assert_eq!((a.hasil, env.st.cari.dihitung()), (b.hasil, 1));
+    // Kata kunci atau opsi lain dihitung sendiri; cache dibatasi.
+    for kw in ["zet", "ze", "z"] {
+        c::search(&env.st, kw, opsi(), None, None).unwrap();
+    }
+    assert_eq!(env.st.cari.jumlah(), 2);
+    let sebelum = env.st.cari.dihitung();
+    env.st.pasang_pohon(pohon_sintetis("Q:\\data", &[("zeta9.txt", 1)]));
+    assert_eq!(env.st.cari.jumlah(), 0, "hasil lama dilepas bersama pohonnya");
+    let r = satu(0);
+    assert!(r.hasil != a.hasil && r.total == 1 && r.hits[0].path.ends_with("zeta9.txt"), "{:?}", r.hits);
+    assert_eq!(env.st.cari.dihitung(), sebelum + 1);
+}
+
+#[test]
+fn ru5_hasil_cari_menandai_folder_yang_tidak_terbaca() {
+    use lega_core::tree::WAKTU_TIDAK_DIKETAHUI;
+    use lega_core::{Category, Node, NodeId, Tree};
+    let n = |nama: &str, induk: Option<u32>, is_dir: bool, unreadable: bool| Node {
+        name: nama.into(), parent: induk.map(NodeId), is_dir, size: 0, files: 0,
+        mtime: WAKTU_TIDAK_DIKETAHUI, created: WAKTU_TIDAK_DIKETAHUI, category: Category::Lainnya, link: false, unreadable,
+    };
+    let env = Lingkungan::baru();
+    let nodes = vec![n("Q:\\", None, true, false), n("zeta induk", Some(0), true, false), n("zeta tertutup", Some(1), true, true), n("zeta biasa", Some(0), true, false)];
+    env.st.pasang_pohon(Tree::from_nodes("Q:\\".into(), nodes, Vec::new()));
+    let r = c::search(&env.st, "zeta", opsi(), None, None).unwrap();
+    let tanda = |akhir: &str| r.hits.iter().find(|h| h.path.ends_with(akhir)).map(|h| (h.unreadable, h.tidak_lengkap)).unwrap();
+    assert_eq!(tanda("zeta tertutup"), (true, true));
+    assert_eq!(tanda("zeta induk"), (false, true));
+    assert_eq!(tanda("zeta biasa"), (false, false));
+}
+
+/// Waktu satu halaman lewat perintah (termasuk penanda terlindungi per hit). Diabaikan pada run biasa:
+/// `cargo test -p lega --release r19_ru7_ukur -- --ignored --nocapture`
+#[test]
+#[ignore = "ukuran, bukan pemeriksaan"]
+fn r19_ru7_ukur_halaman_perintah_cari_sejuta_node() {
+    use lega_core::tree::WAKTU_TIDAK_DIKETAHUI;
+    use lega_core::{Category, Node, NodeId, Tree};
+    let n = |nama: String, induk: Option<u32>, is_dir: bool| Node {
+        name: nama.into(), parent: induk.map(NodeId), is_dir, size: 10, files: 1,
+        mtime: WAKTU_TIDAK_DIKETAHUI, created: WAKTU_TIDAK_DIKETAHUI, category: Category::Lainnya, link: false, unreadable: false,
+    };
+    let mut v = vec![n("Q:\\".into(), None, true)];
+    v.extend((0..10_000).map(|i| n(format!("laporan {i:05}"), Some(0), true)));
+    v.extend((0..990_000u32).map(|i| n(format!("catatan_Rapat-{i:07}.docx"), Some(1 + i / 99), false)));
+    let env = Lingkungan::baru();
+    env.st.pasang_pohon(Tree::from_nodes("Q:\\".into(), v, Vec::new()));
+    for kw in ["a", "laporan"] {
+        for offset in [0, 2000, 18_000] {
+            let mulai = std::time::Instant::now();
+            let r = c::search(&env.st, kw, opsi(), Some(offset), Some(2000)).unwrap();
+            println!("{kw:<8} total {:>7}, halaman di {offset:>5}: {:>4} hit, {} ms", r.total, r.hits.len(), mulai.elapsed().as_millis());
+        }
+    }
+}

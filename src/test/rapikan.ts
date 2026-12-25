@@ -12,7 +12,7 @@ import { DRIVE_SIAP } from "./fixtures";
 export const MB = 1024 ** 2;
 
 export function hit(path: string, o: Partial<Hit> = {}): Hit {
-  return { root: "C:\\", id: 2, path, is_dir: false, size: 10 * MB, group: "nama", score: 1, archive_hits: 0, archive_note: null, relevant: (o.group ?? "nama") === "nama", protected: false, ...o };
+  return { root: "C:\\", id: 2, path, is_dir: false, size: 10 * MB, group: "nama", score: 1, archive_hits: 0, archive_note: null, relevant: (o.group ?? "nama") === "nama", protected: false, unreadable: false, tidak_lengkap: false, ...o };
 }
 export const arsip = (path: string, o: Partial<Hit> = {}): Hit => hit(path, { group: "arsip", archive_hits: 2, relevant: false, ...o });
 
@@ -20,7 +20,7 @@ export const pindaian = (root: string): ScanInfo => ({ root, versi: 1, files: 10
 
 export const meta = (): PreviewResult => ({ preview: { kind: "Meta", note: "Tidak ada pratinjau untuk jenis file ini" }, ukuran: 10 * MB, mtime: 1_790_000_000, jenis: "teks" });
 
-export const rencana = (o: Partial<MovePlan> = {}): MovePlan => ({ dest_dir: "D:\\Tujuan", instant: 0, copy: 0, copy_bytes: 0, est_secs: 0, space_ok: true, blocked: null, ...o });
+export const rencana = (o: Partial<MovePlan> = {}): MovePlan => ({ dest_dir: "D:\\Tujuan", instant: 0, copy: 0, copy_bytes: 0, est_secs: 0, space_ok: true, blocked: null, dest_exists: false, ...o });
 
 export const laporan = (paths: string[], o: Partial<OpReport> = {}): OpReport => ({
   op_id: 7,
@@ -64,7 +64,7 @@ export function pasang() {
         case "search": {
           const semua = tb.nama(String(a.kw), a.opts as SearchOpts);
           const offset = Number(a.offset ?? 0);
-          return { id: ++tb.nomor, total: semua.length, per_kelompok: { nama: 0, mirip: 0, arsip: 0 }, offset, hits: semua.slice(offset, offset + Math.min(Number(a.limit ?? 500), 2000)) };
+          return { id: ++tb.nomor, hasil: 1, total: semua.length, per_kelompok: { nama: 0, mirip: 0, arsip: 0 }, offset, hits: semua.slice(offset, offset + Math.min(Number(a.limit ?? 500), 2000)) };
         }
         case "start_archive_search": return { id: (tb.arsip = ++tb.nomor) };
         case "cancel_archive_search": return true;

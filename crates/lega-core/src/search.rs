@@ -18,7 +18,9 @@
 //! memakai kecocokan `Nama` (tanpa fuzzy, mencegah derau). Pada (b) hanya token yang
 //! panjangnya dalam +-max(2, panjang_kata_kunci / 3) yang dibandingkan.
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use rayon::prelude::*;
 use serde::Serialize;
@@ -179,6 +181,10 @@ struct Kw {
     nstripped: usize,
     /// Mengandung titik: dicocokkan juga terhadap nama lengkap beserta ekstensinya.
     titik: bool,
+    /// Himpunan huruf `stripped`, satu bit per `huruf % 64`: dipakai membuang calon yang mustahil mencapai ambang.
+    huruf: u64,
+    /// Matikan hanya di test, untuk membuktikan saringan huruf tidak mengubah hasil.
+    saring: bool,
 }
 
 impl Kw {
@@ -188,12 +194,28 @@ impl Kw {
             return None;
         }
         let stripped: String = norm.chars().filter(|c| c.is_alphanumeric()).collect();
-        Some(Kw { nchars: norm.chars().count(), nstripped: stripped.chars().count(), titik: norm.contains('.'), norm, stripped })
+        let huruf = stripped.chars().fold(0, |m, c| m | bit(c));
+        Some(Kw { nchars: norm.chars().count(), nstripped: stripped.chars().count(), titik: norm.contains('.'), huruf, saring: true, norm, stripped })
+    }
+
+    /// Batas atas jumlah huruf `s` yang bisa cocok dengan kata kunci (tabrakan bit hanya membuatnya lebih besar).
+    fn sehuruf(&self, s: &str) -> usize {
+        s.chars().filter(|&c| self.huruf & bit(c) != 0).count()
+    }
+
+    /// Jaro-Winkler menaikkan Jaro paling banyak 0,4 x (1 - Jaro), jadi ambang 0,85 menuntut Jaro >= 0,75. Dengan `m`
+    /// huruf cocok, Jaro <= (m/a + m/k + 1) / 3, jadi harus `m (1/a + 1/k) >= 1,25`.
+    fn mungkin(&self, m: usize, a: usize) -> bool {
+        !self.saring || m as f64 * (1.0 / a as f64 + 1.0 / self.nstripped as f64) >= 1.25 - 1e-9
     }
 
     fn fuzzy_ok(&self) -> bool {
         self.nchars >= PANJANG_MIN_FUZZY && self.nstripped >= PANJANG_MIN_FUZZY
     }
+}
+
+fn bit(c: char) -> u64 {
+    1 << (c as u32 % 64)
 }
 
 /// Bagian nama yang dinilai: file tanpa ekstensi terakhir (".gitignore" tetap utuh).
@@ -243,6 +265,11 @@ fn score(name: &str, is_dir: bool, kw: &Kw, fuzzy: bool, b: &mut Buf) -> Option<
     let Buf { cased, join, tok, prev, .. } = b;
     let toleransi = 2.max(kw.nstripped / 3);
     let dekat = |n: usize| n.abs_diff(kw.nstripped) <= toleransi;
+    // Token mana pun paling pendek `nstripped - toleransi` huruf: bila seluruh nama tidak punya cukup huruf kata kunci
+    // untuk token sependek itu, tidak ada token yang bisa lolos. Hanya untuk nama ASCII (huruf tokennya sama dengan `norm`).
+    if stem.is_ascii() && !kw.mungkin(kw.sehuruf(&b.strip), kw.nstripped.saturating_sub(toleransi).max(1)) {
+        return (skor_a > 0.0).then_some((MatchGroup::Mirip, skor_a));
+    }
     // Gabungan token yang persis sama dengan kata kunci = kecocokan (a): 0,95, bukan 1,0.
     let nilai = |j: f64| if j >= 1.0 { f64::from(SKOR_PEMISAH_DIBUANG) } else { j };
     let mut terbaik = 0.0f64;
@@ -252,14 +279,16 @@ fn score(name: &str, is_dir: bool, kw: &Kw, fuzzy: bool, b: &mut Buf) -> Option<
         tok.clear();
         tok.extend(t.chars().flat_map(char::to_lowercase));
         let len = if tok.is_ascii() { tok.len() } else { tok.chars().count() };
-        if dekat(len) {
+        if dekat(len) && kw.mungkin(kw.sehuruf(tok), len) {
             terbaik = terbaik.max(nilai(strsim::jaro_winkler(tok, &kw.stripped)));
         }
         if ada_prev && dekat(prev_len + len) {
             join.clear();
             join.push_str(prev);
             join.push_str(tok);
-            terbaik = terbaik.max(nilai(strsim::jaro_winkler(join, &kw.stripped)));
+            if kw.mungkin(kw.sehuruf(join), prev_len + len) {
+                terbaik = terbaik.max(nilai(strsim::jaro_winkler(join, &kw.stripped)));
+            }
         }
         std::mem::swap(prev, tok);
         prev_len = len;
@@ -285,25 +314,104 @@ pub fn name_score_for(name: &str, is_dir: bool, kw: &str) -> Option<(MatchGroup,
     score(name, is_dir, &kw, true, &mut Buf::default())
 }
 
+/// Satu calon hasil tanpa path dan tanpa salinan data: cukup untuk mengurutkan dan menyusun halaman nanti.
+#[derive(Debug, Clone, Copy)]
+struct Calon {
+    tree: u32,
+    id: NodeId,
+    /// Jumlah leluhur.
+    dalam: u32,
+    group: MatchGroup,
+    score: f32,
+}
+
+/// Hasil pencarian yang sudah terurut. Path baru disusun saat sebuah halaman diminta.
+#[derive(Debug, Default)]
+pub struct HasilCari {
+    urut: Vec<Calon>,
+    /// Jumlah hasil kelompok `Nama` dan `Mirip`.
+    pub per_kelompok: [usize; 2],
+}
+
+impl HasilCari {
+    pub fn len(&self) -> usize {
+        self.urut.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.urut.is_empty()
+    }
+
+    /// `trees` harus irisan pohon yang sama dengan yang diberikan ke [`cari`].
+    pub fn halaman(&self, trees: &[&Tree], offset: usize, limit: usize) -> Vec<Hit> {
+        self.urut
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|c| {
+                let t = trees[c.tree as usize];
+                let n = t.node(c.id);
+                Hit {
+                    id: c.id,
+                    tree_idx: c.tree as usize,
+                    path: t.path_of(c.id),
+                    is_dir: n.is_dir,
+                    size: n.size,
+                    group: c.group,
+                    score: c.score,
+                    archive_hits: 0,
+                    archive_note: None,
+                    relevant: relevan_awal(c.group),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Urutan yang sama dengan membandingkan `PathBuf` kedua hasil (per komponen), tanpa menyusun path-nya.
+fn banding_path(trees: &[&Tree], a: &Calon, b: &Calon) -> Ordering {
+    let (t, u) = (trees[a.tree as usize], trees[b.tree as usize]);
+    if a.tree != b.tree {
+        let (x, y) = (&t.root_path, &u.root_path);
+        // Akar yang terpisah sudah menentukan; yang bersarang (tidak terjadi pada pohon terluar) butuh path utuh.
+        return if x.starts_with(y) || y.starts_with(x) { t.path_of(a.id).cmp(&u.path_of(b.id)).then(a.tree.cmp(&b.tree)) } else { x.cmp(y) };
+    }
+    let induk = |id: NodeId| t.node(id).parent.expect("di bawah akar");
+    let (mut p, mut q) = (a.id, b.id);
+    for _ in b.dalam..a.dalam {
+        p = induk(p);
+    }
+    for _ in a.dalam..b.dalam {
+        q = induk(q);
+    }
+    if p == q {
+        return a.dalam.cmp(&b.dalam); // leluhur lebih dulu
+    }
+    while induk(p) != induk(q) {
+        (p, q) = (induk(p), induk(q));
+    }
+    t.node(p).name.cmp(&t.node(q).name).then(p.cmp(&q))
+}
+
 /// Cari nama file/folder yang cocok di semua pohon (R-19, R-20). Akar, node terhapus, dan
 /// tautan dilewati. Folder yang cocok tidak diperluas ke isinya. Urutan: kelompok, skor
-/// menurun, path. Path hanya disusun untuk yang cocok.
-pub fn search_names(trees: &[&Tree], kw: &str, o: &SearchOpts) -> Vec<Hit> {
-    let Some(kw) = Kw::new(kw) else { return Vec::new() };
+/// menurun, path. `None` bila `batal` diset sebelum selesai (pencarian yang lebih baru).
+pub fn cari(trees: &[&Tree], kw: &str, o: &SearchOpts, batal: &AtomicBool) -> Option<HasilCari> {
+    let Some(kw) = Kw::new(kw) else { return Some(HasilCari::default()) };
     let kw = &kw;
-    let mut mentah: Vec<(usize, NodeId, MatchGroup, f32)> = Vec::new();
+    let mut urut: Vec<Calon> = Vec::new();
     for (ti, t) in trees.iter().enumerate() {
         if let Some(drives) = &o.drives
             && !drives.iter().any(|d| mulai_dengan(&t.root_path, d))
         {
             continue;
         }
-        let ketemu: Vec<(usize, NodeId, MatchGroup, f32)> = t
+        let ketemu: Vec<Calon> = t
             .nodes
             .par_iter()
             .enumerate()
             .map_init(Buf::default, |b, (i, n)| {
-                if n.parent.is_none() || n.link {
+                if n.parent.is_none() || n.link || batal.load(Relaxed) {
                     return None;
                 }
                 match o.kind {
@@ -315,38 +423,31 @@ pub fn search_names(trees: &[&Tree], kw: &str, o: &SearchOpts) -> Vec<Hit> {
                 if t.is_removed(id) {
                     return None;
                 }
-                score(&n.name, n.is_dir, kw, o.fuzzy, b).map(|(g, s)| (ti, id, g, s))
+                let (group, score) = score(&n.name, n.is_dir, kw, o.fuzzy, b)?;
+                let mut dalam = 0;
+                let mut atas = n.parent;
+                while let Some(p) = atas {
+                    dalam += 1;
+                    atas = t.node(p).parent;
+                }
+                Some(Calon { tree: ti as u32, id, dalam, group, score })
             })
             .flatten()
             .collect();
-        mentah.extend(ketemu);
+        urut.extend(ketemu);
     }
-    let mut hits: Vec<Hit> = mentah
-        .into_iter()
-        .map(|(ti, id, group, score)| {
-            let t = trees[ti];
-            let n = t.node(id);
-            Hit {
-                id,
-                tree_idx: ti,
-                path: t.path_of(id),
-                is_dir: n.is_dir,
-                size: n.size,
-                group,
-                score,
-                archive_hits: 0,
-                archive_note: None,
-                relevant: relevan_awal(group),
-            }
-        })
-        .collect();
-    hits.sort_by(|a, b| {
-        a.group
-            .cmp(&b.group)
-            .then_with(|| b.score.total_cmp(&a.score))
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    hits
+    if batal.load(Relaxed) {
+        return None;
+    }
+    urut.par_sort_unstable_by(|a, b| a.group.cmp(&b.group).then_with(|| b.score.total_cmp(&a.score)).then_with(|| banding_path(trees, a, b)));
+    let nama = urut.partition_point(|c| c.group == MatchGroup::Nama);
+    let per_kelompok = [nama, urut.len() - nama];
+    (!batal.load(Relaxed)).then_some(HasilCari { urut, per_kelompok })
+}
+
+/// Seluruh hasil [`cari`] sekaligus.
+pub fn search_names(trees: &[&Tree], kw: &str, o: &SearchOpts) -> Vec<Hit> {
+    cari(trees, kw, o, &AtomicBool::new(false)).map(|h| h.halaman(trees, 0, usize::MAX)).unwrap_or_default()
 }
 
 /// `path` diawali `awal`, per komponen dan tanpa membedakan huruf besar-kecil (drive `d:\\` = `D:\\`).
@@ -355,4 +456,33 @@ pub(crate) fn mulai_dengan(path: &Path, awal: &Path) -> bool {
     awal.components().all(|a| {
         p.next().is_some_and(|c| c.as_os_str().to_string_lossy().to_lowercase() == a.as_os_str().to_string_lossy().to_lowercase())
     })
+}
+
+#[cfg(test)]
+mod uji_saring {
+    use super::*;
+
+    /// Saringan huruf hanya boleh mempercepat: skor dengan dan tanpanya sama untuk nama dan kata kunci acak.
+    #[test]
+    fn r20_saringan_huruf_tidak_mengubah_hasil() {
+        let abjad: Vec<char> = "aelnoprtz AE_-.5\u{e9}".chars().collect();
+        let mut benih = 20_261_225u64;
+        let mut acak = move |n: u64| {
+            benih = benih.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (benih >> 33) % n
+        };
+        let mut b = Buf::default();
+        let mut cocok = 0;
+        for i in 0..300_000 {
+            let mut teks = |maks: u64| (0..1 + acak(maks)).map(|_| abjad[acak(abjad.len() as u64) as usize]).collect::<String>();
+            let (nama, kata) = (teks(16), teks(8));
+            let Some(mut kw) = Kw::new(&kata) else { continue };
+            let dengan = score(&nama, i % 2 == 0, &kw, true, &mut b);
+            kw.saring = false;
+            let tanpa = score(&nama, i % 2 == 0, &kw, true, &mut b);
+            assert_eq!(dengan, tanpa, "nama {nama:?}, kata {kata:?}");
+            cocok += usize::from(matches!(dengan, Some((MatchGroup::Mirip, _))));
+        }
+        assert!(cocok > 1000, "data acak harus menghasilkan cukup banyak nama mirip: {cocok}");
+    }
 }

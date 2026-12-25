@@ -721,6 +721,8 @@ fn opsi_inti(o: &SearchOptsDto) -> SearchOpts {
 fn dto_hit(roots: &[(String, Arc<Tree>)], h: &Hit, ctx: &ProtectCtx) -> HitDto {
     HitDto {
         protected: is_protected(&h.path, ctx),
+        unreadable: roots[h.tree_idx].1.node(h.id).unreadable,
+        tidak_lengkap: roots[h.tree_idx].1.tak_lengkap(h.id),
         root: roots[h.tree_idx].0.clone(),
         id: h.id.0,
         path: teks(&h.path),
@@ -739,22 +741,26 @@ fn dto_hit(roots: &[(String, Arc<Tree>)], h: &Hit, ctx: &ProtectCtx) -> HitDto {
     }
 }
 
-/// Cari nama (kelompok 1 dan 2). Hasil dihalaman; `id` naik tiap panggilan supaya hasil lama bisa dibedakan.
+/// Cari nama (kelompok 1 dan 2). Hasil dihalaman; `id` naik tiap panggilan supaya hasil lama bisa dibedakan, `hasil` sama
+/// untuk halaman yang berasal dari satu pencarian. Pencarian berikutnya membatalkan yang masih berjalan ("digantikan").
 pub fn search(st: &St, kw: &str, opts: SearchOptsDto, offset: Option<usize>, limit: Option<usize>) -> Result<SearchResultDto, AppError> {
     let id = st.id_baru();
     let pohon = st.pohon_terluar();
-    let refs: Vec<&Tree> = pohon.iter().map(|(_, t)| &**t).collect();
-    let hits = lega_core::search::search_names(&refs, kw, &opsi_inti(&opts));
-    let hitung = |g: MatchGroup| hits.iter().filter(|h| h.group == g).count();
-    let per_kelompok = PerKelompokDto { nama: hitung(MatchGroup::Nama), mirip: hitung(MatchGroup::Mirip), arsip: hitung(MatchGroup::Arsip) };
+    let (nomor, hasil) = st
+        .cari
+        .ambil(&pohon, kw, &opsi_inti(&opts))
+        .ok_or_else(|| AppError::new("digantikan", "Pencarian digantikan oleh pencarian baru"))?;
+    let [nama, mirip] = hasil.per_kelompok;
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(HIT_BAWAAN).clamp(1, HIT_MAKS);
+    let refs: Vec<&Tree> = pohon.iter().map(|(_, t)| &**t).collect();
     Ok(SearchResultDto {
         id,
-        total: hits.len(),
-        per_kelompok,
+        hasil: nomor,
+        total: hasil.len(),
+        per_kelompok: PerKelompokDto { nama, mirip, arsip: 0 },
         offset,
-        hits: hits.iter().skip(offset).take(limit).map(|h| dto_hit(&pohon, h, &st.protect)).collect(),
+        hits: hasil.halaman(&refs, offset, limit).iter().map(|h| dto_hit(&pohon, h, &st.protect)).collect(),
     })
 }
 
@@ -884,17 +890,21 @@ pub fn move_items(st: &St, paths: &[String], dest: DestDto) -> Result<OpReportDt
     let gerbang = GerbangProgres::standar();
     let em = st.em.clone();
     _kunci.mulai_ubah(targets.iter().map(|t| t.path.clone()).chain(std::iter::once(dir.clone())).collect());
+    let item = std::cell::Cell::new((0u64, 0u64));
     let rep = st.berkas.move_items(
         targets,
         &d,
         &st.protect,
         &j,
+        // `selesai` dan `total` dalam byte; `item_*` menghitung item.
         &|selesai, total| {
             // Panggilan akhir (selesai == total) selalu dikirim supaya UI tidak berhenti di 90%.
             if selesai >= total || gerbang.boleh() {
-                em.emit(MOVE_PROGRESS, json!({ "selesai": selesai, "total": total }));
+                let (item_selesai, item_total) = item.get();
+                em.emit(MOVE_PROGRESS, json!({ "selesai": selesai, "total": total, "item_selesai": item_selesai, "item_total": item_total }));
             }
         },
+        &|selesai, total| item.set((selesai, total)),
         &batal,
     )?;
     let ada_pindah = !rep.done.is_empty();

@@ -5,7 +5,7 @@
  *   ?layar=rapikan              buka Rapikan dengan kata kunci contoh
  *   &kw=...                     kata kunci lain ("" = belum mengetik)
  *   &rapikan=mencari|gagal|kosong|banyak|terpotong|arsip|memeriksa|batal|pratinjau|arsipdibuka
- *   &rapikan=dialog|salin|ruang|tidaktahu|blokir|progres|ringkasan
+ *   &rapikan=dialog|salin|ruang|tidaktahu|blokir|progres|ringkasan|adafolder
  */
 import { emit } from "@tauri-apps/api/event";
 import { normalisasi, rentangCocok } from "../lib/cocok";
@@ -21,7 +21,7 @@ const nama = (p: string) => p.slice(p.lastIndexOf("\\") + 1);
 let id = 500;
 
 function item(path: string, size: number, o: Partial<Hit> = {}): Hit {
-  return { root: `${path.slice(0, 2)}\\`, id: ++id, path, is_dir: false, size: Math.round(size * MB), group: "nama", score: 1, archive_hits: 0, archive_note: null, relevant: (o.group ?? "nama") === "nama", protected: false, ...o };
+  return { root: `${path.slice(0, 2)}\\`, id: ++id, path, is_dir: false, size: Math.round(size * MB), group: "nama", score: 1, archive_hits: 0, archive_note: null, relevant: (o.group ?? "nama") === "nama", protected: false, unreadable: false, tidak_lengkap: false, ...o };
 }
 
 const DASAR: Hit[] = [
@@ -49,6 +49,9 @@ const ARSIP: Hit[] = [
 
 const banyak = (n: number): Hit[] => Array.from({ length: n }, (_, i) => item(`C:\\Contoh\\Data ${Math.floor(i / 100)}\\zeta ${String(i).padStart(5, "0")}.txt`, 0.1));
 
+/** Item itu sendiri atau folder yang memuatnya sudah dipindahkan. */
+const ikutPergi = (pergi: Set<string>, path: string) => pergi.has(path) || [...pergi].some((p) => path.startsWith(`${p}\\`));
+
 export function mockRapikan(cara: string | null) {
   let pindah: { op: number; paths: string[] }[] = [];
   let batalArsip = false;
@@ -64,7 +67,7 @@ export function mockRapikan(cara: string | null) {
     if (!cocok) return [];
     const pergi = hilang();
     return data
-      .filter((h) => !pergi.has(h.path))
+      .filter((h) => !ikutPergi(pergi, h.path))
       .filter((h) => (o.fuzzy || h.group !== "mirip") && (o.kind === "semua" || (o.kind === "folder") === h.is_dir))
       .filter((h) => !o.drives || o.drives.includes(h.root))
       .sort((a, b) => a.group.localeCompare(b.group) * -1 || b.score - a.score || a.path.localeCompare(b.path));
@@ -74,7 +77,7 @@ export function mockRapikan(cara: string | null) {
     const dir = dest.jenis === "ada" ? dest.path : `${dest.induk.replace(/\\+$/, "")}\\${dest.nama}`;
     const salahNama = dest.jenis === "baru" ? cekNamaFolder(dest.nama) : null;
     const blocked = salahNama ?? (cara === "blokir" ? "Folder tujuan tidak ditemukan" : paths.some((p) => dir.toLowerCase().startsWith(`${p.toLowerCase()}\\`)) ? "Folder tujuan berada di dalam item yang dipindahkan" : null);
-    const kosong = { dest_dir: dir, instant: 0, copy: 0, copy_bytes: 0, est_secs: 0, space_ok: null, blocked };
+    const kosong = { dest_dir: dir, instant: 0, copy: 0, copy_bytes: 0, est_secs: 0, space_ok: null, blocked, dest_exists: dest.jenis === "ada" || cara === "adafolder" };
     if (blocked) return kosong;
     const perlu = paths.filter((p) => p.slice(0, p.lastIndexOf("\\")).toLowerCase() !== dir.toLowerCase());
     const antarDrive = cara === "salin" || cara === "ruang" || cara === "tidaktahu";
@@ -87,10 +90,19 @@ export function mockRapikan(cara: string | null) {
   async function pindahkan(paths: string[]): Promise<OpReport> {
     if (paths.some((p) => data.find((h) => h.path === p)?.protected)) throw galat("terlindungi", "Area terlindungi tidak bisa dihapus atau dipindahkan. Tidak ada yang diubah.");
     batalPindah = false;
+    const ukuran = (p: string) => data.find((h) => h.path === p)?.size ?? 0;
+    const total = paths.reduce((n, p) => n + ukuran(p), 0);
+    let byte = 0;
     let i = 0;
     for (; i < paths.length && !batalPindah; i++) {
-      await tidur(cara === "progres" ? 600_000 : Math.min(150, 2000 / paths.length));
-      void emit("move://progress", { selesai: i + 1, total: paths.length });
+      // "progres" berhenti di tengah item pertama supaya dialognya bisa dilihat.
+      if (cara === "progres") {
+        void emit("move://progress", { selesai: Math.floor(total / 2), total, item_selesai: 0, item_total: paths.length });
+        await tidur(600_000);
+      }
+      await tidur(Math.min(150, 2000 / paths.length));
+      byte += ukuran(paths[i]);
+      void emit("move://progress", { selesai: byte, total, item_selesai: i + 1, item_total: paths.length });
     }
     const gagal = cara === "ringkasan" ? paths.slice(1, 2) : [];
     const sisa = cara === "ringkasan" ? paths.slice(-1) : paths.slice(i);
@@ -117,13 +129,13 @@ export function mockRapikan(cara: string | null) {
           if (cara === "gagal") throw galat("gagal", "Pencarian tidak bisa dijalankan.");
           const hits = cari(String(a.kw), a.opts as SearchOpts);
           const offset = Number(a.offset ?? 0);
-          return { id: ++id, total: hits.length, per_kelompok: { nama: 0, mirip: 0, arsip: 0 }, offset, hits: hits.slice(offset, offset + Math.min(Number(a.limit ?? 500), 2000)) };
+          return { id: ++id, hasil: nomor + 1, total: hits.length, per_kelompok: { nama: 0, mirip: 0, arsip: 0 }, offset, hits: hits.slice(offset, offset + Math.min(Number(a.limit ?? 500), 2000)) };
         }
         case "start_archive_search": {
           const n = ++id;
           batalArsip = false;
           const pergi = hilang();
-          const hits = cari(String(a.kw), a.opts as SearchOpts).length ? ARSIP.filter((h) => !pergi.has(h.path)) : [];
+          const hits = cari(String(a.kw), a.opts as SearchOpts).length ? ARSIP.filter((h) => !ikutPergi(pergi, h.path)) : [];
           void (async () => {
             for (let i = 1; i <= 12 && !batalArsip; i++) {
               await tidur(cara === "memeriksa" ? 200 : 40);

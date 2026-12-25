@@ -11,6 +11,7 @@ pub mod sistem;
 pub mod skema;
 pub mod terakhir;
 mod urutan;
+mod cache_cari;
 
 #[cfg(test)]
 mod tests;

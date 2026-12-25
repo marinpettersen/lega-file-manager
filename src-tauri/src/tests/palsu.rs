@@ -196,11 +196,12 @@ impl Berkas for BerkasPalsu {
         ctx: &ProtectCtx,
         j: &Journal,
         on_progress: &dyn Fn(u64, u64),
+        on_item: &dyn Fn(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<OpReport, OpError> {
         self.catat("pindah", &t);
         if self.pindah_nyata.load(Ordering::SeqCst) {
-            return lega_core::ops::movefs::move_items(t, dest, ctx, j, MoveOpts::default(), on_progress, cancel);
+            return lega_core::ops::movefs::move_items_berhitung(t, dest, ctx, j, MoveOpts::default(), on_progress, on_item, cancel);
         }
         for (a, b) in self.progres_palsu.lock().unwrap().clone() {
             on_progress(a, b);

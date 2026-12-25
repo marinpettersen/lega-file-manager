@@ -2,6 +2,20 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 18: putaran perbaikan 1 (satuan progres, batas hasil, kecepatan cari, tata letak)
+- **Apa dan kenapa** (R-4, R-12, R-19, R-20, R-21, R-23, R-26, R-27, R-33, R-35, R-36, R-37, R-U2, R-U4 sampai R-U7):
+  - **Progres pindah** menulis byte sebagai "1 item" dari jumlah byte. Kini "419 MB dari 840 MB · 49%" plus jumlah item (`move_items_berhitung`, `item_selesai`, `item_total`).
+  - **Batas 20.000:** pemberitahuan lama salah (isi folder yang tercentang ikut pindah walau di luar daftar). Layar dan dialog kini mengatakannya, dengan jumlah totalnya.
+  - **Cari:** satu pencarian per kata kunci, opsi, dan isi pohon; halaman dilayani dari cache (`cache_cari.rs`, 2 entri, dilepas bila pohon berubah); pencarian baru membatalkan yang lama; urutan memakai perbandingan leluhur (tanpa menyusun path) dan saringan huruf sebelum skor mirip. Hasil R-19/R-20 sama.
+  - Tombol "Buka" tetap terlihat (hanya pratinjau yang digulir); sebab "Ikut folder X" terbaca (nama folder yang dipendekkan); dialog menyebut hasil yang ikut di dalam folder; folder baru yang sudah ada dinyatakan; nama folder dihitung dalam satuan UTF-16; alasan ruang menyebut langkah berikutnya; folder tak terbaca "Tidak tersedia" atau "≥" (R-U5).
+  - Urungkan menampilkan keadaan sibuk, lalu galat riwayat dan "Pindai ulang" bila ada. Pindah yang gagal seluruhnya memuat ulang daftar dan menunjuk Riwayat. Pencarian yang terus berubah tidak lagi menampilkan daftar sebagian. Hit arsip cakupan lama dibuang.
+  - Fokus kembali ke kata kunci sesudah "Selesai"/"Urungkan"; wilayah status selalu terpasang; Enter di nama folder; path tujuan dipendekkan di tengah; judul seukuran layar lain; kontrol satu baris di 960x600.
+- **Kontrak (tambahan):** `HitDto.unreadable`, `HitDto.tidak_lengkap`, `SearchResultDto.hasil`, `MovePlan.dest_exists`, `move://progress.item_selesai/item_total`; galat baru `digantikan` pada `search`. `selesai`/`total` di `move://progress` adalah byte (sejak awal).
+- **Ukuran** (release, 1.000.101 node sintetis, `cargo test -p lega-core --release --test cari_bench -- --ignored --nocapture`): sebelum, satu panggilan `a` 4.003 ms, `laporan` 527 ms, dan diulang tiap halaman. Sesudah, halaman pertama `a` 362 ms, `laporan` 270 ms, halaman berikutnya 1 ms. Lewat perintah (`cargo test -p lega --release r19_ru7_ukur -- --ignored --nocapture`): halaman pertama 329 ms dan 225 ms, berikutnya 3 ms.
+- **Verifikasi:** `npm test` (368), `npm run build`, `cargo test -p lega-core` (326, 5 diabaikan), `cargo test -p lega` (131, 2 diabaikan), clippy `-D warnings`. Edge headless dengan mock, dua tema, 1200x800 dan 960x600, konsol tanpa galat; jalan Tab dengan tombol nyata (CDP) di dua tema: tidak ada fokus tanpa cincin atau di luar layar, Esc dan "Selesai" mengembalikan fokus. Aplikasi Tauri nyata tidak dijalankan.
+- **Bukti gagal:** 17 test layar baru gagal sebelum perbaikan; test `movefs` baru tidak terkompilasi. Mutasi yang tertangkap: tanpa penjaga galat awal, tanpa cache, tanpa pembatalan.
+- **Checklist UI (R-U8):** tanpa amber, warna literal, atau unsur hias. *NN/g:* status (progres byte, "Mengurungkan…"), pemulihan (langkah berikutnya, "Pindai ulang"), pencegahan salah paham (batas hasil, isi folder ikut). *Laws of UX:* kontrol satu baris, aksi pratinjau di tempat tetap. *unslop:* kalimat polos.
+
 ## 2026-12-25 — Tugas 18: layar Rapikan dan dialog pindah
 - **Apa** (R-12, R-19 sampai R-27, R-33, R-34, R-36 sampai R-38, AC-11 sampai AC-15, AC-20, R-U1 sampai R-U7): layar Rapikan (cari lewat kata kunci, kelompok hasil, pemeriksaan arsip dengan progres dan batal, pratinjau dengan sorotan, "Relevan/Bukan") dan dialog pindah (folder baru atau yang sudah ada, "Terakhir dipakai", rencana, progres, ringkasan, "Urungkan").
 - **Keputusan, kenapa:**

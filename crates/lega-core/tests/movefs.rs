@@ -10,7 +10,7 @@ mod common;
 use common::Fixture;
 use lega_core::ops::delete::{undo, undo_with};
 use lega_core::ops::delete::quarantine_in;
-use lega_core::ops::movefs::{Dest, MoveOpts, move_items, plan_move, space_ok, unique_name, unique_name_folder};
+use lega_core::ops::movefs::{Dest, MoveOpts, move_items, move_items_berhitung, plan_move, space_ok, unique_name, unique_name_folder};
 use lega_core::ops::{OpError, SkipReason, Target};
 use lega_core::{Journal, OpKind, OpStatus, ProtectCtx};
 use std::cell::{Cell, RefCell};
@@ -918,4 +918,49 @@ fn ac13_ac14_rapikan_cari_pindah_instan_dan_salin_lalu_urungkan() {
         assert!(!tujuan.join("zeta_notulen.txt").exists() && !tujuan.join("Zeta Proyek").exists(), "{nama}");
         tidak_ada_sementara(&tujuan);
     }
+}
+
+/// Satuan progres pindah: `on_progress` menghitung byte, `on_item` menghitung item.
+#[test]
+fn r27_ac13_progres_pindah_dalam_byte_dan_jumlah_item() {
+    for opts in [BIASA, SALIN] {
+        let u = Uji::new();
+        let (a, b) = (u.fx.file("src/a.bin", 5000), u.fx.file("src/b.bin", 100));
+        let dest = u.fx.dir("tujuan");
+        let j = u.journal();
+        let (byte, item) = (std::cell::RefCell::new(Vec::new()), std::cell::RefCell::new(Vec::new()));
+        move_items_berhitung(
+            vec![target(&a), target(&b)], &Dest::Existing(dest), &ctx_bebas(), &j, opts,
+            &|s, t| byte.borrow_mut().push((s, t)),
+            &|s, t| item.borrow_mut().push((s, t)),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(byte.borrow().last(), Some(&(5100, 5100)), "byte, bukan jumlah item");
+        assert_eq!(*item.borrow(), vec![(0, 2), (1, 2), (2, 2)]);
+    }
+}
+
+#[test]
+fn r23_folder_baru_yang_sudah_ada_dinyatakan_di_rencana() {
+    let u = Uji::new();
+    let a = u.fx.file("src/a.txt", 4);
+    let induk = u.fx.dir("induk");
+    u.fx.dir("induk/sudah");
+    let rencana = |d: &Dest| plan_move(&[target(&a)], d, &ctx_bebas());
+    let baru = |nama: &str| Dest::New { parent: induk.clone(), name: nama.into() };
+    assert!(rencana(&baru("sudah")).dest_exists);
+    assert!(!rencana(&baru("belum")).dest_exists);
+    assert!(rencana(&Dest::Existing(induk.clone())).dest_exists);
+}
+
+#[test]
+fn r23_panjang_nama_folder_dihitung_dalam_satuan_utf16() {
+    let u = Uji::new();
+    let a = u.fx.file("src/a.txt", 4);
+    let induk = u.fx.dir("induk");
+    let rencana = |nama: String| plan_move(&[target(&a)], &Dest::New { parent: induk.clone(), name: nama }, &ctx_bebas()).blocked;
+    // 128 huruf di luar BMP = 256 satuan UTF-16, batas NTFS 255.
+    assert_eq!(rencana("\u{1F4C1}".repeat(128)).as_deref(), Some("Nama folder baru terlalu panjang"));
+    assert_eq!(rencana("\u{1F4C1}".repeat(127)), None);
 }

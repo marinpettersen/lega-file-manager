@@ -30,6 +30,7 @@ pub trait Berkas: Send + Sync {
     /// Ke Recycle Bin (R-28). Daftar drive dibaca segar untuk gerbang kapasitas (R-28a).
     fn recycle(&self, t: Vec<Target>, ctx: &ProtectCtx, j: &Journal) -> Result<OpReport, OpError>;
     fn quarantine(&self, t: Vec<Target>, ctx: &ProtectCtx, j: &Journal, now: i64) -> Result<OpReport, OpError>;
+    #[allow(clippy::too_many_arguments)]
     fn move_items(
         &self,
         t: Vec<Target>,
@@ -37,6 +38,7 @@ pub trait Berkas: Send + Sync {
         ctx: &ProtectCtx,
         j: &Journal,
         on_progress: &dyn Fn(u64, u64),
+        on_item: &dyn Fn(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<OpReport, OpError>;
     /// Kosongkan seluruh Recycle Bin satu drive (R-31a, permanen).
@@ -161,9 +163,10 @@ impl Berkas for BerkasNyata {
         ctx: &ProtectCtx,
         j: &Journal,
         on_progress: &dyn Fn(u64, u64),
+        on_item: &dyn Fn(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<OpReport, OpError> {
-        lega_core::ops::movefs::move_items(t, dest, ctx, j, MoveOpts::default(), on_progress, cancel)
+        lega_core::ops::movefs::move_items_berhitung(t, dest, ctx, j, MoveOpts::default(), on_progress, on_item, cancel)
     }
 
     fn empty_recycle(&self, drive: &Path, j: &Journal) -> Result<HasilKosong, OpError> {

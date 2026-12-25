@@ -57,10 +57,13 @@ export type SearchOpts = { fuzzy: boolean; archives: boolean; drives: string[] |
 export type Hit = {
   root: string; id: number; path: string; is_dir: boolean; size: number; group: "nama" | "mirip" | "arsip";
   score: number; archive_hits: number; archive_note: string | null; relevant: boolean; protected: boolean;
+  /** Folder yang isinya tidak bisa dibaca, dan ukuran yang hanya mencakup bagian terbaca (R-4). */
+  unreadable: boolean; tidak_lengkap: boolean;
 };
-export type SearchResult = { id: number; total: number; per_kelompok: { nama: number; mirip: number; arsip: number }; offset: number; hits: Hit[] };
+/** `hasil` sama untuk halaman dari satu pencarian; berbeda berarti daftarnya dihitung ulang. */
+export type SearchResult = { id: number; hasil: number; total: number; per_kelompok: { nama: number; mirip: number; arsip: number }; offset: number; hits: Hit[] };
 export type Dest = { jenis: "ada"; path: string } | { jenis: "baru"; induk: string; nama: string };
-export type MovePlan = { dest_dir: string; instant: number; copy: number; copy_bytes: number; est_secs: number; space_ok: boolean | null; blocked: string | null };
+export type MovePlan = { dest_dir: string; instant: number; copy: number; copy_bytes: number; est_secs: number; space_ok: boolean | null; blocked: string | null; dest_exists: boolean };
 export type OpItem = { from: string; to: string | null; size: number; ok: boolean; error: string | null; dipulihkan: string | null };
 export type SkipKode = "hilang" | "berubah" | "terlindungi" | "dipakai" | "terlalu_besar" | "gagal";
 export type Skip = { path: string; kode: SkipKode; pesan: string };
@@ -110,6 +113,7 @@ export type Events = {
   "archive://progress": { id: number; selesai: number; total: number };
   "archive://hit": { id: number; hits: Hit[] };
   "archive://done": { id: number; ok: boolean; dibatalkan: boolean; tidak_lengkap: boolean; total: number; pesan: string | null };
-  "move://progress": { selesai: number; total: number };
+  /** `selesai` dan `total` dalam byte; `item_*` menghitung item. */
+  "move://progress": { selesai: number; total: number; item_selesai: number; item_total: number };
   "drives://changed": DriveDto[];
 };

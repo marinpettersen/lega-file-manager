@@ -17,6 +17,8 @@ import type { AppError, Dest, Events, Hit, OpReport, SearchOpts } from "./types"
 export const JEDA_KETIK_MS = 200;
 /** Batas hasil yang dimuat; yang melebihinya dinyatakan di layar dan tidak ikut dipindahkan. */
 export const MAKS_HASIL = 20_000;
+/** Galat pindah yang terjadi sebelum satu file pun disentuh. */
+const DITOLAK_DI_AWAL = new Set(["terlindungi", "operasi_berjalan", "riwayat_tidak_tersedia", "riwayat_tidak_bisa_ditulis", "path_tidak_valid", "path_tidak_dipindai", "path_ambigu", "akar_pindaian", "tidak_berlaku"]);
 const PER_HALAMAN = 2000;
 
 export type Grup = "nama" | "mirip" | "arsip" | "belum" | "tertutup";
@@ -31,6 +33,8 @@ export interface Pilihan {
   /** Yang dipindahkan: relevan dan tidak berada di dalam folder relevan lain. */
   paths: string[];
   bytes: number;
+  /** Ada item yang ukurannya hanya sebagian terbaca, jadi `bytes` adalah batas bawah. */
+  tidakLengkap: boolean;
   /** Path item yang ikut karena berada di dalam folder relevan, ke path foldernya. */
   ikut: Map<string, string>;
 }
@@ -50,10 +54,7 @@ export interface Tujuan {
   path: string | null;
 }
 
-export interface Pindah {
-  selesai: number;
-  total: number;
-}
+export type Pindah = Events["move://progress"];
 
 interface RapikanState {
   kw: string;
@@ -82,6 +83,8 @@ interface RapikanState {
   galatPindah: AppError | null;
   laporan: OpReport | null;
   mengurungkan: boolean;
+  /** Hasil urungkan yang masih perlu dibaca pengguna (ada yang gagal atau perlu dipindai ulang). */
+  hasilUrung: OpReport | null;
   tandai: (paths: string[], nilai: boolean) => void;
   pilihBaris: (kunci: string) => void;
   setTujuan: (t: Partial<Tujuan>) => void;
@@ -113,6 +116,7 @@ const AWAL = {
   galatPindah: null,
   laporan: null,
   mengurungkan: false,
+  hasilUrung: null,
 };
 
 /** Naik tiap pencarian atau isian berubah: jawaban pekerjaan lama dibuang. */
@@ -187,18 +191,20 @@ export async function cariSekarang(): Promise<void> {
   try {
     let hits: Hit[] = [];
     let total = 0;
-    // Jumlah berubah di tengah halaman = pohonnya berganti: mulai dari awal.
     for (let coba = 0; coba < 3; coba++) {
       hits = [];
       let tetap = true;
       let offset = 0;
+      let hasil = 0;
       do {
         const r = await api.search({ kw, opts, offset, limit: PER_HALAMAN });
         if (n !== urut) return;
-        if (offset > 0 && r.total !== total) {
+        // Halaman dari pencarian lain (pohonnya berganti) tidak boleh disambung.
+        if (offset > 0 && r.hasil !== hasil) {
           tetap = false;
           break;
         }
+        hasil = r.hasil;
         total = r.total;
         hits.push(...r.hits);
         offset += r.hits.length;
@@ -206,6 +212,8 @@ export async function cariSekarang(): Promise<void> {
         useRapikan.setState({ dimuat: hits.length, total });
       } while (offset < Math.min(total, MAKS_HASIL));
       if (tetap) break;
+      // Tiga kali berganti: daftar sebagian tidak pernah ditampilkan sebagai lengkap.
+      if (coba === 2) throw { kode: "gagal", pesan: "Hasil pindaian terus berubah. Cari lagi setelah pemindaian selesai." };
     }
     berjalan = false;
     perluUlang = false;
@@ -214,13 +222,15 @@ export async function cariSekarang(): Promise<void> {
       usang: false,
       nama: hits.slice(0, MAKS_HASIL),
       total,
-      ...(periksa ? { arsip: { ...ARSIP_MATI, status: "jalan" as const } } : { arsipHits: [], arsip: ARSIP_MATI }),
+      // Hit arsip milik cakupan sebelumnya tidak ikut ditampilkan atau dihitung.
+      arsipHits: [],
+      arsip: periksa ? { ...ARSIP_MATI, status: "jalan" as const } : ARSIP_MATI,
     });
     if (periksa) await mulaiArsip(kw, opts, n);
   } catch (e) {
     if (n !== urut) return;
     berjalan = false;
-    useRapikan.setState({ fasa: "gagal", galat: toAppError(e).pesan, nama: [], arsipHits: [], arsip: ARSIP_MATI, total: 0 });
+    useRapikan.setState({ fasa: "gagal", galat: toAppError(e).pesan, nama: [], arsipHits: [], arsip: ARSIP_MATI, total: 0, dimuat: 0 });
   }
 }
 
@@ -255,19 +265,28 @@ export const useRapikan = create<RapikanState>((set, get) => ({
     }),
   pilihBaris: (aktif) => set({ aktif }),
   setTujuan: (t) => set((s) => ({ tujuan: { ...s.tujuan, ...t } })),
-  bukaDialog: () => set({ dialog: pilihanRapikan().paths, galatPindah: null, laporan: null }),
-  tutupDialog: () => set({ dialog: null, galatPindah: null, laporan: null }),
+  bukaDialog: () => set({ dialog: pilihanRapikan().paths, galatPindah: null, laporan: null, hasilUrung: null }),
+  tutupDialog: () => set({ dialog: null, galatPindah: null, laporan: null, hasilUrung: null }),
   batalArsip: () => {
     api.cancelArchiveSearch().catch(toastGalat);
   },
   pindahkan: async (paths, dest) => {
     if (get().pindah) return;
-    set({ pindah: { selesai: 0, total: paths.length }, galatPindah: null });
+    set({ pindah: { selesai: 0, total: 0, item_selesai: 0, item_total: paths.length }, galatPindah: null });
     let laporan: OpReport;
     try {
       laporan = await api.moveItems({ paths, dest });
     } catch (e) {
-      set({ pindah: null, galatPindah: toAppError(e) });
+      const galat = toAppError(e);
+      if (DITOLAK_DI_AWAL.has(galat.kode)) {
+        set({ pindah: null, galatPindah: galat });
+        return;
+      }
+      // Gagal di tengah jalan: sebagian mungkin sudah pindah, jadi daftarnya dibaca ulang dari awal.
+      set({ pindah: null, galatPindah: { ...galat, pesan: `${galat.pesan.replace(/[.\s]+$/, "")}. Sebagian file mungkin sudah dipindahkan. Periksa Riwayat.` } });
+      await usePindai.getState().muat();
+      void cariSekarang();
+      await useApp.getState().loadHistoryCount();
       return;
     }
     set({ pindah: null, laporan });
@@ -287,18 +306,19 @@ export const useRapikan = create<RapikanState>((set, get) => ({
   },
   urungkan: async (opId) => {
     if (get().mengurungkan) return;
-    set({ mengurungkan: true, dialog: null, laporan: null });
+    set({ mengurungkan: true, dialog: [], laporan: null, galatPindah: null, hasilUrung: null });
     try {
       const r = await api.undo({ op_id: opId });
-      const kembali = r.done.filter((d) => d.ok).length;
-      const gagal = r.skipped.length + r.done.length - kembali;
-      useApp.getState().pushToast({
-        tone: gagal ? "info" : "success",
-        message: `${kembali.toLocaleString("id-ID")} item dikembalikan`,
-        detail: gagal ? `${gagal.toLocaleString("id-ID")} item tidak bisa dikembalikan. Lihat Riwayat.` : undefined,
-      });
       await usePindai.getState().terapkanLaporan(r);
+      const kembali = r.done.filter((d) => d.ok).length;
+      const perluDibaca = r.skipped.length > 0 || kembali < r.done.length || r.journal_error !== null || r.perlu_pindai_ulang.length > 0;
+      if (perluDibaca) set({ hasilUrung: r });
+      else {
+        set({ dialog: null });
+        useApp.getState().pushToast({ tone: "success", message: `${kembali.toLocaleString("id-ID")} item dikembalikan` });
+      }
     } catch (e) {
+      set({ dialog: null });
       toastGalat(e);
     } finally {
       set({ mengurungkan: false });
@@ -347,6 +367,7 @@ function ringkas({ baris, hits }: { baris: Baris[]; hits: Hit[] }, pilihan: Read
   const ikut = new Map<string, string>();
   const paths: string[] = [];
   let bytes = 0;
+  let tidakLengkap = false;
   for (const h of hits) {
     const kecil = h.path.toLowerCase();
     let induk: string | undefined;
@@ -361,9 +382,10 @@ function ringkas({ baris, hits }: { baris: Baris[]; hits: Hit[] }, pilihan: Read
     else if (relevan(h, pilihan)) {
       paths.push(h.path);
       bytes += h.size;
+      tidakLengkap ||= h.tidak_lengkap;
     }
   }
-  return { baris, hits, paths, bytes, ikut };
+  return { baris, hits, paths, bytes, tidakLengkap, ikut };
 }
 
 let cacheBaris: { nama: Hit[]; arsip: Hit[]; hasil: ReturnType<typeof susunBaris> } | null = null;

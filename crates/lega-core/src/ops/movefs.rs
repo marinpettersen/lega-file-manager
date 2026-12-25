@@ -94,6 +94,8 @@ pub struct MovePlan {
     pub space_ok: Option<bool>,
     /// Alasan (Indonesia) tombol Pindahkan harus nonaktif; `None` = boleh.
     pub blocked: Option<String>,
+    /// Folder tujuan sudah ada: untuk "folder baru", item akan ditambahkan ke folder itu.
+    pub dest_exists: bool,
 }
 
 /// Opsi pindah.
@@ -147,7 +149,7 @@ fn cek_nama_folder(name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("Nama folder baru belum diisi".into());
     }
-    if name.chars().count() > 255 {
+    if name.encode_utf16().count() > 255 {
         return Err("Nama folder baru terlalu panjang".into());
     }
     if let Some(c) = name.chars().find(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (*c as u32) < 32) {
@@ -256,7 +258,8 @@ pub fn plan_move(t: &[Target], dest: &Dest, ctx: &ProtectCtx) -> MovePlan {
     let blocked = blokir(&norm, dest, ctx);
     let ada_item: Vec<Target> = norm.into_iter().filter(|x| !sudah_di_tujuan(x, &dir)).collect();
     let (instant, copy, copy_bytes, space) = if blocked.is_some() { (0, 0, 0, None) } else { hitung(&ada_item, dest, &MoveOpts::default()) };
-    MovePlan { dest_dir: dir, instant, copy, copy_bytes, est_secs: copy_bytes.div_ceil(BYTE_PER_DETIK), space_ok: space, blocked }
+    let dest_exists = fs::metadata(&dir).is_ok_and(|m| m.is_dir());
+    MovePlan { dest_exists, dest_dir: dir, instant, copy, copy_bytes, est_secs: copy_bytes.div_ceil(BYTE_PER_DETIK), space_ok: space, blocked }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -731,6 +734,22 @@ pub fn move_items(
     on_progress: &dyn Fn(u64, u64),
     cancel: &AtomicBool,
 ) -> Result<OpReport, OpError> {
+    move_items_berhitung(t, dest, ctx, j, opts, on_progress, &|_, _| {}, cancel)
+}
+
+/// [`move_items`] yang juga menghitung item. Satuan `on_progress(selesai, total)` adalah **byte**;
+/// `on_item(selesai, total)` menghitung item: sekali dengan 0 sebelum item pertama, lalu tiap item selesai atau gagal.
+#[allow(clippy::too_many_arguments)]
+pub fn move_items_berhitung(
+    t: Vec<Target>,
+    dest: &Dest,
+    ctx: &ProtectCtx,
+    j: &Journal,
+    opts: MoveOpts,
+    on_progress: &dyn Fn(u64, u64),
+    on_item: &dyn Fn(u64, u64),
+    cancel: &AtomicBool,
+) -> Result<OpReport, OpError> {
     let norm = normalize_selection(t);
     let dir = dest.dir();
     if let Some(b) = blokir(&norm, dest, ctx) {
@@ -800,7 +819,13 @@ pub fn move_items(
     let mut hasil: Vec<Result<(), SkipReason>> = Vec::with_capacity(lolos.len());
     let mut catatan: Vec<(PathBuf, SkipReason)> = Vec::new();
     let mut terputus = false;
-    for (x, it) in lolos.iter().zip(items.iter_mut()) {
+    let jumlah = lolos.len() as u64;
+    on_item(0, jumlah);
+    for (nomor, (x, it)) in lolos.iter().zip(items.iter_mut()).enumerate() {
+        // Item sebelumnya sudah beres (berhasil, gagal, atau dilewati lewat `continue`).
+        if nomor > 0 {
+            on_item(nomor as u64, jumlah);
+        }
         if let Err(s) = &siapkan {
             hasil.push(Err(s.clone()));
             continue;
@@ -841,6 +866,7 @@ pub fn move_items(
         let sudah = k.prog.done - sebelum;
         k.prog.tambah(x.size.saturating_sub(sudah));
     }
+    on_item(jumlah, jumlah);
     // Item yang tidak berhasil tidak punya lokasi tujuan: nama rencananya bisa saja dipakai
     // item lain, dan urungkan tidak boleh memindahkan berkas orang lain.
     for (it, r) in items.iter_mut().zip(&hasil) {

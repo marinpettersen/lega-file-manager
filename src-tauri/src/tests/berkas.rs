@@ -427,4 +427,5 @@ fn r5_progres_pindah_selalu_mengirim_panggilan_akhir_walau_dibatasi_100_ms() {
     assert_eq!(p.first().unwrap()["selesai"], 1);
     assert_eq!((p.last().unwrap()["selesai"].as_u64(), p.last().unwrap()["total"].as_u64()), (Some(1), Some(1)), "panggilan akhir (selesai == total) tidak boleh ikut dibuang pembatas");
     assert_eq!(p.len(), 2, "yang di tengah dibatasi: {p:?}");
+    assert!(p.iter().all(|x| x["item_selesai"].is_u64() && x["item_total"].is_u64()), "jumlah item ikut dikirim: {p:?}");
 }

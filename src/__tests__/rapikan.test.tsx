@@ -9,6 +9,7 @@ import { useApp } from "../lib/store";
 import { auditKontras } from "../test/contrast";
 import { arsip, arsipSelesai, hit, jeda, kirim, laporan, MB, pasang, rencana, tb } from "../test/rapikan";
 import { tunda } from "../test/dup";
+import { mockRapikan } from "../dev/rapikan";
 import type { Hit, MovePlan, OpReport } from "../lib/types";
 
 beforeEach(pasang);
@@ -58,7 +59,7 @@ const M = hit("C:\\Contoh\\zetta.pdf", { group: "mirip", score: 0.93 });
 const Z = arsip("C:\\Contoh\\cadangan.zip", { size: 200 * MB, archive_hits: 3 });
 
 describe("keadaan", () => {
-  it("r38_belum_dipindai_meminta_pindai", async () => {
+  it("r19_belum_dipindai_meminta_pindai", async () => {
     tb.scans = [];
     usePindai.setState({ scans: [] });
     await tampil();
@@ -99,7 +100,7 @@ describe("keadaan", () => {
     expect(screen.queryByRole("checkbox", { name: `Relevan: ${B.path}` })).toBeNull();
   });
 
-  it("r38_gagal_dan_kosong_mengatakan_langkah_berikutnya", async () => {
+  it("r19_gagal_dan_kosong_mengatakan_langkah_berikutnya", async () => {
     tb.timpa.search = () => {
       throw { kode: "gagal", pesan: "Pencarian tidak bisa dijalankan." };
     };
@@ -192,7 +193,7 @@ describe("kelompok dan relevansi", () => {
     expect(bilah().textContent).toContain("320 MB");
     expect(kotak(dalam.path)).toBeChecked();
     expect(kotak(dalam.path)).toBeDisabled();
-    expect(daftar().textContent).toContain("ikut folder Zeta Proyek");
+    expect(daftar().textContent).toContain("Ikut folder Zeta Proyek");
     await klik(kotak(folder.path));
     expect(kotak(dalam.path)).toBeEnabled();
     expect(terpilih()).toEqual([dalam.path, zip.path]);
@@ -431,7 +432,7 @@ describe("dialog pindah", () => {
     await klik(screen.getByRole("dialog"));
     expect(tb.dipanggil("move_items")).toEqual([{ paths: [A.path, B.path], dest: { jenis: "baru", induk: "D:\\Induk", nama: "zeta" } }]);
     expect(within(dialog()).queryByRole("button", { name: /^Pindahkan/ })).toBeNull();
-    await kirim("move://progress", { selesai: 1, total: 2 });
+    await kirim("move://progress", { selesai: 1, total: 2, item_selesai: 1, item_total: 2 });
     expect(within(dialog()).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
     expect(dialog().textContent).toContain("1 dari 2 item");
     fireEvent.keyDown(dialog(), { key: "Escape" });
@@ -553,6 +554,217 @@ describe("keyboard dan kontras", () => {
     await klik(pindahkan());
     await pilihInduk();
     expect(auditKontras(document.body)).toEqual([]);
+  });
+});
+
+describe("putaran perbaikan 1", () => {
+  const teksLayar = () => screen.getByRole("region", { name: "Rapikan" }).textContent!;
+  const siapDialog = async (hits: Hit[] = [A, B]) => {
+    await cari(hits);
+    await klik(pindahkan());
+    await pilihInduk();
+  };
+  const utama = () => within(dialog()).getByRole("button", { name: /^Pindahkan \d/ });
+
+  it("r27_progres_pindah_ditulis_dalam_ukuran_persen_dan_jumlah_item", async () => {
+    tb.timpa.move_items = () => tunda<OpReport>().janji;
+    await siapDialog();
+    await klik(utama());
+    await kirim("move://progress", { selesai: 420 * MB, total: 840 * MB, item_selesai: 1, item_total: 2 });
+    const t = dialog().textContent!;
+    expect(t).toContain("420 MB dari 840 MB");
+    expect(t).toContain("50%");
+    expect(t).toContain("1 dari 2 item");
+    expect(t).not.toContain(`${420 * MB}`);
+    expect(within(dialog()).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+  });
+
+  it("r26_batas_20000_menyebut_bahwa_isi_folder_tercentang_ikut_pindah", async () => {
+    await cari(Array.from({ length: 20_500 }, (_, i) => hit(`C:\\Contoh\\zeta ${i}.txt`)));
+    await jeda(100);
+    const kalimat = /Yang dipindahkan hanya yang tercentang di daftar, beserta isi folder yang tercentang/;
+    expect(teksLayar()).toContain("Menampilkan 20.000 dari 20.500 hasil");
+    expect(teksLayar()).toMatch(kalimat);
+    await klik(pindahkan());
+    await jeda();
+    expect(dialog().textContent).toContain("20.000 dari 20.500 hasil");
+    expect(dialog().textContent).toMatch(kalimat);
+  }, 60_000);
+
+  it("ru7_halaman_dari_pencarian_berbeda_diulang_dan_tidak_pernah_tampil_sebagian", async () => {
+    const banyak = Array.from({ length: 2500 }, (_, i) => hit(`C:\\Contoh\\zeta ${i}.txt`));
+    let nomor = 0;
+    // Jumlahnya sama, tetapi tiap halaman berasal dari pencarian lain.
+    tb.timpa.search = (a) => ({ id: ++nomor, hasil: nomor, total: banyak.length, per_kelompok: {}, offset: a.offset, hits: banyak.slice(Number(a.offset), Number(a.offset) + 2000) });
+    await tampil();
+    await ketik("zeta");
+    await jeda(60);
+    expect(tb.dipanggil("search")).toHaveLength(6);
+    expect(terpilih()).toEqual([]);
+    expect(screen.getByText(/Hasil pindaian terus berubah/)).toBeInTheDocument();
+    expect(screen.queryByRole("contentinfo")?.textContent ?? "").not.toContain("item relevan");
+  });
+
+  it("r21_pemeriksaan_arsip_kedua_tidak_menyisakan_hasil_cakupan_lama", async () => {
+    await cari([A]);
+    await klik(screen.getByRole("switch", { name: /Periksa isi arsip/ }));
+    await jeda();
+    await arsipSelesai([Z]);
+    await klik(kotak(Z.path));
+    expect(terpilih()).toContain(Z.path);
+    await act(async () => setOpsiRapikan({ fuzzy: false }));
+    await jeda();
+    expect(screen.queryByRole("checkbox", { name: `Relevan: ${Z.path}` })).toBeNull();
+    expect(terpilih()).toEqual([A.path]);
+  });
+
+  it("ru5_r4_folder_tak_terbaca_tidak_ditulis_0_b_atau_ukuran_utuh", async () => {
+    const buta = hit("C:\\Contoh\\zeta tertutup", { is_dir: true, size: 0, unreadable: true, tidak_lengkap: true });
+    const sebagian = hit("C:\\Contoh\\zeta sebagian", { is_dir: true, size: 5 * MB, tidak_lengkap: true });
+    await cari([buta, sebagian]);
+    expect(daftar().textContent).toContain("Tidak tersedia");
+    expect(daftar().textContent).toContain("≥ 5 MB");
+    expect(daftar().textContent).not.toContain("0 B");
+    expect(bilah().textContent).toContain("≥ 5 MB");
+    await klik(within(daftar()).getByText("Tidak tersedia"));
+    expect(panel().textContent).toContain("Tidak tersedia");
+    expect(panel().textContent).not.toContain("0 B");
+    await klik(pindahkan());
+    expect(dialog().textContent).toMatch(/Ukuran\s*≥ 5 MB/);
+  });
+
+  it("r23_folder_baru_yang_sudah_ada_dinyatakan", async () => {
+    tb.timpa.plan_move = () => rencana({ instant: 2, dest_exists: true });
+    await siapDialog();
+    expect(dialog().textContent).toContain("Folder “zeta” sudah ada. Item akan ditambahkan ke folder itu");
+    expect(utama()).toBeEnabled();
+  });
+
+  it("r26_dialog_menyebut_hasil_yang_ikut_di_dalam_folder_termasuk_yang_bukan", async () => {
+    const folder = hit("C:\\Contoh\\Zeta Proyek", { is_dir: true });
+    const [c1, c2] = ["satu", "dua"].map((n) => hit(`C:\\Contoh\\Zeta Proyek\\zeta ${n}.txt`));
+    tb.nama = () => [folder, c1, c2];
+    await tampil();
+    await ketik("zeta");
+    await act(async () => useRapikan.getState().tandai([c1.path], false));
+    await klik(pindahkan());
+    expect(dialog().textContent).toContain("2 hasil ikut di dalam folder yang dipindahkan, termasuk 1 yang ditandai Bukan");
+  });
+
+  it.each([
+    [{ space_ok: false, copy: 2 }, "kosongkan ruang di sana, pilih tujuan di drive lain, atau tandai lebih sedikit item"],
+    [{ space_ok: null, copy: 2 }, "Periksa drive tujuan masih tersambung, atau pilih tujuan lain"],
+  ] as [Partial<MovePlan>, string][])("r26_alasan_ruang_%o_menyebut_langkah_berikutnya", async (p, langkah) => {
+    tb.timpa.plan_move = () => rencana(p);
+    await siapDialog();
+    expect(dialog().textContent).toContain(langkah);
+  });
+
+  it("ru6_enter_di_nama_folder_menjalankan_tombol_utama_bila_aktif", async () => {
+    tb.timpa.move_items = () => tunda<OpReport>().janji;
+    await siapDialog();
+    const nama = () => within(dialog()).getByRole("textbox", { name: "Nama folder baru" });
+    await act(async () => void fireEvent.change(nama(), { target: { value: "nul" } }));
+    await act(async () => void fireEvent.keyDown(nama(), { key: "Enter" }));
+    expect(tb.dipanggil("move_items")).toHaveLength(0);
+    await act(async () => void fireEvent.change(nama(), { target: { value: "lain" } }));
+    await jeda(260);
+    await act(async () => void fireEvent.keyDown(nama(), { key: "Enter", repeat: true }));
+    expect(tb.dipanggil("move_items")).toHaveLength(0);
+    await act(async () => void fireEvent.keyDown(nama(), { key: "Enter" }));
+    expect(tb.dipanggil("move_items")).toHaveLength(1);
+  });
+
+  it("ru2_path_tujuan_di_bilah_bawah_dipendekkan_di_tengah", async () => {
+    await cari([A]);
+    const panjang = "D:\\Arsip kerja sintetis\\Tahun berjalan\\Kegiatan lapangan\\Hasil akhir";
+    await act(async () => useRapikan.getState().setTujuan({ jenis: "ada", path: panjang }));
+    const b = within(bilah()).getByRole("button", { name: /^Pindahkan ke:/ });
+    expect(b.textContent).toContain("…");
+    expect(b.textContent).toContain("Hasil akhir");
+    expect(b).toHaveAttribute("title", panjang);
+  });
+
+  it("ru4_fokus_sesudah_selesai_tidak_jatuh_ke_body", async () => {
+    await siapDialog();
+    tb.nama = () => [];
+    pindahkan().focus();
+    await klik(utama());
+    await jeda(60);
+    await klik(within(dialog()).getByRole("button", { name: "Selesai" }));
+    await jeda(60);
+    expect(document.activeElement).toBe(isian());
+  });
+
+  it("ru4_jumlah_hasil_dan_tidak_ada_hasil_diumumkan_di_wilayah_yang_sudah_terpasang", async () => {
+    tb.nama = (kw) => (kw === "zeta" ? [A, B] : []);
+    await tampil();
+    const sebelum = screen.getAllByRole("status");
+    const memuat = (t: string) => sebelum.some((n) => n.isConnected && n.textContent!.includes(t));
+    await ketik("zeta");
+    expect(memuat("2 hasil, 2 ditandai relevan")).toBe(true);
+    await ketik("kosong");
+    expect(memuat("Tidak ada yang cocok dengan “kosong”")).toBe(true);
+  });
+
+  it("r35_urungkan_tampak_sibuk_lalu_menulis_galat_riwayat_dan_menawarkan_pindai_ulang", async () => {
+    const jalan = tunda<OpReport>();
+    tb.timpa.undo = () => jalan.janji;
+    await siapDialog();
+    await klik(utama());
+    await jeda(60);
+    await klik(within(dialog()).getByRole("button", { name: "Urungkan" }));
+    expect(dialog().textContent).toContain("Mengurungkan");
+    expect(within(dialog()).getByRole("progressbar")).toBeInTheDocument();
+    await act(async () => jalan.selesai(laporan([A.path], { journal_error: "Riwayat tidak bisa ditulis", perlu_pindai_ulang: ["C:\\"] })));
+    await jeda(60);
+    expect(dialog().textContent).toContain("1 item dikembalikan");
+    expect(dialog().textContent).toContain("Riwayat tidak bisa ditulis");
+    await klik(within(dialog()).getByRole("button", { name: "Pindai ulang C:" }));
+    expect(useApp.getState().scanRequest?.path).toBe("C:\\");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("r33_pindah_yang_gagal_seluruhnya_memuat_ulang_daftar_dan_menunjuk_riwayat", async () => {
+    tb.timpa.move_items = () => {
+      throw { kode: "gagal", pesan: "Perintah berhenti tak terduga." };
+    };
+    await siapDialog();
+    const [muat, cariSebelum] = [tb.dipanggil("list_scans").length, tb.dipanggil("search").length];
+    await klik(utama());
+    await jeda(80);
+    expect(tb.dipanggil("list_scans").length).toBeGreaterThan(muat);
+    expect(tb.dipanggil("search").length).toBeGreaterThan(cariSebelum);
+    expect(dialog().textContent).toContain("Sebagian file mungkin sudah dipindahkan. Periksa Riwayat");
+  });
+
+  it("r12_penolakan_sebelum_apa_pun_diubah_tidak_menyebut_sebagian_dipindahkan", async () => {
+    tb.timpa.move_items = () => {
+      throw { kode: "terlindungi", pesan: "Area terlindungi tidak bisa dihapus atau dipindahkan. Tidak ada yang diubah." };
+    };
+    await siapDialog();
+    await klik(utama());
+    await jeda(80);
+    expect(dialog().textContent).not.toContain("Sebagian file mungkin");
+  });
+
+  it("r36_r37_tombol_buka_di_luar_daerah_gulir_dan_teks_folder_apa_adanya", async () => {
+    await cari([hit("C:\\Contoh\\Zeta Proyek", { is_dir: true, size: 300 * MB })]);
+    await klik(within(daftar()).getByText("300 MB"));
+    for (let n: HTMLElement | null = within(panel()).getByRole("button", { name: "Buka" }); n && n !== panel().parentElement; n = n.parentElement) {
+      expect(n.className).not.toContain("overflow-auto");
+    }
+    expect(panel().textContent).toContain("Antar drive, tautan dan file yang hanya tersimpan online tetap di tempat asal");
+    expect(panel().textContent).not.toContain("Seluruh isinya");
+  });
+
+  it("r27_mock_ikut_membuang_isi_folder_yang_dipindahkan", async () => {
+    const m = mockRapikan(null);
+    const cariMock = async () => ((await m.tangani("search", { kw: "zeta", opts: { fuzzy: true, kind: "semua", drives: null } })) as { hits: Hit[] }).hits.map((h) => h.path);
+    const folder = (await cariMock()).find((p) => p.endsWith("Proyek Zeta"))!;
+    expect((await cariMock()).some((p) => p.startsWith(`${folder}\\`))).toBe(true);
+    await m.tangani("move_items", { paths: [folder], dest: { jenis: "ada", path: "D:\\Contoh" } });
+    expect((await cariMock()).filter((p) => p === folder || p.startsWith(`${folder}\\`))).toEqual([]);
   });
 });
 

@@ -208,6 +208,10 @@ pub struct HitDto {
     pub relevant: bool,
     /// Area terlindungi (R-12): `plan_move` dan `move_items` menolaknya, jadi UI tidak boleh menawarkannya.
     pub protected: bool,
+    /// Folder yang isinya tidak bisa dibaca: ukurannya tidak diketahui (R-4, R-U5).
+    pub unreadable: bool,
+    /// Ukurannya hanya mencakup bagian yang terbaca (R-4).
+    pub tidak_lengkap: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -221,6 +225,8 @@ pub struct PerKelompokDto {
 pub struct SearchResultDto {
     /// Naik tiap pencarian: hasil dengan id lebih kecil dari yang sudah tampil adalah hasil lama.
     pub id: u64,
+    /// Sama untuk semua halaman dari satu pencarian; berbeda berarti daftarnya dihitung ulang.
+    pub hasil: u64,
     pub total: usize,
     pub per_kelompok: PerKelompokDto,
     pub offset: usize,

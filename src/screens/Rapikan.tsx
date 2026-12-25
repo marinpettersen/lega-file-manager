@@ -16,15 +16,24 @@ import { GridCell, VirtualList } from "../components/VirtualList";
 import { api, toAppError } from "../lib/api";
 import { pendekkan } from "../lib/bedaPath";
 import { rentangCocok } from "../lib/cocok";
-import { formatBytes, formatCount, formatWaktu, karakter, midTruncate } from "../lib/format";
+import { formatCount, formatWaktu, karakter, midTruncate } from "../lib/format";
 import { ROW_TWO_LINES } from "../lib/layout";
 import { driveRoot, namaDanFolder } from "../lib/path";
 import { cariSekarang, pilihanRapikan, relevan, setKataKunci, setOpsiRapikan, useRapikan, MAKS_HASIL, type Baris, type Grup, type Pilihan } from "../lib/rapikan";
 import { usePindai } from "../lib/scan";
 import { useApp, useSelectedDrive } from "../lib/store";
-import { TERLINDUNGI } from "../treemap/Treemap";
+import { TERLINDUNGI, ukuranTeks } from "../treemap/Treemap";
 import type { Hit, SearchOpts } from "../lib/types";
 import { labelTujuan, MoveDialog } from "./MoveDialog";
+
+/** Apa yang terjadi pada hasil di luar batas muat (dipakai di layar dan di dialog pindah). */
+export function CatatanBatas({ total }: { total: number }) {
+  return (
+    <>
+      Menampilkan <Num>{formatCount(MAKS_HASIL)}</Num> dari <Num>{formatCount(total)}</Num> hasil. Yang dipindahkan hanya yang tercentang di daftar, beserta isi folder yang tercentang, termasuk hasil yang tidak ditampilkan.
+    </>
+  );
+}
 
 const KOLOM = "40px minmax(0,1fr) auto";
 const EKOR = 12;
@@ -117,7 +126,7 @@ function BarisItem({ h, grup, p, kw, folder }: { h: Hit; grup: Grup; p: Pilihan;
   const sebab = h.protected
     ? "Area terlindungi"
     : induk !== undefined
-      ? `Otomatis ikut folder ${namaDanFolder(induk).nama}`
+      ? `Ikut folder ${midTruncate(namaDanFolder(induk).nama, 14)}`
       : grup !== "tertutup" && h.archive_note !== null
         ? h.archive_note === "Tidak bisa dibuka"
           ? "Tidak bisa dibuka: mungkin dipakai aplikasi lain"
@@ -138,12 +147,16 @@ function BarisItem({ h, grup, p, kw, folder }: { h: Hit; grup: Grup; p: Pilihan;
         <Ikon aria-hidden="true" size={16} className="shrink-0 text-sec" />
         <span className="min-w-0">
           <NamaSorot nama={nama} kw={kw} />
-          <span className="block truncate text-meta text-sec" title={h.path}>{sebab ? `${sebab} · ${folder}` : folder}</span>
+          {/* Sebabnya tetap terbaca utuh; yang menyusut foldernya. */}
+          <span className="flex min-w-0 text-meta text-sec" title={h.path}>
+            {sebab ? <span className="max-w-full shrink-0 truncate">{sebab}</span> : null}
+            <span className="truncate whitespace-pre!">{sebab ? ` · ${folder}` : folder}</span>
+          </span>
         </span>
       </GridCell>
       <GridCell className="justify-end pr-4">
         <span className="flex flex-col items-end">
-          <Num className="text-small whitespace-nowrap">{formatBytes(h.size)}</Num>
+          <Num className="text-small whitespace-nowrap">{ukuranTeks(h)}</Num>
           {h.archive_hits > 0 ? (
             <span className="text-meta whitespace-nowrap text-sec"><Num>{formatCount(h.archive_hits)}</Num> file cocok</span>
           ) : grup === "mirip" ? (
@@ -222,39 +235,47 @@ function PanelPratinjau({ h, p, kw }: { h: Hit; p: Pilihan; kw: string }) {
   return (
     <>
       <div className="shrink-0">
-        <h2 className="text-panel font-semibold break-words text-text">{nama}</h2>
-        <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-meta text-sec">
-          <dt>Lokasi</dt>
-          <dd className="text-text"><TeksPath teks={namaDanFolder(h.path).folder} /></dd>
-          <dt>Ukuran</dt>
-          <dd className="text-text">
-            <Num>{formatBytes(h.size)}</Num>
-            {h.is_dir ? " · Folder" : null}
-          </dd>
+        <h2 className="line-clamp-2 text-panel font-semibold break-words text-text" title={nama}>{nama}</h2>
+        <dl className="mt-1 flex flex-wrap gap-x-3 text-meta text-sec">
+          <div className="flex w-full min-w-0 gap-2">
+            <dt>Lokasi</dt>
+            <dd className="min-w-0 text-text"><TeksPath teks={namaDanFolder(h.path).folder} /></dd>
+          </div>
+          <div className="flex gap-2">
+            <dt>Ukuran</dt>
+            <dd className="text-text">
+              <Num>{ukuranTeks(h)}</Num>
+              {h.is_dir ? " · Folder" : null}
+            </dd>
+          </div>
           {h.is_dir ? null : (
-            <>
+            <div className="flex gap-2">
               <dt>Diubah</dt>
               <dd className="text-text"><Num>{formatWaktu(mtime)}</Num></dd>
-            </>
+            </div>
           )}
         </dl>
       </div>
-      <div role="radiogroup" aria-label="Relevansi" className="flex shrink-0 flex-wrap items-center gap-4">
+      <div role="radiogroup" aria-label="Relevansi" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1">
         <Radio name={radio} value="ya" checked={ya} disabled={mati} onChange={tandai} label="Relevan" />
         <Radio name={radio} value="bukan" checked={!ya} disabled={mati} onChange={tandai} label="Bukan" />
         {mati ? <span className="text-meta text-sec">{h.protected ? TERLINDUNGI : `Ikut folder ${namaDanFolder(induk!).nama}`}</span> : null}
       </div>
-      {h.archive_note === "Tidak bisa dibuka" ? (
-        <p className="text-small text-sec">Arsip ini mungkin sedang dipakai aplikasi lain. Tutup aplikasinya lalu cari lagi.</p>
-      ) : h.is_dir ? (
-        <p className="text-small text-sec">Folder tidak dipindai ulang untuk pratinjau. Seluruh isinya ikut bila folder ini dipindahkan.</p>
+      {h.archive_note === "Tidak bisa dibuka" || h.is_dir ? (
+        <div className="min-h-0 flex-1 overflow-auto">
+          <p className="text-small text-sec">
+            {h.archive_note === "Tidak bisa dibuka"
+              ? "Arsip ini mungkin sedang dipakai aplikasi lain. Tutup aplikasinya lalu cari lagi."
+              : "Isi folder tidak ditampilkan di sini. Folder dipindahkan beserta isinya. Antar drive, tautan dan file yang hanya tersimpan online tetap di tempat asal."}
+          </p>
+        </div>
       ) : entri !== null ? (
         <>
           <div className="flex shrink-0 items-center gap-2">
             <Button size="sm" onClick={() => setEntri(null)}>Kembali ke isi arsip</Button>
             <span className="min-w-0 truncate text-meta text-sec" title={entri}>{midTruncate(entri, 48)}</span>
           </div>
-          <Preview key={entri} path={h.path} kw={kw} entry={entri} className="min-h-40 flex-1 overflow-hidden rounded-control border border-line" />
+          <Preview key={entri} path={h.path} kw={kw} entry={entri} className="min-h-0 flex-1 overflow-hidden rounded-control border border-line" />
         </>
       ) : (
         <Preview
@@ -262,7 +283,7 @@ function PanelPratinjau({ h, p, kw }: { h: Hit; p: Pilihan; kw: string }) {
           kw={kw}
           onPilihEntri={setEntri}
           onHasil={(r) => setMtime(r.mtime)}
-          className="min-h-40 flex-1 overflow-hidden rounded-control border border-line"
+          className="min-h-0 flex-1 overflow-hidden rounded-control border border-line"
         />
       )}
       <div className="mt-auto flex shrink-0 gap-2">
@@ -318,13 +339,10 @@ function StripStatus() {
   }
   const terpotong = fasa === "siap" && total > MAKS_HASIL;
   return (
-    <div role="status" className="shrink-0 border-t border-line px-4 py-2 empty:hidden">
+    // Tetap terpasang (juga saat kosong) supaya isinya diumumkan.
+    <div role="status" className={isi || terpotong ? "shrink-0 border-t border-line px-4 py-2" : "sr-only"}>
       {isi}
-      {terpotong ? (
-        <p className="text-meta text-text">
-          Menampilkan <Num>{formatCount(MAKS_HASIL)}</Num> dari <Num>{formatCount(total)}</Num> hasil. Sisanya tidak ikut dipindahkan; persempit kata kunci.
-        </p>
-      ) : null}
+      {terpotong ? <p className="text-meta text-text"><CatatanBatas total={total} /> Persempit kata kunci untuk melihat semuanya.</p> : null}
     </div>
   );
 }
@@ -345,7 +363,7 @@ function Kosong() {
         <Button onClick={() => void cariSekarang()}>Coba lagi</Button>
       </>
     );
-  } else if (fasa === "mencari") isi = <p role="status" className="text-body text-sec">Mencari…</p>;
+  } else if (fasa === "mencari") isi = <p className="text-body text-sec">Mencari…</p>;
   else if (arsip.status === "jalan") isi = <p className="text-body text-sec">Belum ada nama yang cocok. Isi arsip masih diperiksa.</p>;
   else {
     const saran = [fuzzy ? null : "“Termasuk nama mirip”", arsipOn ? null : "“Periksa isi arsip”"].filter(Boolean);
@@ -375,6 +393,8 @@ export function useAlasanPindah(jumlah: number): string | null {
   });
 }
 
+export const ukuranPilihan = (p: Pilihan): string => ukuranTeks({ size: p.bytes, unreadable: false, tidak_lengkap: p.tidakLengkap });
+
 function BilahPindah({ p }: { p: Pilihan }) {
   const alasan = useAlasanPindah(p.paths.length);
   const tujuan = useRapikan((s) => s.tujuan);
@@ -386,16 +406,16 @@ function BilahPindah({ p }: { p: Pilihan }) {
       left={
         <div className="min-w-0">
           <p className="truncate">
-            <span className="font-semibold">{n} item relevan</span> · <Num className="text-sec">{formatBytes(p.bytes)}</Num>
+            <span className="font-semibold">{n} item relevan</span> · <Num className="text-sec">{ukuranPilihan(p)}</Num>
             {p.ikut.size > 0 ? <span className="text-small text-sec"> (<Num>{formatCount(p.ikut.size)}</Num> lagi ikut di dalam folder)</span> : null}
           </p>
-          {alasan ? <p role="status" className="truncate text-meta text-sec" title={alasan}>{alasan}</p> : null}
+          <p role="status" className={alasan ? "truncate text-meta text-sec" : "sr-only"} title={alasan ?? undefined}>{alasan}</p>
         </div>
       }
       right={
         <>
-          <Button disabled={alasan !== null} title={label ?? undefined} onClick={() => useRapikan.getState().bukaDialog()} className="max-w-64">
-            <span className="truncate">Pindahkan ke: {label ?? "pilih tujuan"}</span>
+          <Button disabled={alasan !== null} title={label ?? undefined} onClick={() => useRapikan.getState().bukaDialog()} className="max-w-72">
+            <span className="truncate">Pindahkan ke: {label ? midTruncate(label, 24) : "pilih tujuan"}</span>
           </Button>
           <Button kind="primary" icon={FolderInput} disabled={alasan !== null} onClick={() => useRapikan.getState().bukaDialog()}>
             Pindahkan {n} item
@@ -416,6 +436,16 @@ function Pilih({ label, nilai, onChange, children }: { label: string; nilai: str
       </select>
       <ChevronDown aria-hidden="true" size={16} className="pointer-events-none absolute right-3 text-sec" />
     </span>
+  );
+}
+
+/** Label pendek di jendela sempit supaya kontrol tetap satu baris; nama lengkapnya tetap dipakai pembaca layar. */
+function LabelSakelar({ penuh, pendek }: { penuh: string; pendek: string }) {
+  return (
+    <>
+      <span className="text-small whitespace-nowrap lg:hidden">{pendek}</span>
+      <span className="hidden text-small lg:inline">{penuh}</span>
+    </>
   );
 }
 
@@ -469,16 +499,14 @@ export function Rapikan() {
   return (
     <section aria-labelledby="judul-rapikan" className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex flex-wrap items-baseline gap-x-3">
-        <h1 id="judul-rapikan" className="text-title font-semibold text-text">Rapikan</h1>
+        <h1 id="judul-rapikan" className="text-panel font-semibold text-text">Rapikan</h1>
         <p className="min-w-0 flex-1 truncate text-small text-sec [@media(max-height:700px)]:invisible">Cari lewat kata kunci, periksa isinya, lalu pindahkan yang relevan ke satu folder</p>
-        {p.hits.length > 0 ? (
-          <p className="text-small text-sec">
-            <Num>{formatCount(p.hits.length)}</Num> hasil, <Num>{formatCount(jumlahKena)}</Num> ditandai relevan
-          </p>
-        ) : null}
+        <p role="status" className="text-small text-sec">
+          {p.hits.length > 0 ? <><Num>{formatCount(p.hits.length)}</Num> hasil, <Num>{formatCount(jumlahKena)}</Num> ditandai relevan</> : null}
+        </p>
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <label className="relative flex h-9 min-w-48 flex-1 items-center">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-2 lg:gap-x-3">
+        <label className="relative flex h-9 min-w-24 flex-1 items-center lg:min-w-48">
           <Search aria-hidden="true" size={16} className="pointer-events-none absolute left-3 text-sec" />
           <input
             type="search"
@@ -505,20 +533,23 @@ export function Rapikan() {
           <option value="file">File saja</option>
           <option value="folder">Folder saja</option>
         </Pilih>
-        <Switch checked={fuzzy} onChange={(v) => setOpsiRapikan({ fuzzy: v })} label={<span className="text-small">Termasuk nama mirip</span>} />
+        <Switch checked={fuzzy} onChange={(v) => setOpsiRapikan({ fuzzy: v })} ariaLabel="Termasuk nama mirip" label={<LabelSakelar penuh="Termasuk nama mirip" pendek="Nama mirip" />} />
         <Switch
           checked={arsipOn}
           disabled={jenis === "folder"}
           onChange={(v) => setOpsiRapikan({ arsipOn: v })}
-          label={<span className="text-small">Periksa isi arsip (zip, tar, 7z)</span>}
+          ariaLabel="Periksa isi arsip (zip, tar, 7z)"
+          label={<LabelSakelar penuh="Periksa isi arsip (zip, tar, 7z)" pendek="Isi arsip" />}
         />
       </div>
       <div className="grid min-h-60 flex-1 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="flex min-h-0 flex-col rounded-card border border-line bg-card">
-          <div className="min-h-0 flex-1">{p.hits.length > 0 ? <Daftar p={p} kw={kwHasil} /> : <Kosong />}</div>
+          {p.hits.length > 0 ? <div className="min-h-0 flex-1"><Daftar p={p} kw={kwHasil} /></div> : null}
+          {/* Tetap terpasang supaya "tidak ada yang cocok" dan "mencari" diumumkan. */}
+          <div role="status" className={p.hits.length > 0 ? "sr-only" : "min-h-0 flex-1"}>{p.hits.length > 0 ? null : <Kosong />}</div>
           <StripStatus />
         </div>
-        <section aria-label="Pratinjau" className="flex min-h-0 flex-col gap-2 overflow-auto rounded-card border border-line bg-card p-4">
+        <section aria-label="Pratinjau" className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-card border border-line bg-card p-4">
           {terbuka ? (
             <PanelPratinjau key={terbuka.path} h={terbuka} p={p} kw={kwHasil} />
           ) : (
@@ -527,7 +558,7 @@ export function Rapikan() {
         </section>
       </div>
       {kwHasil && fasa !== "gagal" ? <BilahPindah p={p} /> : null}
-      <MoveDialog paths={p.paths} bytes={p.bytes} />
+      <MoveDialog p={p} />
     </section>
   );
 }

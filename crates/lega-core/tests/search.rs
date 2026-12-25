@@ -1,10 +1,11 @@
 //! Pencarian kata kunci dan nama mirip (R-19, R-20, R-22, AC-11, P-4).
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use lega_core::category::Category;
-use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts, name_score, normalize, search_names, tokenize};
+use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts, cari, name_score, normalize, search_names, tokenize};
 use lega_core::tree::{Node, NodeId, Tree, WAKTU_TIDAK_DIKETAHUI};
 
 fn node(name: &str, parent: Option<u32>, is_dir: bool, size: u64) -> Node {
@@ -346,4 +347,55 @@ fn p4_cari_sejuta_nama_di_bawah_1_detik() {
     eprintln!("P-4: {} nama, {} hit, {:?}", t.nodes.len(), hits.len(), dt);
     assert_eq!(hits.len(), 10_000);
     assert!(dt.as_secs_f64() <= 1.0, "terlalu lambat: {dt:?}");
+}
+
+/// Pohon acak dua drive: nama pendek yang sering jadi awalan nama lain, supaya urutan path diuji di kasus sulitnya.
+fn pohon_acak(akar: &str, benih: u64) -> Tree {
+    let nama = ["zeta", "zeta a", "zeta-b", "Zeta", "a", "a zeta", "b", "zetta", "ze-ta", "data"];
+    let mut x = benih;
+    let mut acak = move |n: usize| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (x >> 33) as usize % n
+    };
+    let mut nodes = vec![node(akar, None, true, 0)];
+    let mut folder = vec![0u32];
+    for i in 0..600u32 {
+        let induk = folder[acak(folder.len())];
+        let is_dir = acak(4) == 0;
+        let n = format!("{}{}", nama[acak(nama.len())], i % 3);
+        // Dua nama sama persis dalam satu folder tidak mungkin ada di disk.
+        if nodes.iter().any(|x| x.parent == Some(NodeId(induk)) && *x.name == *n) {
+            continue;
+        }
+        nodes.push(node(&n, Some(induk), is_dir, 1));
+        if is_dir {
+            folder.push(nodes.len() as u32 - 1);
+        }
+    }
+    Tree::from_nodes(PathBuf::from(akar), nodes, Vec::new())
+}
+
+#[test]
+fn r19_r20_urutan_dan_halaman_sama_dengan_mengurutkan_path_utuh() {
+    let (c, d) = (pohon_acak("D:\\", 7), pohon_acak("C:\\", 11));
+    let pohon = [&c, &d];
+    let o = opts();
+    let penuh = search_names(&pohon, "zeta", &o);
+    assert!(penuh.len() > 200, "{}", penuh.len());
+    let mut acuan = penuh.clone();
+    acuan.sort_by(|a, b| a.group.cmp(&b.group).then_with(|| b.score.total_cmp(&a.score)).then_with(|| a.path.cmp(&b.path)));
+    assert_eq!(penuh, acuan);
+
+    let h = cari(&pohon, "zeta", &o, &AtomicBool::new(false)).unwrap();
+    assert_eq!(h.len(), penuh.len());
+    assert_eq!(h.per_kelompok, [penuh.iter().filter(|x| x.group == MatchGroup::Nama).count(), penuh.iter().filter(|x| x.group == MatchGroup::Mirip).count()]);
+    let halaman: Vec<Hit> = (0..h.len()).step_by(37).flat_map(|i| h.halaman(&pohon, i, 37)).collect();
+    assert_eq!(halaman, penuh);
+    assert!(h.halaman(&pohon, h.len(), 10).is_empty());
+}
+
+#[test]
+fn r19_pencarian_yang_dibatalkan_tidak_menghasilkan_apa_pun() {
+    let t = pohon_acak("C:\\", 3);
+    assert!(cari(&[&t], "zeta", &opts(), &AtomicBool::new(true)).is_none());
 }

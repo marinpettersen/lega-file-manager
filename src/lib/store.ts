@@ -114,12 +114,16 @@ export const useApp = create<AppState>((set, get) => ({
 
   toasts: [],
   pushToast: (t) => {
-    // "dibebaskan" hanya boleh untuk Recycle Bin/karantina yang sudah dikosongkan (R-30), dan itu tidak bisa diurungkan.
-    if (/dibebaskan/i.test(t.message) || /dibebaskan/i.test(t.detail ?? "")) {
-      throw new Error('Kata "dibebaskan" hanya lewat notify.dibebaskan (R-30): tidak ada yang bisa diurungkan.');
+    // "dibebaskan" hanya milik notify.dibebaskan (R-30): angka itu datang dari Recycle Bin yang sudah kosong dan tidak bisa
+    // diurungkan. Toast biasa yang menyebutnya kehilangan tombol aksinya (gagal aman) dan dicatat; tidak pernah melempar,
+    // karena pemanggil bisa berada di dalam `catch` yang galat aslinya tidak boleh tertutup.
+    let action = t.action;
+    if (action && (/dibebaskan/i.test(t.message) || /dibebaskan/i.test(t.detail ?? ""))) {
+      console.error('pushToast: kata "dibebaskan" hanya lewat notify.dibebaskan (R-30); tombol aksi dibuang.');
+      action = undefined;
     }
     const id = `toast-${++nomorToast}`;
-    const { tone, message, detail, action, duration } = t; // `figure` dan sisa bidang liar dibuang
+    const { tone, message, detail, duration } = t; // `figure` dan sisa bidang liar dibuang
     set({ toasts: [...get().toasts, { id, tone: tone ?? "success", message, detail, action, duration }] });
     return id;
   },

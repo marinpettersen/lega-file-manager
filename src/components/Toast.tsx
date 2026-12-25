@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CircleCheck, CircleAlert, Info, X } from "lucide-react";
+import { focusTopDialog } from "../lib/shortcuts";
 import { useApp, type ToastItem } from "../lib/store";
 import { cx } from "../lib/cx";
 import { Button } from "./Button";
@@ -9,20 +10,28 @@ import { Num } from "./Num";
 const DURASI_BAWAAN = 8000;
 
 const IKON = { success: CircleCheck, info: Info, error: CircleAlert } as const;
-const IKON_WARNA = { success: "text-pos-ink", info: "text-sec", error: "text-warn" } as const;
+const IKON_WARNA = { success: "text-pos-ink", info: "text-sec", error: "text-text" } as const;
 
 function Kartu({ t }: { t: ToastItem }) {
   const dismiss = useApp((s) => s.dismissToast);
   const [jeda, setJeda] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  // Menutup toast yang sedang difokus: fokus pindah ke dialog teratas (bila ada) supaya Esc dan Enter tetap bekerja.
+  const tutup = () => {
+    if (ref.current?.contains(document.activeElement)) focusTopDialog();
+    dismiss(t.id);
+  };
   const durasi = t.duration ?? (t.tone === "error" ? 0 : DURASI_BAWAAN);
   useEffect(() => {
     if (durasi === 0 || jeda) return;
-    const h = setTimeout(() => dismiss(t.id), durasi);
+    const h = setTimeout(tutup, durasi);
     return () => clearTimeout(h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [durasi, jeda, dismiss, t.id]);
   const Ikon = IKON[t.tone];
   return (
     <div
+      ref={ref}
       data-toast
       role={t.tone === "error" ? "alert" : undefined}
       onMouseEnter={() => setJeda(true)}
@@ -44,14 +53,14 @@ function Kartu({ t }: { t: ToastItem }) {
           size="sm"
           onClick={() => {
             t.action?.onClick();
-            dismiss(t.id);
+            tutup();
           }}
         >
           {t.action.label}
         </Button>
       ) : null}
       {durasi === 0 ? (
-        <button type="button" aria-label="Tutup" onClick={() => dismiss(t.id)} className="grid size-7 shrink-0 place-items-center rounded-control text-sec hover:bg-raised hover:text-text">
+        <button type="button" aria-label="Tutup" onClick={tutup} className="grid size-7 shrink-0 place-items-center rounded-control text-sec hover:bg-raised hover:text-text">
           <X aria-hidden="true" size={16} />
         </button>
       ) : null}

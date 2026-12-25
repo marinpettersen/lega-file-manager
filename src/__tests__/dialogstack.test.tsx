@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
+import { ToastHost } from "../components/Toast";
+import { notify, useApp } from "../lib/store";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 
 const maju = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
@@ -161,5 +163,164 @@ describe("ConfirmDialog permanen (R-31)", () => {
     const d = screen.getByRole("alertdialog");
     expect(d.innerHTML).not.toMatch(/neg/); // pindah bukan hapus: tanpa merah
     expect(d.querySelector(".lucide-check")).not.toBeNull();
+  });
+});
+
+interface Kendali {
+  setA: (b: boolean) => void;
+  setB: (b: boolean) => void;
+  setC: (b: boolean) => void;
+}
+
+/** Tiga dialog saudara (bukan bersarang). "Buka B" ada di DALAM dialog A, jadi pembuka B berada di dalam A. */
+function Tiga({ ctl }: { ctl: Kendali }) {
+  const [a, setA] = useState(false);
+  const [b, setB] = useState(false);
+  const [c, setC] = useState(false);
+  ctl.setA = setA;
+  ctl.setB = setB;
+  ctl.setC = setC;
+  return (
+    <>
+      <button onClick={() => setA(true)}>Buka A</button>
+      <ConfirmDialog open={a} onClose={() => setA(false)} onConfirm={() => {}} title="Dialog A" confirmLabel="Setuju A">
+        <button onClick={() => setB(true)}>Buka B dari A</button>
+      </ConfirmDialog>
+      <ConfirmDialog open={b} onClose={() => setB(false)} onConfirm={() => {}} title="Dialog B" confirmLabel="Setuju B" />
+      <ConfirmDialog open={c} onClose={() => setC(false)} onConfirm={() => {}} title="Dialog C" confirmLabel="Setuju C" />
+    </>
+  );
+}
+const dialogC = () => screen.getByRole("alertdialog", { name: "Dialog C" });
+const kendali = (): Kendali => ({ setA: () => {}, setB: () => {}, setC: () => {} });
+
+describe("Dialog bertumpuk (putaran 2)", () => {
+  it("ru6_tukar_dialog_tanpa_mengubah_jumlah_tetap_memperbarui_inert", () => {
+    const ctl = kendali();
+    const root = pasangRoot();
+    render(<Tiga ctl={ctl} />, { container: root });
+    act(() => ctl.setA(true));
+    maju(10);
+    act(() => ctl.setB(true));
+    // Tumpukan [A, B]. Tutup A dan buka C dalam satu pembaruan: [B, C], jumlah tetap 2.
+    act(() => {
+      ctl.setA(false);
+      ctl.setC(true);
+    });
+    expect(screen.queryByRole("alertdialog", { name: "Dialog A", hidden: true })).toBeNull();
+    expect(dialogB().closest("[inert]")).not.toBeNull(); // B kini di bawah C
+    expect(dialogC().closest("[inert]")).toBeNull();
+    expect(root).toHaveAttribute("inert");
+    // Tukar lagi: tutup C dan buka A: [B, A]; B tetap di bawah.
+    act(() => {
+      ctl.setC(false);
+      ctl.setA(true);
+    });
+    expect(dialogB().closest("[inert]")).not.toBeNull();
+    expect(screen.getByRole("alertdialog", { name: "Dialog A" }).closest("[inert]")).toBeNull();
+    // Tutup semua: latar aktif lagi.
+    act(() => {
+      ctl.setA(false);
+      ctl.setB(false);
+    });
+    expect(root).not.toHaveAttribute("inert");
+  });
+
+  it("ru6_menutup_dialog_bawah_lebih_dulu_tidak_mencuri_fokus_dan_pembuka_asal_tidak_hilang", () => {
+    const ctl = kendali();
+    render(<Tiga ctl={ctl} />, { container: pasangRoot() });
+    const pembukaA = screen.getByText("Buka A");
+    pembukaA.focus();
+    fireEvent.click(pembukaA);
+    maju(10);
+    const pembukaB = within(screen.getByRole("alertdialog", { name: "Dialog A" })).getByText("Buka B dari A");
+    pembukaB.focus();
+    fireEvent.click(pembukaB); // pembuka B berada di dalam A
+    expect(dialogB().contains(document.activeElement)).toBe(true);
+    // A (di bawah) ditutup dulu dari luar: B tetap memegang fokus.
+    act(() => ctl.setA(false));
+    expect(screen.queryByRole("alertdialog", { name: "Dialog A", hidden: true })).toBeNull();
+    expect(dialogB().contains(document.activeElement)).toBe(true);
+    expect(dialogB().closest("[inert]")).toBeNull();
+    // B ditutup: fokus kembali ke pembuka ASLI (tombol Buka A), bukan hilang ke body karena pembuka B sudah terlepas.
+    fireEvent.keyDown(dialogB(), { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(document.activeElement).toBe(pembukaA);
+  });
+
+  it("ru6_toast_ditutup_saat_dialog_terbuka_fokus_kembali_ke_dialog_teratas_dan_esc_enter_tetap_bekerja", async () => {
+    useApp.setState({ toasts: [] });
+    const onConfirm = vi.fn();
+    function Layar() {
+      const [buka, setBuka] = useState(true);
+      return (
+        <>
+          <ConfirmDialog open={buka} onClose={() => setBuka(false)} onConfirm={onConfirm} title="Hapus?" confirmLabel="Pindahkan ke Recycle Bin" />
+          <ToastHost />
+        </>
+      );
+    }
+    render(<Layar />, { container: pasangRoot() });
+    maju(400);
+    const urungkan = vi.fn();
+    act(() => void notify.dipindahkan({ bytes: 1024, items: 1, onUndo: urungkan }));
+    const tombol = screen.getByRole("button", { name: "Urungkan" });
+    tombol.focus(); // fokus boleh ke toast
+    expect(document.activeElement).toBe(tombol);
+    fireEvent.click(tombol); // toast tertutup: elemen fokus terlepas dari DOM
+    expect(urungkan).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("alertdialog").contains(document.activeElement)).toBe(true);
+    // Esc dan Enter tetap bekerja.
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Enter" });
+    await act(async () => {});
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("ru6_fokus_jatuh_ke_body_karena_sebab_lain_esc_di_body_tetap_menutup_dialog_teratas", () => {
+    const onConfirm = vi.fn();
+    function Layar() {
+      const [buka, setBuka] = useState(true);
+      return <ConfirmDialog open={buka} onClose={() => setBuka(false)} onConfirm={onConfirm} title="Hapus?" confirmLabel="Pindahkan ke Recycle Bin" />;
+    }
+    render(<Layar />, { container: pasangRoot() });
+    (document.activeElement as HTMLElement).blur(); // fokus lepas ke body
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("ru6_enter_saat_fokus_di_body_hanya_mengembalikan_fokus_penekanan_berikutnya_baru_mengonfirmasi", async () => {
+    const onConfirm = vi.fn();
+    render(<ConfirmDialog open onClose={() => {}} onConfirm={onConfirm} title="Kosongkan?" confirmLabel="Kosongkan Recycle Bin" />, { container: pasangRoot() });
+    maju(400);
+    (document.activeElement as HTMLElement).blur(); // fokus lepas ke body
+    const dibatalkan = !fireEvent.keyDown(document.body, { key: "Enter" });
+    await act(async () => {});
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(dibatalkan).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("alertdialog"));
+    // Penekanan kedua yang disengaja, dengan fokus di dialog, baru mengonfirmasi.
+    fireEvent.keyUp(document.activeElement!, { key: "Enter" });
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    await act(async () => {});
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("ru6_enter_ditahan_dari_body_tidak_pernah_mengonfirmasi", async () => {
+    const onConfirm = vi.fn();
+    render(<ConfirmDialog open onClose={() => {}} onConfirm={onConfirm} title="Kosongkan?" confirmLabel="Kosongkan Recycle Bin" />, { container: pasangRoot() });
+    maju(400);
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    for (let i = 0; i < 3; i++) {
+      maju(100);
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
+    }
+    // Fokus lepas lagi selagi tombol masih ditahan.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Enter", repeat: true });
+    fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat: true });
+    await act(async () => {});
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 });

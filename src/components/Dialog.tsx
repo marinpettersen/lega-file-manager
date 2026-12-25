@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../lib/cx";
-import { dialogCount, isTopDialog, registerDialog, subscribeDialogs } from "../lib/shortcuts";
+import { dialogCount, dialogVersion, isTopDialog, registerDialog, subscribeDialogs } from "../lib/shortcuts";
 import { InDialogContext } from "./Button";
 
 const BISA_FOKUS = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -38,29 +38,55 @@ function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dism
   const pembuka = useRef<Element | null>(typeof document === "undefined" ? null : document.activeElement);
   const [daftar] = useState(() => ({ id: null as symbol | null }));
   // Versi tumpukan, supaya render ulang saat dialog lain dibuka atau ditutup.
-  useSyncExternalStore(subscribeDialogs, dialogCount);
+  useSyncExternalStore(subscribeDialogs, dialogVersion);
 
   useEffect(() => {
-    const reg = registerDialog();
+    const reg = registerDialog(panel.current, pembuka.current);
     daftar.id = reg.id;
     const akar = document.getElementById("root");
     akar?.setAttribute("inert", "");
     panel.current?.focus();
+    const diToast = (n: EventTarget | null) => n instanceof Element && n.closest("[data-toast-host]") !== null;
     const tarikBalik = (e: FocusEvent) => {
       if (!isTopDialog(reg.id) || !panel.current) return;
       if (!(e.target instanceof Node) || panel.current.contains(e.target)) return;
       // Toast (di luar #root) boleh dijangkau tanpa menutup dialog; selain itu fokus ditarik kembali.
-      if (e.target instanceof Element && e.target.closest("[data-toast-host]")) return;
+      if (diToast(e.target)) return;
       panel.current.focus();
     };
+    // Fokus lepas ke body (mis. toast yang difokus ditutup): kembalikan ke dialog teratas.
+    const lepasFokus = () => {
+      setTimeout(() => {
+        const aktif = document.activeElement;
+        if (isTopDialog(reg.id) && panel.current && (aktif === document.body || aktif === null)) panel.current.focus();
+      }, 0);
+    };
+    // Tombol ditekan saat fokus di luar dialog (body): kembalikan fokus ke dialog teratas dan teruskan tombolnya supaya
+    // Esc tetap bekerja. Enter TIDAK diteruskan: Enter yang diarahkan ke body tidak boleh mengonfirmasi apa pun (mis.
+    // penghapusan permanen); hanya penekanan berikutnya, dengan fokus sudah di dialog, yang boleh.
+    const selamatkanTombol = (e: globalThis.KeyboardEvent) => {
+      if (!isTopDialog(reg.id) || !panel.current || e.target === panel.current) return;
+      if (e.target instanceof Node && panel.current.contains(e.target)) return;
+      if (diToast(e.target) || e.isComposing) return;
+      e.stopPropagation();
+      e.preventDefault();
+      panel.current.focus();
+      if (e.key === "Enter") return;
+      panel.current.dispatchEvent(
+        new globalThis.KeyboardEvent("keydown", { key: e.key, code: e.code, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, repeat: e.repeat, bubbles: true, cancelable: true }),
+      );
+    };
     document.addEventListener("focusin", tarikBalik);
+    document.addEventListener("focusout", lepasFokus);
+    window.addEventListener("keydown", selamatkanTombol, true);
     return () => {
       document.removeEventListener("focusin", tarikBalik);
-      reg.release();
+      document.removeEventListener("focusout", lepasFokus);
+      window.removeEventListener("keydown", selamatkanTombol, true);
+      // Latar harus aktif lagi SEBELUM fokus dikembalikan ke pembuka (elemen `inert` tidak bisa difokus).
+      if (dialogCount() === 1) akar?.removeAttribute("inert");
+      reg.release(); // juga mengembalikan fokus ke pembuka (hanya bila ini dialog teratas)
       daftar.id = null;
-      if (dialogCount() === 0) akar?.removeAttribute("inert");
-      const p = pembuka.current;
-      if (p instanceof HTMLElement && p.isConnected) p.focus();
     };
   }, [daftar]);
 

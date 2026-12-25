@@ -26,7 +26,6 @@
   --color-pos-ink: var(--pos-ink);
   --color-neg: var(--neg);
   --color-on-neg: var(--on-neg);
-  --color-warn: var(--warn);
   --color-scrim: var(--scrim);
 
   --font-sans: "IBM Plex Sans", system-ui, sans-serif;

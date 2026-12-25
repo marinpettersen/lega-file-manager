@@ -2,21 +2,15 @@ import { describe, expect, it } from "vitest";
 import tokensCss from "../styles/tokens.css?raw";
 import appCss from "../styles/app.css?raw";
 import { ROW, ROW_TWO_LINES, MENU_ROW } from "../lib/layout";
+import { periksaSumber, TOKEN } from "../test/guard";
 
 /** Semua sumber di src (Vite membaca saat test, tanpa fs), kecuali token dan test. Layar baru ikut terpindai otomatis. */
 const mentah = import.meta.glob("../**/*.{ts,tsx,css}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 const semua: Record<string, string> = Object.fromEntries(
   Object.entries(mentah).filter(([f]) => !f.startsWith("./") && !f.startsWith("../__tests__/") && !f.startsWith("../test/") && f !== "../styles/tokens.css"),
 );
-const komponen: Record<string, string> = Object.fromEntries(Object.entries(semua).filter(([f]) => f.startsWith("../components/")));
+const komponen = Object.entries(semua).filter(([f]) => f.startsWith("../components/"));
 const kode: Record<string, string> = Object.fromEntries(Object.entries(semua).filter(([f]) => /\.tsx?$/.test(f)));
-
-const TOKEN = ["bg", "side", "card", "raised", "line", "text", "sec", "muted", "accent", "on-accent", "accent-ink", "pos", "pos-ink", "neg", "on-neg", "warn", "scrim"];
-/** Kelas Tailwind: [varian:]awalan-nilai[/alfa]. */
-function kelasDengan(isi: string, awalan: string): { kelas: string; nilai: string }[] {
-  const re = new RegExp(`(?<![\\w-])((?:[a-z0-9-]+:)*!?${awalan})-([a-z][a-z0-9-]*)(?:/\\d+)?(?![\\w[-])`, "g");
-  return Array.from(isi.matchAll(re), (m) => ({ kelas: m[0], nilai: m[2] }));
-}
 
 function token(): Record<string, [string, string]> {
   const out: Record<string, [string, string]> = {};
@@ -33,60 +27,94 @@ const rasio = (a: string, b: string) => {
   const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
   return (x + 0.05) / (y + 0.05);
 };
+/** Rona (derajat) dan kejenuhan HSL dari #rrggbb. */
+function rona(hex: string): { h: number; s: number } {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const mx = Math.max(r, g, b);
+  const mn = Math.min(r, g, b);
+  const d = mx - mn;
+  const l = (mx + mn) / 2;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  let h = 0;
+  if (d !== 0) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return { h: (h * 60 + 360) % 360, s };
+}
+
+/** Pengecualian bernama (alasan wajib) untuk aturan sudut R-U3. */
+const PENGECUALIAN_SUDUT = [
+  { file: "../components/Key.tsx", kelas: "rounded-sm", alasan: "sudut dalam keycap 4 px (Figma 'Tombol keyboard')" },
+  { file: "../components/Checkbox.tsx", kelas: "rounded-sm", alasan: "kotak centang 16 px bersudut 4 px" },
+];
+
+function pelanggaran(file: string, isi: string): string[] {
+  return periksaSumber(file, isi).filter((p) => !PENGECUALIAN_SUDUT.some((x) => x.file === file && p === `${file}: sudut ${x.kelas}`));
+}
 
 describe("token dan gaya", () => {
-  it("ru1_ac22_tanpa_warna_literal", () => {
-    expect(Object.keys(komponen).length).toBeGreaterThan(5);
+  it("ru1_ru2_ru3_seluruh_src_bersih_menurut_penjaga_struktural", () => {
+    expect(komponen.length).toBeGreaterThan(5);
     expect(Object.keys(kode).length).toBeGreaterThan(20); // seluruh src, bukan hanya komponen
-    const salah: string[] = [];
-    for (const [f, isi] of Object.entries(semua)) {
-      // Fungsi dan notasi warna literal (hex, rgb, hsl, hwb, lab, lch, oklab, oklch, color()); color-mix hanya dengan var(--token).
-      for (const m of isi.matchAll(/#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|device-cmyk)\(/g)) salah.push(`${f}: ${m[0]}`);
-      for (const m of isi.matchAll(/color-mix\([^)]*\)/g)) if (/#|\b(?:white|black|red|blue|green)\b/.test(m[0])) salah.push(`${f}: ${m[0]}`);
-      // Gaya sebaris dan atribut SVG yang memberi warna.
-      for (const m of isi.matchAll(/\b(color|backgroundColor|background|borderColor|outlineColor|fill|stroke|boxShadow|caretColor|accentColor)\s*:\s*([^,}\n]+)/g)) {
-        if (/\.tsx?$/.test(f) && !/var\(--/.test(m[2])) salah.push(`${f}: gaya ${m[1]}: ${m[2].trim()}`);
-      }
-      if (/\.tsx?$/.test(f)) for (const m of isi.matchAll(/\b(fill|stroke|color)=["{](?!currentColor)[^}\s>]*/g)) salah.push(`${f}: atribut ${m[0]}`);
-      // Warna Tailwind selain token: awalan warna diikuti nilai yang bukan token atau kata struktural.
-      const STRUKTUR: Record<string, RegExp> = {
-        bg: /^(none|fixed|local|scroll|clip|origin|repeat|no|cover|contain|center|top|bottom|left|right)\b/,
-        text: /^(left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip|title|panel|body|small|meta)$/,
-        border: /^(t|b|l|r|x|y|s|e|solid|dashed|dotted|double|hidden|none|collapse|separate|spacing)$/,
-        ring: /^(inset|offset)\b/,
-        outline: /^(none|hidden|offset|solid|dashed|dotted|double)\b/,
-        fill: /^(none)$/,
-        stroke: /^(none)$/,
-        divide: /^(x|y|solid|dashed)\b/,
-        shadow: /^(pop|none)$/,
-        decoration: /^(solid|double|dotted|dashed|wavy|auto|from)\b/,
-        placeholder: /^$/,
-        caret: /^$/,
-        accent: /^(auto)$/,
-        from: /^$/, via: /^$/, to: /^$/,
-      };
-      for (const [awalan, boleh] of Object.entries(STRUKTUR)) {
-        for (const { kelas, nilai } of kelasDengan(isi, awalan)) {
-          if (TOKEN.includes(nilai) || ["transparent", "current", "inherit"].includes(nilai) || boleh.test(nilai)) continue;
-          if (/\.css$/.test(f) && !kelas.startsWith(awalan)) continue;
-          salah.push(`${f}: ${kelas}`);
-        }
-      }
-      // Nilai sembarang pada awalan warna: hanya angka ukuran, bukan warna.
-      for (const m of isi.matchAll(/(?<![\w-])(?:[a-z0-9-]+:)*(?:bg|fill|stroke|ring|outline|border|text)-\[(?!\d|calc|var\(--(?:bg|side|card|raised|line|text|sec|muted|accent|pos|neg|warn))[^\]]*\]/g)) salah.push(`${f}: ${m[0]}`);
-    }
+    expect(PENGECUALIAN_SUDUT.every((p) => p.alasan.length > 10)).toBe(true);
+    const salah = Object.entries(semua).flatMap(([f, isi]) => pelanggaran(f, isi));
     expect(salah).toEqual([]);
   });
 
-  it("ru1_ac22_palet_bawaan_tailwind_dimatikan_jadi_bg_red_500_tidak_menghasilkan_gaya", () => {
+  it("ru1_ru2_ru3_contoh_pelanggaran_harus_tertangkap_dan_contoh_sah_lolos", () => {
+    const harusDitangkap: [string, string][] = [
+      // warna di kelas
+      ["a.tsx", `<p className="text-white">x</p>`],
+      ["a.tsx", `<p className="bg-red-500">x</p>`],
+      ["a.tsx", `<p className="shadow-[0_0_4px_red]">x</p>`],
+      ["a.tsx", `<p className="from-[red] to-[#fff] via-[red]">x</p>`],
+      ["a.tsx", `<p className="decoration-[red] caret-[red] accent-[red] divide-[red] ring-offset-[red]">x</p>`],
+      ["a.tsx", `<p className="ring-offset-red-500 divide-blue-500 decoration-red-500">x</p>`],
+      ["a.tsx", `<p className="border-[oklab(0.5_0.1_0.1)]">x</p>`],
+      ["a.tsx", `const c = "oklab(0.5 0.1 0.1)"; const d = "#fff";`],
+      // tebal
+      ["a.tsx", `<p style={{fontWeight: 700}}>x</p>`],
+      ["a.tsx", `<p className="font-[bold]">x</p>`],
+      ["a.tsx", `<p className="font-(--x)">x</p>`],
+      ["a.tsx", `<p className="font-[1000]">x</p>`],
+      ["a.tsx", `<p className="font-bold">x</p>`],
+      ["a.tsx", `<strong>x</strong>`],
+      ["a.css", `p { font-weight: bold; }`],
+      ["a.css", `p { font-weight: 900; }`],
+      // warna di gaya sebaris dan kunci objek
+      ["a.tsx", `<p style={{border: "1px solid red"}}>x</p>`],
+      ["a.tsx", `<p style={{outline: "2px solid blue"}}>x</p>`],
+      ["a.tsx", `<p style={{textDecorationColor: "red"}}>x</p>`],
+      ["a.tsx", `<p style={{borderTopColor: "red"}}>x</p>`],
+      ["a.tsx", `<p style={{filter: "hue-rotate(40deg)"}}>x</p>`],
+      ["a.tsx", `<p style={{color: "var(--text)"}}>x</p>`],
+      ["a.tsx", `const gaya = { boxShadow: "0 0 4px red" };`],
+      ["a.tsx", `<p style="color: red">x</p>`],
+      ["a.tsx", `const g = {height: 4}; <p style={g}>x</p>`],
+      // warna bernama di CSS selain token
+      ["a.css", `p { color: red; }`],
+      ["a.css", `p { background: linear-gradient(white, orange); }`],
+      ["a.css", `p { border: 1px solid rebeccapurple; }`],
+      // jarak dan ukuran
+      ["a.tsx", `<p className="p-[0.3rem]">x</p>`],
+      ["a.tsx", `<p style={{padding: 6}}>x</p>`],
+      ["a.tsx", `<p className="text-[16px]">x</p>`],
+      ["a.tsx", `<p className="w-[13px]">x</p>`],
+      ["a.tsx", `<p className="gap-1.5 px-1.5 mt-0.5">x</p>`],
+      ["a.tsx", `<p className="[margin:3px]">x</p>`],
+      ["a.tsx", `<p className="rounded-md">x</p>`],
+      ["a.tsx", `<p className="text-lg uppercase">x</p>`],
+    ];
+    for (const [f, isi] of harusDitangkap) expect(periksaSumber(f, isi).length, isi).toBeGreaterThan(0);
+    const sah: [string, string][] = [
+      ["a.tsx", `<p className="bg-card text-sec border border-line rounded-card w-[420px] max-w-[calc(100%-48px)] z-[60] gap-2 px-4 shadow-pop ring-inset ring-1 outline-offset-2">x</p>`],
+      ["a.tsx", `<p style={{ position: "absolute", top: 0, width: "100%", height: rowHeight, transform: \`translateY(\${y}px)\` }}>x</p>`],
+      ["a.tsx", `<p className="hover:bg-raised focus-visible:outline-accent text-title font-semibold text-neg">x</p>`],
+      ["a.css", `p { color: var(--text); background: color-mix(in srgb, var(--accent) 30%, transparent); font-weight: 600; }`],
+    ];
+    for (const [f, isi] of sah) expect(periksaSumber(f, isi), isi).toEqual([]);
+  });
+
+  it("ru1_ac22_palet_bawaan_tailwind_dimatikan", () => {
     expect(appCss).toMatch(/--color-\*:\s*initial/);
-    // Penjaga yang sama harus menangkap pelanggaran contoh (bukan hanya lolos karena tidak ada contoh).
-    const contoh = ["text-white", "bg-red-500", "border-blue-600/50", "ring-slate-300"];
-    for (const c of contoh) {
-      const [awalan] = c.split("-");
-      const ada = kelasDengan(c, awalan).filter((k) => !TOKEN.includes(k.nilai));
-      expect(ada.length, c).toBeGreaterThan(0);
-    }
   });
 
   it("ru1_nilai_token_sama_dengan_spec_dua_tema", () => {
@@ -104,13 +132,35 @@ describe("token dan gaya", () => {
       neg: ["#dc2626", "#e5484d"],
     };
     for (const [nama, nilai] of Object.entries(spec)) expect(t[nama], nama).toEqual(nilai);
-    // Garis tipis = warna teks 10%.
     expect(tokensCss).toMatch(/--line:\s*color-mix\(in srgb,\s*var\(--text\)\s*10%,\s*transparent\)/);
+  });
+
+  it("ru1_tanpa_amber_dan_tanpa_token_peringatan_dan_tanpa_rona_baru", () => {
+    const t = token();
+    // Pemilik menolak amber/oranye-cokelat di UI: token `warn` tidak boleh ada, dan tidak boleh kembali lewat nama lain.
+    expect(Object.keys(t).filter((n) => /warn|amber|orange|yellow|gold|brown|caution/.test(n))).toEqual([]);
+    expect(tokensCss).not.toMatch(/--(warn|amber|orange|yellow)/);
+    expect(appCss).not.toMatch(/--color-(warn|amber|orange|yellow)/);
+    // Semua token berona netral, biru, hijau, atau merah; tidak ada rona hangat (kuning/oranye/cokelat) atau ungu.
+    const salah: string[] = [];
+    for (const [nama, pasang] of Object.entries(t)) {
+      for (const hex of pasang) {
+        const { h, s } = rona(hex);
+        if (s < 0.25) continue; // netral
+        const biru = h >= 200 && h <= 260;
+        const hijau = h >= 120 && h <= 170;
+        const merah = h <= 10 || h >= 350;
+        if (!(biru || hijau || merah)) salah.push(`${nama} ${hex} rona ${Math.round(h)} jenuh ${s.toFixed(2)}`);
+      }
+    }
+    expect(salah).toEqual([]);
+    // Dan tidak ada kata/kelas amber di sumber mana pun.
+    const sumber = Object.entries(semua).filter(([, x]) => /(?<![\w.-])(warn|amber|orange)(?![\w-])|-(warn|amber|orange)\b/.test(x.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ""))).map(([f]) => f);
+    expect(sumber).toEqual([]);
   });
 
   it("ru1_tema_mengikuti_pengaturan_windows", () => {
     expect(tokensCss).toMatch(/color-scheme:\s*light dark/);
-    // Tema hanya ditentukan lewat color-scheme (mengikuti Windows); atribut data-theme hanya untuk uji manual dan mock.
     expect(tokensCss).not.toMatch(/prefers-color-scheme/);
   });
 
@@ -121,7 +171,6 @@ describe("token dan gaya", () => {
       ["text", ["bg", "side", "card", "raised"]],
       ["sec", ["bg", "side", "card", "raised"]],
       ["accent-ink", ["bg", "side", "card", "raised"]],
-      ["warn", ["bg", "side", "card"]],
       ["neg", ["side", "card"]],
       ["pos-ink", ["side", "card"]],
     ];
@@ -141,15 +190,15 @@ describe("token dan gaya", () => {
     for (const idx of [0, 1]) {
       if (rasio(t["on-accent"][idx], t.accent[idx]) < 4.5) gagal.push(`on-accent ${idx}`);
       if (rasio(t["on-neg"][idx], t.neg[idx]) < 4.5) gagal.push(`on-neg ${idx}`);
-      // Angka besar "dibebaskan" memakai pos: cukup 3:1 untuk teks besar.
       if (rasio(t.pos[idx], t.card[idx]) < 3) gagal.push(`pos besar ${idx}`);
-      // Cincin fokus (non-teks) 3:1 terhadap semua permukaan.
+      // Ikon merah (non-teks) 3:1 di kartu terpilih/permukaan naik.
+      if (rasio(t.neg[idx], t.raised[idx]) < 3) gagal.push(`ikon neg di raised ${idx}`);
       for (const p of ["bg", "side", "card", "raised"]) if (rasio(t.accent[idx], t[p][idx]) < 3) gagal.push(`fokus ${p} ${idx}`);
     }
     expect(gagal).toEqual([]);
   });
 
-  it("ru2_skala_tipografi_dan_bobot_maks_600", () => {
+  it("ru2_skala_tipografi_dan_mono_hanya_untuk_angka", () => {
     const skala: Record<string, [string, string]> = {
       title: ["24px", "32px"],
       panel: ["16px", "24px"],
@@ -161,60 +210,26 @@ describe("token dan gaya", () => {
       expect(appCss, nama).toMatch(new RegExp(`--text-${nama}:\\s*${ukuran}`));
       expect(appCss, nama).toMatch(new RegExp(`--text-${nama}--line-height:\\s*${tinggi}`));
     }
-    const terlarang = /\bfont-(bold|extrabold|black|heavy|thin|extralight|light)\b|font-\[[0-9]{3}\]|font-weight:\s*(700|800|900|bolder)/;
-    expect(Object.entries(semua).filter(([, x]) => terlarang.test(x)).map(([f]) => f)).toEqual([]);
-    // <b>, <strong> dan <th> memakai tebal bawaan browser (700): dilarang, atau dikunci di CSS dasar.
-    expect(Object.entries(kode).filter(([, x]) => /<(b|strong)[\s>]/.test(x)).map(([f]) => f)).toEqual([]);
     expect(appCss).toMatch(/\bth\b[^{]*\{[^}]*font-weight:\s*(400|500|600)/);
     expect(appCss).toMatch(/\b(b|strong)\b[^{]*\{[^}]*font-weight:\s*(500|600)/);
-    // Plex Mono hanya untuk angka, ukuran, waktu, keycap, isi file teks: lewat komponen Num/Key/TextContent.
     const boleh = ["../components/Num.tsx", "../components/Key.tsx", "../components/TextContent.tsx"];
     const mono = Object.entries(kode).filter(([f, x]) => /\bfont-mono\b/.test(x) && !boleh.includes(f)).map(([f]) => f);
     expect(mono).toEqual([]);
   });
 
-  it("ru3_jarak_kelipatan_4_baris_40_52_menu_36_sudut_8_12_16_tanpa_huruf_kapital", () => {
+  it("ru3_baris_40_52_menu_36_dan_sudut_8_12_16", () => {
     expect([ROW, ROW_TWO_LINES, MENU_ROW]).toEqual([40, 52, 36]);
     expect(appCss).toMatch(/--radius-control:\s*8px/);
     expect(appCss).toMatch(/--radius-card:\s*12px/);
     expect(appCss).toMatch(/--radius-dialog:\s*16px/);
-    // Pengecualian bernama (alasan wajib): sudut dalam 4 px pada keycap dan kotak centang 16 px.
-    const PENGECUALIAN: { file: string; kelas: string; alasan: string }[] = [
-      { file: "../components/Key.tsx", kelas: "rounded-sm", alasan: "sudut dalam keycap 4 px (Figma 'Tombol keyboard')" },
-      { file: "../components/Checkbox.tsx", kelas: "rounded-sm", alasan: "kotak centang 16 px bersudut 4 px" },
-    ];
-    expect(PENGECUALIAN.every((p) => p.alasan.length > 10)).toBe(true);
-    const salah: string[] = [];
-    const SPASI = "p|px|py|pt|pb|pl|pr|ps|pe|m|mx|my|mt|mb|ml|mr|ms|me|gap|gap-x|gap-y|space-x|space-y|size|w|h|min-w|min-h|max-w|max-h|top|right|bottom|left|inset|inset-x|inset-y|translate-x|translate-y|basis";
-    for (const [f, x] of Object.entries(kode)) {
-      if (/\b(uppercase|capitalize|lowercase)\b|text-transform:\s*(uppercase|capitalize)/.test(x)) salah.push(`${f}: huruf kapital paksa`);
-      // Langkah Tailwind harus bilangan bulat (x4 px): gap-1.5, px-1.5, mt-0.5 melanggar. Pecahan (w-2/5) dan px (p-px) boleh.
-      for (const m of x.matchAll(new RegExp(`(?<![\\w-])(?:[a-z0-9-]+:)*-?(?:${SPASI})-(\\d+\\.\\d+)(?![\\w./-])`, "g"))) salah.push(`${f}: langkah desimal ${m[0]}`);
-      // Nilai px sembarang di kelas harus kelipatan 4 (1px dan 2px untuk garis dan cincin).
-      for (const m of x.matchAll(/(?<![\w-])(?:[a-z0-9-]+:)*-?[a-z-]+-\[(-?\d+(?:\.\d+)?)px\]/g)) {
-        const n = Math.abs(Number(m[1]));
-        if (n % 4 !== 0 && n !== 1 && n !== 2) salah.push(`${f}: ${m[0]}`);
-      }
-      // Sudut: control 8, card 12, dialog 16, full, none.
-      for (const m of x.matchAll(/(?<![\w-])((?:[a-z0-9-]+:)*rounded(?:-(?:t|b|l|r|s|e|tl|tr|bl|br|ss|se|es|ee))?)(?:-([a-z0-9[\]./%-]+))?(?![\w-])/g)) {
-        const nilai = m[2];
-        if (nilai && ["control", "card", "dialog", "full", "none"].includes(nilai)) continue;
-        const kelas = m[0].replace(/^.*:/, "");
-        if (PENGECUALIAN.some((p) => p.file === f && p.kelas === kelas)) continue;
-        salah.push(`${f}: sudut ${m[0]}`);
-      }
-      // Ukuran huruf hanya dari skala R-U2.
-      for (const m of x.matchAll(/(?<![\w-])(?:[a-z0-9-]+:)*text-(xs|sm|base|lg|xl|[2-9]xl)(?![\w-])/g)) salah.push(`${f}: ukuran huruf ${m[0]}`);
-    }
-    expect(salah).toEqual([]);
   });
 
   it("ru4_r29_merah_penuh_hanya_di_tombol_dialog_dan_merah_hanya_untuk_hapus", () => {
-    // Latar merah penuh hanya boleh dikodekan di Button.tsx, yang membatasinya di dalam dialog.
     const penuh = Object.entries(kode).filter(([, x]) => /\bbg-neg(?![\w/-])/.test(x)).map(([f]) => f);
     expect(penuh).toEqual(["../components/Button.tsx"]);
-    // Token merah (neg) hanya di tombol hapus dan ikon dialog hapus; galat dan peringatan memakai warn.
+    // Token merah (neg) hanya di tombol hapus, ikon dialog hapus, dan ikon sampah "Kosongkan"; galat memakai teks netral.
     const merah = Object.entries(kode).filter(([, x]) => /(?<![\w-])(?:[a-z0-9-]+:)*[a-z]+-(on-)?neg(?![\w-])/.test(x)).map(([f]) => f).sort();
-    expect(merah).toEqual(["../components/Button.tsx", "../components/ConfirmDialog.tsx"]);
+    expect(merah).toEqual(["../components/Button.tsx", "../components/ConfirmDialog.tsx", "../components/Sidebar.tsx"]);
+    expect(TOKEN).not.toContain("warn");
   });
 });

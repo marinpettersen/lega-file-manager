@@ -3,11 +3,13 @@
  * Tema mengikuti pengaturan terang/gelap Windows lewat `color-scheme: light dark`; tiap token berisi
  * light-dark(terang, gelap). Atribut data-theme di <html> hanya untuk uji manual dan mock di browser.
  *
- * Nilai SPEC tidak diubah. Token turunan di bawah ini ditambahkan karena sebagian nilai SPEC tidak
- * mencapai kontras WCAG AA (4.5:1) di permukaan tertentu:
+ * Turunan untuk keterbacaan (accent-ink, pos-ink, on-accent, on-neg) tercantum di SPEC R-U1 (disetujui pemilik):
+ * sebagian nilai dasar tidak mencapai kontras WCAG AA (4.5:1) di permukaan tertentu.
  *  - muted hanya untuk teks di sisi/kartu (dan halaman gelap); di halaman terang dan permukaan naik pakai sec;
  *  - on-accent/on-neg: teks di atas tombol aksen/merah (gelap: putih di atas #3B82F6 hanya 3,7:1);
  *  - accent-ink: aksen sebagai teks; pos-ink: hijau sebagai teks kecil (pos hanya cukup untuk angka besar).
+ * --scrim dan --elev-pop diturunkan dari token teks/sisi (latar dan bayangan dialog), bukan warna baru.
+ * Tidak ada warna amber atau oranye: peringatan dan galat memakai teks netral terkuat, ikon, dan kata-kata.
  */
 :root {
   color-scheme: light dark;
@@ -30,7 +32,6 @@
   --pos-ink: light-dark(#15803d, #4cc38a);
   --neg: light-dark(#dc2626, #e5484d);
   --on-neg: light-dark(#ffffff, #07080d);
-  --warn: light-dark(#b45309, #f2b24c);
 
   --scrim: light-dark(color-mix(in srgb, var(--text) 45%, transparent), color-mix(in srgb, var(--side) 72%, transparent));
   --elev-pop: 0 8px 24px color-mix(in srgb, var(--text) 14%, transparent);

@@ -123,7 +123,7 @@ export function on<K extends keyof Events>(event: K, cb: (payload: Events[K]) =>
       if (lepas) f();
       else un = f;
     })
-    .catch((err) => console.warn(`Tidak bisa mendengarkan ${event}:`, err));
+    .catch((err) => console.error(`Tidak bisa mendengarkan ${event}:`, err));
   return () => {
     lepas = true;
     un?.();

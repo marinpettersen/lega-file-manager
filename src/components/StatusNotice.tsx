@@ -11,7 +11,7 @@ export function StatusNotice() {
   const galat = useApp((s) => s.statusError);
   if (status && !status.riwayat_tersedia) {
     return (
-      <Notice tone="warn" title="Riwayat tidak tersedia">
+      <Notice tone="peringatan" title="Riwayat tidak tersedia">
         Pindah, hapus, karantina, dan urungkan ditolak sampai Riwayat bisa ditulis lagi, karena setiap operasi dicatat dulu sebelum berjalan.{" "}
         {status.riwayat_pesan?.trim() || `Alasan ${NA.toLowerCase()}.`}
       </Notice>
@@ -19,7 +19,7 @@ export function StatusNotice() {
   }
   if (galat) {
     return (
-      <Notice tone="error" title="Status aplikasi tidak terbaca">
+      <Notice tone="galat" title="Status aplikasi tidak terbaca">
         {status ? "Lega tidak bisa memperbarui status Riwayat, jadi keadaan terakhir yang terlihat mungkin sudah berubah." : "Lega tidak bisa memastikan Riwayat siap, jadi operasi berkas mungkin ditolak."} {galat.pesan}
       </Notice>
     );

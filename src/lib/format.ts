@@ -12,7 +12,11 @@ const SATUAN = ["KB", "MB", "GB", "TB"] as const;
 /** `61,2 GB`, `512 B`. Satuan biner (1024), satu desimal, label KB/MB/GB/TB. */
 export function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n < 0) return NA;
-  if (n < 1024) return `${bulat.format(Math.round(n))} B`;
+  if (n < 1024) {
+    const r = Math.round(n);
+    if (r < 1024) return `${bulat.format(r)} B`; // 1023,6 B dibulatkan ke 1024: naik ke "1 KB", bukan "1.024 B"
+    return `1 ${SATUAN[0]}`;
+  }
   let nilai = n / 1024;
   let i = 0;
   // Pembulatan ke 1 desimal tidak boleh menghasilkan "1.024,0 MB": naik satu satuan bila sudah 1024.

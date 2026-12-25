@@ -24,7 +24,7 @@ export function usedFraction(d: DriveDto): number | null {
   return Math.min(1, Math.max(0, (d.total - d.free) / d.total));
 }
 
-/** Ruang kosong kurang dari 15%: bilah memakai warna peringatan. */
+/** Ruang kosong kurang dari 15%: kartu menulis "Hampir penuh" dan bilah memakai netral terkuat (bukan hanya warna). */
 export function isLowSpace(d: DriveDto): boolean {
   const u = usedFraction(d);
   return u !== null && u > 0.85;

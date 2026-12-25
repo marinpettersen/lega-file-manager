@@ -45,7 +45,7 @@ describe("kontras teks/permukaan yang benar-benar dirender (WCAG AA, dua tema)",
 
   it("ru1_ac22_toolbar_pemberitahuan_dan_bilah_bawah", () => {
     render(
-      <Shell toolbar={<AppToolbar />} sidebar={<Sidebar />} notice={<><StatusNotice /><Notice tone="error" title="Galat">Pesan galat.</Notice><Notice tone="info" title="Info">Pesan.</Notice></>}>
+      <Shell toolbar={<AppToolbar />} sidebar={<Sidebar />} notice={<><StatusNotice /><Notice tone="galat" title="Galat">Pesan galat.</Notice><Notice tone="info" title="Info">Pesan.</Notice></>}>
         <BottomBar left={<>Proyek Aurora dipilih</>} right={<Button kind="dangerOutline" keycap="Del">Pindahkan ke Recycle Bin</Button>} />
         <h1 className="text-title font-semibold text-text">Judul</h1>
         <p className="text-small text-sec">Keterangan</p>
@@ -91,7 +91,7 @@ describe("kontras teks/permukaan yang benar-benar dirender (WCAG AA, dua tema)",
   it("ru1_ac22_tabel_dan_daftar_virtual_dengan_baris_terpilih", () => {
     render(
       <div className="h-80 bg-card">
-        <VirtualList label="Tabel" role="grid" multiselectable count={20} columns="1fr 80px" header={<><ColumnHeader sort="asc" onSort={() => {}}>Nama</ColumnHeader><ColumnHeader>Ukuran</ColumnHeader></>}
+        <VirtualList label="Tabel" role="grid" multiselectable count={20} getKey={(i) => i} columns="1fr 80px" header={<><ColumnHeader sort="asc" onSort={() => {}}>Nama</ColumnHeader><ColumnHeader>Ukuran</ColumnHeader></>}
           selected={new Set([1])} renderRow={(i) => (<><GridCell>Berkas {i}</GridCell><GridCell>1 MB</GridCell></>)} />
       </div>,
     );

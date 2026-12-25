@@ -2,6 +2,29 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Fondasi UI: putaran perbaikan 2 (Tugas 15)
+- **Keputusan pemilik: tanpa amber.** Amber dan cokelat-jingga ditolak di seluruh UI. Token `--warn` dihapus. Peringatan dan galat memakai teks netral terkuat, ikon tersendiri (`TriangleAlert`, `CircleAlert`), dan kata-kata yang jelas, bukan merah (R-U4). Drive hampir penuh memakai bilah netral terkuat ditambah teks "Hampir penuh", jadi artinya tidak bergantung pada warna. Test gagal bila token `warn`, warna amber/jingga, atau rona baru muncul lagi. Ini berbeda dengan Figma yang masih menggambar meteran kuning-cokelat (perlu dicatat di SPEC §13).
+- **Apa dan kenapa:**
+  1. **VirtualList berbasis kunci:** `getKey` wajib; pilihan, jangkar, dan baris aktif disimpan menurut kunci, jadi urut ulang mempertahankan item yang sama, dan item yang tersaring atau terhapus keluar dari pilihan (hitungan dan aksi hanya mencakup item di daftar).
+  2. **Penjaga gaya struktural** (`src/test/guard.ts`): gaya sebaris hanya untuk properti posisi dan ukuran; nilai sembarang hanya untuk utilitas tata letak bernama.
+  3. Judul tabel ada di dalam wadah gulir dan lengket, jadi sejajar dengan kolom saat ada bilah gulir.
+  4. Toast yang ditutup saat dialog terbuka mengembalikan fokus ke dialog teratas.
+  5. Tumpukan dialog: menukar dialog memperbarui `inert`; menutup dialog bawah lebih dulu mewariskan pembuka asal.
+  6. **Keselamatan:** tombol yang ditekan dengan fokus di `<body>` hanya diteruskan ke dialog untuk selain Enter. Enter hanya mengembalikan fokus; baru penekanan berikutnya yang disengaja yang boleh mengonfirmasi (termasuk bila ditahan). Sebelumnya Enter dari body bisa mengonfirmasi penghapusan permanen.
+  7. `pushToast` tidak lagi melempar (bisa menutupi galat asli di `catch`); aksi terlarang dibuang dan dicatat di konsol, aturannya dijaga tipe dan test.
+  8. Panah, Home, End, Spasi, dan Ctrl+A di kolom teks atau pilihan dalam baris milik kontrol itu.
+  9. "Kosongkan" terbaca sebagai aksi hapus: teks netral dengan ikon sampah merah. Teks merah seperti Figma tidak lolos AA di kartu terpilih (4,19 terang, 4,26 gelap).
+  10. Kedua baris kartu drive memakai Plex Mono untuk angka dan ukuran (R-U2). `formatBytes(1023.6)` menjadi "1 KB".
+  11. Dua test yang mengaku membuktikan ID yang tidak dibuktikannya diganti namanya.
+  - Token turunan (`accent-ink`, `pos-ink`, `on-accent`, `on-neg`) kini tercantum di SPEC R-U1 (disetujui pemilik); `tokens.css` cocok dan komentar kepalanya diperbarui.
+- **Verifikasi:** `npm test` 125 lulus; `npm run build` (tsc, vite, cek-bundel, kontrol positif) lulus; `cargo test -p lega-core` dan `cargo test -p lega` (118) lulus. Kode Rust tidak diubah. Tangkapan layar baru dua tema dan dua ukuran; di Edge headless, kolom judul dan baris sejajar persis dengan bilah gulir 10 px dan judul tetap di atas saat digulir; konsol tema gelap tanpa galat. Aplikasi Tauri nyata tidak dijalankan di putaran ini.
+- **Bukti gagal:** test ditulis dulu: 26 gagal sebelum kode, lalu 2 untuk Enter dari body (`task-15-fix2-red.txt`). 15 mutasi, semuanya terbunuh (`task-15-fix2-mutasi.txt`).
+- **Checklist UI (R-U8):**
+  - *ui-ux-pro-max:* arti tidak bergantung pada warna saja (teks "Hampir penuh", ikon berbeda per jenis pemberitahuan); ikon hanya dari Lucide; fokus dan keyboard diuji; kontras diaudit di dua tema.
+  - *unslop (mode poles, periksa saja):* tanpa gradien, cahaya, kapital paksa, emoji, atau rona baru. Dua temuan kecil ditunda: lebar tiga toast yang bertumpuk tidak sama; di 960x600 daftar drive hanya menampilkan sekitar satu setengah kartu.
+  - *NN/g:* pencegahan galat (Enter nyasar tidak mengonfirmasi), pemulihan (pilihan tidak diam-diam berpindah item setelah diurutkan), visibilitas status ("Hampir penuh").
+  - *Laws of UX:* Jakob (pilihan mengikuti item seperti Explorer), Von Restorff (hanya ikon sampah yang berwarna di kartu), Postel (`pushToast` menerima masukan salah tanpa melempar).
+
 ## 2026-12-16 — Fondasi UI: putaran perbaikan 1 (Tugas 15)
 - **Apa dan kenapa:**
   0. **R-U2 (disetujui pemilik):** ukuran bulat tanpa ",0": `270 GB`, `2 TB`, `1 MB`; selain itu satu desimal (`61,2 GB`). Pembulatan yang menyentuh 1024 naik satuan (`1 MB`).

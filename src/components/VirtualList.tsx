@@ -1,8 +1,11 @@
-import { useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useVirtualizer, defaultRangeExtractor } from "@tanstack/react-virtual";
 import { cx } from "../lib/cx";
 import { ROW } from "../lib/layout";
+import { isTypingTarget } from "../lib/shortcuts";
+
+export type Kunci = string | number;
 
 export interface VirtualListProps {
   /** Jumlah baris seluruhnya (boleh ratusan ribu). Hanya yang terlihat yang dirender. */
@@ -10,6 +13,12 @@ export interface VirtualListProps {
   /** Tinggi tetap tiap baris: ROW (40) atau ROW_TWO_LINES (52). */
   rowHeight?: number;
   renderRow: (index: number) => ReactNode;
+  /**
+   * Kunci stabil tiap baris (id node atau path), BUKAN indeks. Baris aktif, jangkar, dan pilihan disimpan menurut kunci,
+   * jadi tetap menunjuk item yang sama setelah daftar diurutkan atau disaring. Bungkus dengan `useCallback` terhadap
+   * datanya: identitasnya berubah tepat saat daftar berubah, dan pemangkasan pilihan hanya berjalan saat itu.
+   */
+  getKey: (index: number) => Kunci;
   /** Nama daftar untuk pembaca layar. */
   label: string;
   /**
@@ -17,19 +26,20 @@ export interface VirtualListProps {
    * Satu komponen untuk semuanya; tabel File Besar memakai `grid` dengan `columns` dan `header`.
    */
   role?: "listbox" | "grid" | "list";
-  /** Baris aktif (terkontrol). Tanpa ini daftar mengurusnya sendiri. */
-  activeIndex?: number;
-  onActiveIndexChange?: (index: number) => void;
+  /** Kunci baris aktif (terkontrol). Tanpa ini daftar mengurusnya sendiri. */
+  activeKey?: Kunci;
+  /** Dipanggil saat baris aktif berubah, termasuk saat baris aktif hilang dari daftar (berpindah ke tetangga). */
+  onActiveKeyChange?: (key: Kunci, index: number) => void;
   /** Enter atau klik dua kali pada baris. */
-  onActivate?: (index: number) => void;
+  onActivate?: (index: number, key: Kunci) => void;
   /** Pilihan ganda: Spasi menandai, Shift+panah/Shift+klik memilih rentang, Ctrl+klik menandai, Ctrl+A semua. */
   multiselectable?: boolean;
-  /** Baris yang terpilih (terkontrol). Tanpa ini daftar menyimpannya sendiri. */
-  selected?: ReadonlySet<number>;
-  onSelectedChange?: (selected: ReadonlySet<number>) => void;
+  /** Kunci yang terpilih (terkontrol). Kunci yang hilang dari daftar dipangkas otomatis lewat `onSelectedChange`. */
+  selected?: ReadonlySet<Kunci>;
+  onSelectedChange?: (selected: ReadonlySet<Kunci>) => void;
   /** `grid`: nilai `grid-template-columns` untuk judul dan semua baris, mis. "40px 1fr 96px". */
   columns?: string;
-  /** `grid`: sel judul kolom (`<ColumnHeader>`), di luar area gulir. */
+  /** `grid`: sel judul kolom (`<ColumnHeader>`); lengket di atas dan memakai lebar yang sama dengan baris. */
   header?: ReactNode;
   overscan?: number;
   className?: string;
@@ -43,15 +53,17 @@ const KONTROL = "button, input, select, textarea, a, label, [role=button], [role
  * dan selalu baris aktif) yang ada di DOM. Fokus tetap di wadah (`aria-activedescendant`), jadi panah, Home, End,
  * PageUp/PageDown, Enter, Spasi, Shift, dan Ctrl+A bekerja tanpa merender baris yang tidak terlihat. Kotak centang dan
  * tombol boleh ada di dalam baris; klik padanya tidak mengubah pilihan baris dan Spasi/Enter tetap milik kontrolnya.
+ * Panah, Home, End, dan Ctrl+A di kolom teks atau pilihan di dalam baris adalah milik kontrol itu.
  */
 export function VirtualList({
   count,
   rowHeight = ROW,
   renderRow,
+  getKey,
   label,
   role = "listbox",
-  activeIndex,
-  onActiveIndexChange,
+  activeKey,
+  onActiveKeyChange,
   onActivate,
   multiselectable,
   selected,
@@ -64,20 +76,47 @@ export function VirtualList({
   const induk = useRef<HTMLDivElement>(null);
   const wadah = useRef<HTMLDivElement>(null);
   const idDaftar = useId();
-  const [aktifSendiri, setAktifSendiri] = useState(0);
-  const [terpilihSendiri, setTerpilihSendiri] = useState<ReadonlySet<number>>(new Set());
-  const jangkar = useRef(0);
+  const [aktifSendiri, setAktifSendiri] = useState<Kunci | undefined>(undefined);
+  const [terpilihSendiri, setTerpilihSendiri] = useState<ReadonlySet<Kunci>>(new Set());
+  const jangkar = useRef<Kunci | undefined>(undefined);
+  const indeksTerakhir = useRef(0);
   const grid = role === "grid";
   const interaktif = role !== "list";
-  const aktif = Math.min(Math.max(activeIndex ?? aktifSendiri, 0), Math.max(count - 1, 0));
+  const adaJudul = grid && header !== undefined;
+  const margin = adaJudul ? ROW : 0;
+  const kunciAktif = activeKey ?? aktifSendiri;
   const terpilih = selected ?? terpilihSendiri;
-  const barisPertama = grid && header ? 2 : 1; // aria-rowindex baris data pertama
+  const barisPertama = adaJudul ? 2 : 1; // aria-rowindex baris data pertama
+
+  /** Indeks sekarang milik sebuah kunci, atau -1. Jalur cepat: indeks terakhir yang diketahui; selebihnya satu pindaian. */
+  const peta = useMemo(() => {
+    let m: Map<Kunci, number> | null = null;
+    return () => {
+      if (!m) {
+        m = new Map();
+        for (let i = 0; i < count; i++) m.set(getKey(i), i);
+      }
+      return m;
+    };
+  }, [count, getKey]);
+  const cariIndeks = (kunci: Kunci | undefined): number => {
+    if (kunci === undefined || count === 0) return -1;
+    const t = indeksTerakhir.current;
+    if (t < count && getKey(t) === kunci) return t;
+    return peta().get(kunci) ?? -1;
+  };
+
+  const adaIndeks = cariIndeks(kunciAktif);
+  // Baris aktif yang hilang jatuh ke tetangga pada posisi lama; efek di bawah melaporkannya.
+  const aktif = adaIndeks >= 0 ? adaIndeks : Math.min(Math.max(indeksTerakhir.current, 0), Math.max(count - 1, 0));
+  indeksTerakhir.current = aktif;
 
   const v = useVirtualizer({
     count,
     getScrollElement: () => induk.current,
     estimateSize: () => rowHeight,
     overscan,
+    scrollMargin: margin,
     // Baris aktif selalu ada di DOM supaya aria-activedescendant tidak menunjuk elemen yang tidak ada.
     rangeExtractor: (range) => {
       const dasar = defaultRangeExtractor(range);
@@ -86,28 +125,52 @@ export function VirtualList({
     },
   });
 
-  function ubahPilihan(baru: Set<number>) {
+  function ubahPilihan(baru: ReadonlySet<Kunci>) {
     setTerpilihSendiri(baru);
     onSelectedChange?.(baru);
   }
-  const rentang = (a: number, b: number) => {
-    const s = new Set<number>();
-    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) s.add(i);
+  function setAktifKunci(i: number) {
+    const k = getKey(i);
+    setAktifSendiri(k);
+    onActiveKeyChange?.(k, i);
+    return k;
+  }
+  const kunciRentang = (a: number, b: number) => {
+    const s = new Set<Kunci>();
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) s.add(getKey(i));
     return s;
   };
+  const indeksJangkar = () => {
+    const i = cariIndeks(jangkar.current);
+    return i >= 0 ? i : aktif;
+  };
+
+  // Daftar berubah (urut, saring, hapus): kunci yang hilang keluar dari pilihan, jangkar, dan baris aktif.
+  useEffect(() => {
+    if (terpilih.size > 0) {
+      const ada = new Set<Kunci>();
+      for (let i = 0; i < count; i++) ada.add(getKey(i));
+      const baru = new Set<Kunci>();
+      terpilih.forEach((k) => ada.has(k) && baru.add(k));
+      if (baru.size !== terpilih.size) ubahPilihan(baru);
+    }
+    if (jangkar.current !== undefined && cariIndeks(jangkar.current) < 0) jangkar.current = undefined;
+    if (count > 0 && kunciAktif !== undefined && cariIndeks(kunciAktif) < 0) setAktifKunci(aktif);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [count, getKey]);
 
   function pindahKe(i: number, opsi: { perluas?: boolean } = {}) {
     if (count === 0) return;
     const baru = Math.min(Math.max(i, 0), count - 1);
-    setAktifSendiri(baru);
-    onActiveIndexChange?.(baru);
-    if (multiselectable && opsi.perluas) ubahPilihan(rentang(jangkar.current, baru));
-    else jangkar.current = baru;
+    const k = setAktifKunci(baru);
+    indeksTerakhir.current = baru;
+    if (multiselectable && opsi.perluas) ubahPilihan(kunciRentang(indeksJangkar(), baru));
+    else jangkar.current = k;
     // Tinggi baris tetap, jadi posisi gulir dihitung langsung (scrollToIndex bawaan pustaka tidak menggulir di WebView).
     const el = induk.current;
     if (el) {
       const atas = baru * rowHeight;
-      const tinggi = el.clientHeight || el.offsetHeight;
+      const tinggi = (el.clientHeight || el.offsetHeight) - margin; // judul lengket menutup bagian atas
       if (atas < el.scrollTop) el.scrollTop = atas;
       else if (atas + rowHeight > el.scrollTop + tinggi) el.scrollTop = atas + rowHeight - tinggi;
     }
@@ -116,11 +179,15 @@ export function VirtualList({
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (!interaktif || e.altKey || e.metaKey) return;
     const target = e.target as HTMLElement;
+    // Kolom teks dan pilihan di dalam baris memakai panah, Home, End, Spasi, dan Ctrl+A untuk dirinya sendiri.
+    if (target !== wadah.current && isTypingTarget(target)) return;
     const dalamKontrol = target !== wadah.current && target.closest(KONTROL) !== null;
     if (e.ctrlKey) {
       if (e.key.toLowerCase() === "a" && multiselectable && !dalamKontrol) {
         e.preventDefault();
-        ubahPilihan(new Set(Array.from({ length: count }, (_, i) => i)));
+        const semua = new Set<Kunci>();
+        for (let i = 0; i < count; i++) semua.add(getKey(i));
+        ubahPilihan(semua);
       }
       return;
     }
@@ -137,34 +204,35 @@ export function VirtualList({
     if (dalamKontrol) return;
     if (e.key === " " && multiselectable && count > 0) {
       e.preventDefault();
+      const k = getKey(aktif);
       const s = new Set(terpilih);
-      if (s.has(aktif)) s.delete(aktif);
-      else s.add(aktif);
-      jangkar.current = aktif;
+      if (s.has(k)) s.delete(k);
+      else s.add(k);
+      jangkar.current = k;
       ubahPilihan(s);
     } else if (e.key === "Enter" && count > 0 && onActivate) {
       e.preventDefault();
-      onActivate(aktif);
+      onActivate(aktif, getKey(aktif));
     }
   }
 
   function onKlikBaris(e: MouseEvent<HTMLDivElement>, i: number) {
     if (!interaktif) return;
     const dariKontrol = (e.target as HTMLElement).closest(KONTROL) !== null;
-    setAktifSendiri(i);
-    onActiveIndexChange?.(i);
+    const k = setAktifKunci(i);
+    indeksTerakhir.current = i;
     if (dariKontrol) return; // kotak centang dan tombol mengurus dirinya sendiri; pilihan baris tidak berubah
     if (!multiselectable) return;
-    if (e.shiftKey) ubahPilihan(rentang(jangkar.current, i));
+    if (e.shiftKey) ubahPilihan(kunciRentang(indeksJangkar(), i));
     else if (e.ctrlKey || e.metaKey) {
       const s = new Set(terpilih);
-      if (s.has(i)) s.delete(i);
-      else s.add(i);
-      jangkar.current = i;
+      if (s.has(k)) s.delete(k);
+      else s.add(k);
+      jangkar.current = k;
       ubahPilihan(s);
     } else {
-      jangkar.current = i;
-      ubahPilihan(new Set([i]));
+      jangkar.current = k;
+      ubahPilihan(new Set([k]));
     }
   }
 
@@ -178,18 +246,19 @@ export function VirtualList({
       role={role}
       aria-label={label}
       aria-multiselectable={interaktif && multiselectable ? true : undefined}
-      aria-rowcount={grid ? count + (header ? 1 : 0) : undefined}
+      aria-rowcount={grid ? count + (adaJudul ? 1 : 0) : undefined}
       aria-activedescendant={interaktif && count > 0 ? idBaris(aktif) : undefined}
       tabIndex={interaktif ? 0 : undefined}
       onKeyDown={onKeyDown}
       className={cx("group flex h-full flex-col overflow-hidden rounded-card outline-none focus-visible:outline-2 focus-visible:outline-accent", className)}
     >
-      {grid && header ? (
-        <div role="row" aria-rowindex={1} style={gayaKolom} className="h-10 shrink-0 items-center border-b border-line bg-card px-4 text-small text-sec">
-          {header}
-        </div>
-      ) : null}
       <div ref={induk} data-gulir role={grid ? "rowgroup" : undefined} className="relative min-h-0 flex-1 overflow-auto">
+        {adaJudul ? (
+          // Di dalam wadah gulir dan lengket: lebarnya otomatis sama dengan baris, termasuk saat ada bilah gulir.
+          <div role="row" aria-rowindex={1} style={{ ...gayaKolom }} className="sticky top-0 z-10 h-10 items-center border-b border-line bg-card px-4 text-small text-sec">
+            {header}
+          </div>
+        ) : null}
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
           {v.getVirtualItems().map((item) => (
             <div
@@ -199,13 +268,13 @@ export function VirtualList({
               aria-posinset={grid ? undefined : item.index + 1}
               aria-setsize={grid ? undefined : count}
               aria-rowindex={grid ? item.index + barisPertama : undefined}
-              aria-selected={interaktif ? (multiselectable ? terpilih.has(item.index) : item.index === aktif) : undefined}
+              aria-selected={interaktif ? (multiselectable ? terpilih.has(getKey(item.index)) : item.index === aktif) : undefined}
               onClick={interaktif ? (e) => onKlikBaris(e, item.index) : undefined}
-              onDoubleClick={interaktif && onActivate ? () => onActivate(item.index) : undefined}
-              style={{ ...gayaKolom, position: "absolute", top: 0, left: 0, width: "100%", height: rowHeight, transform: `translateY(${item.start}px)` }}
+              onDoubleClick={interaktif && onActivate ? () => onActivate(item.index, getKey(item.index)) : undefined}
+              style={{ ...gayaKolom, position: "absolute", top: 0, left: 0, width: "100%", height: rowHeight, transform: `translateY(${item.start - margin}px)` }}
               className={cx(
                 interaktif && "items-center px-4",
-                interaktif && (multiselectable ? terpilih.has(item.index) : item.index === aktif) && "bg-raised",
+                interaktif && (multiselectable ? terpilih.has(getKey(item.index)) : item.index === aktif) && "bg-raised",
                 interaktif && item.index === aktif && "group-focus-visible:ring-2 group-focus-visible:ring-inset group-focus-visible:ring-accent",
               )}
             >

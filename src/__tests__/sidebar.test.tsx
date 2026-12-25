@@ -90,7 +90,7 @@ describe("Sidebar", () => {
     expect(toast.action).toBeUndefined();
   });
 
-  it("r1_menu_analisis_dan_riwayat_dengan_aria_current", () => {
+  it("menu_analisis_dan_riwayat_dengan_aria_current", () => {
     render(<Sidebar />);
     expect(screen.getByRole("button", { name: /Peta Disk/ })).toHaveAttribute("aria-current", "page");
     fireEvent.click(screen.getByRole("button", { name: /Duplikat/ }));
@@ -98,6 +98,35 @@ describe("Sidebar", () => {
     expect(screen.getByRole("button", { name: /Duplikat/ })).toHaveAttribute("aria-current", "page");
     expect(screen.getByRole("button", { name: /Peta Disk/ })).not.toHaveAttribute("aria-current");
     expect(screen.getByRole("button", { name: /Riwayat/ })).toHaveTextContent("4");
+  });
+
+  it("ru2_ru5_kedua_baris_kartu_memakai_plex_mono_untuk_angka_dan_ukuran", () => {
+    render(<Sidebar />);
+    const c = kartu("C:\\");
+    for (const angka of ["27,2 GB", "270 GB", "2,3 GB", "41"]) expect(within(c).getByText(angka).className, angka).toMatch(/font-mono/);
+    // Kata-kata di sekitarnya tetap Plex Sans.
+    expect(within(c).getByText("kosong dari").className).not.toMatch(/font-mono/);
+    expect(c.querySelector("p")!.textContent).toBe("Recycle Bin 2,3 GB · 41 item");
+  });
+
+  it("drive_hampir_penuh_diberi_teks_dan_bilah_netral_terkuat_tanpa_amber", () => {
+    render(<Sidebar />);
+    const c = kartu("C:\\"); // 10% kosong
+    expect(c).toHaveTextContent("Hampir penuh");
+    expect(within(c).getByRole("progressbar").firstElementChild!.className).toMatch(/\bbg-text\b/);
+    expect(kartu("E:\\")).not.toHaveTextContent("Hampir penuh"); // 59% kosong
+    expect(within(kartu("E:\\")).getByRole("progressbar").firstElementChild!.className).toMatch(/\bbg-sec\b/);
+    expect(document.body.innerHTML).not.toMatch(/warn|amber/);
+  });
+
+  it("kosongkan_terbaca_sebagai_aksi_hapus_ikon_sampah_merah_teks_netral_bukan_merah_penuh", () => {
+    render(<Sidebar />);
+    const b = within(kartu("C:\\")).getByRole("button", { name: /Kosongkan Recycle Bin/ });
+    expect(b.className).toMatch(/text-text/);
+    expect(b.className).not.toMatch(/accent|bg-neg|text-neg/);
+    const ikon = b.querySelector("svg.lucide-trash-2");
+    expect(ikon).not.toBeNull();
+    expect(ikon!.getAttribute("class")).toMatch(/text-neg/);
   });
 
   it("nav_utama_selalu_terlihat_hanya_daftar_drive_yang_menggulir", () => {

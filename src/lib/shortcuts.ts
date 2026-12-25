@@ -25,34 +25,61 @@ export const isKeyHeld = (key: string): boolean => ditahan.has(key);
 
 // --- Tumpukan dialog ---
 // Dialog bisa bertumpuk (dialog di atas dialog): hanya yang teratas menangani Esc, Enter, Tab, dan fokus.
-const tumpukan: symbol[] = [];
+interface Entri {
+  id: symbol;
+  panel: HTMLElement | null;
+  /** Elemen yang memegang fokus saat dialog dibuka; fokus dikembalikan ke sini saat ditutup. */
+  opener: Element | null;
+}
+const tumpukan: Entri[] = [];
 const pendengar = new Set<() => void>();
-const kabari = () => pendengar.forEach((f) => f());
+// Versi (bukan jumlah): menukar dialog (satu tutup, satu buka) tidak mengubah jumlah tetapi harus memicu render ulang.
+let versi = 0;
+const kabari = () => {
+  versi++;
+  pendengar.forEach((f) => f());
+};
 
-/** Dipanggil dialog saat terbuka; mengembalikan penanda dan fungsi pelepas. */
-export function registerDialog(): { id: symbol; release: () => void } {
-  const id = Symbol("dialog");
-  tumpukan.push(id);
+/** Dipanggil dialog saat terbuka; mengembalikan penanda dan fungsi pelepas (yang juga mengembalikan fokus). */
+export function registerDialog(panel: HTMLElement | null, opener: Element | null): { id: symbol; release: () => void } {
+  const entri: Entri = { id: Symbol("dialog"), panel, opener };
+  tumpukan.push(entri);
   kabari();
   let lepas = false;
   return {
-    id,
+    id: entri.id,
     release: () => {
       if (lepas) return;
       lepas = true;
-      const i = tumpukan.indexOf(id);
-      if (i >= 0) tumpukan.splice(i, 1);
+      const i = tumpukan.indexOf(entri);
+      if (i < 0) return;
+      const teratas = i === tumpukan.length - 1;
+      const di_atas = tumpukan[i + 1];
+      tumpukan.splice(i, 1);
+      if (!teratas) {
+        // Ditutup lebih dulu daripada dialog di atasnya: jangan mencuri fokus. Bila pembuka dialog di atas ada di
+        // dalam dialog ini (atau sudah terlepas), pembuka asal diwariskan supaya tidak hilang.
+        if (di_atas && (!di_atas.opener?.isConnected || entri.panel?.contains(di_atas.opener))) di_atas.opener = entri.opener;
+      } else {
+        const sasaran = entri.opener instanceof HTMLElement && entri.opener.isConnected ? entri.opener : null;
+        (sasaran ?? tumpukan[tumpukan.length - 1]?.panel)?.focus();
+      }
       kabari();
     },
   };
 }
 
-export const isTopDialog = (id: symbol): boolean => tumpukan[tumpukan.length - 1] === id;
+export const isTopDialog = (id: symbol): boolean => tumpukan[tumpukan.length - 1]?.id === id;
 export const dialogCount = (): number => tumpukan.length;
+export const dialogVersion = (): number => versi;
 export const subscribeDialogs = (f: () => void): (() => void) => {
   pendengar.add(f);
   return () => void pendengar.delete(f);
 };
+/** Memindahkan fokus ke dialog teratas (mis. setelah toast yang difokus ditutup). */
+export function focusTopDialog(): void {
+  tumpukan[tumpukan.length - 1]?.panel?.focus();
+}
 /** Ada dialog terbuka? Pintasan tunggal global mati selama ya. */
 export const isDialogOpen = (): boolean =>
   tumpukan.length > 0 || (typeof document !== "undefined" && document.querySelector('[aria-modal="true"]') !== null);

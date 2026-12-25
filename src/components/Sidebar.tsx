@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { Copy, Eraser, File, FolderInput, HardDrive, History, LayoutGrid, TriangleAlert, Unplug, Usb, type LucideIcon } from "lucide-react";
+import { Copy, Eraser, File, FolderInput, HardDrive, History, LayoutGrid, Trash2, TriangleAlert, Unplug, Usb, type LucideIcon } from "lucide-react";
 import { api, toAppError } from "../lib/api";
 import { driveFree, driveLetter, driveTitle, isLowSpace, recycleText, recycleView, usedFraction } from "../lib/drive";
-import { NA } from "../lib/format";
+import { formatCount, NA } from "../lib/format";
 import { cx } from "../lib/cx";
 import { MENU_ROW } from "../lib/layout";
 import { notify, useApp, useSelectedDrive, type Screen } from "../lib/store";
@@ -32,6 +32,7 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
   const bebas = driveFree(drive);
   const used = usedFraction(drive);
   const recycle = recycleView(drive);
+  const hampirPenuh = isLowSpace(drive);
   const jenis = [drive.kind, drive.fs].filter(Boolean).join(" · ");
   return (
     <div role="group" aria-label={judul} title={jenis || undefined} aria-current={dipilih ? "true" : undefined} className={cx("rounded-control", dipilih && "bg-raised")}>
@@ -44,11 +45,12 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
       >
         <span className="flex items-center gap-3">
           <Ikon aria-hidden="true" size={16} className="shrink-0 text-sec" />
-          <span className={cx("min-w-0 truncate text-body", siap ? (dipilih ? "font-medium text-text" : "text-text") : "text-sec")}>{judul}</span>
+          <span className={cx("min-w-0 flex-1 truncate text-body", siap ? (dipilih ? "font-medium text-text" : "text-text") : "text-sec")}>{judul}</span>
+          {hampirPenuh ? <span className="shrink-0 text-meta font-medium text-text">Hampir penuh</span> : null}
         </span>
         {siap ? (
           <>
-            <Meter label={`Ruang terpakai ${judul}`} value={used} tone={isLowSpace(drive) ? "warn" : "ink"} className="mt-2" />
+            <Meter label={`Ruang terpakai ${judul}`} value={used} tone={hampirPenuh ? "strong" : "ink"} className="mt-2" />
             <span className="mt-1 flex items-baseline gap-1 text-meta text-sec">
               <Num>{bebas.free}</Num>
               <span>kosong dari</span>
@@ -64,14 +66,22 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
       </button>
       {recycle ? (
         <div className="px-3 pb-2 text-meta text-sec">
-          <p title={recycle.jenis === "mati" ? "Windows diatur menghapus langsung, jadi Lega tidak menghapus ke drive ini." : undefined}>{recycleText(drive)}</p>
           {recycle.jenis === "ada" && !recycle.kosong ? (
+            <p>
+              Recycle Bin <Num>{recycle.ukuran}</Num> · <Num>{formatCount(recycle.items)}</Num> item
+            </p>
+          ) : (
+            <p title={recycle.jenis === "mati" ? "Windows diatur menghapus langsung, jadi Lega tidak menghapus ke drive ini." : undefined}>{recycleText(drive)}</p>
+          )}
+          {recycle.jenis === "ada" && !recycle.kosong ? (
+            // Aksi hapus: teks netral (merah gagal AA di kartu terpilih) dengan ikon sampah merah; tidak pernah merah penuh.
             <button
               type="button"
               onClick={onKosongkan}
               aria-label={`Kosongkan Recycle Bin drive ${driveLetter(drive)}`}
-              className="inline-flex h-7 items-center rounded-control text-meta text-accent-ink hover:underline"
+              className="inline-flex h-7 items-center gap-1 rounded-control text-meta font-medium text-text hover:underline"
             >
+              <Trash2 aria-hidden="true" size={14} className="text-neg" />
               Kosongkan
             </button>
           ) : null}
@@ -178,7 +188,7 @@ export function Sidebar() {
           lencana={
             riwayatMati ? (
               <span title="Riwayat tidak tersedia">
-                <TriangleAlert aria-hidden="true" size={16} className="text-warn" />
+                <TriangleAlert aria-hidden="true" size={16} className="text-text" />
                 <span className="sr-only">Riwayat tidak tersedia</span>
               </span>
             ) : historyCount !== null ? (

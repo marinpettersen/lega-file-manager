@@ -4,15 +4,18 @@ import { useState } from "react";
 import { ColumnHeader, GridCell, VirtualList } from "../components/VirtualList";
 import { Checkbox } from "../components/Checkbox";
 
+type Kunci = string | number;
+
 function Daftar({ count, onActivate }: { count: number; onActivate?: (i: number) => void }) {
-  const [aktif, setAktif] = useState(0);
+  const [aktif, setAktif] = useState<Kunci>(0);
   return (
     <VirtualList
       label="Hasil uji"
       count={count}
       rowHeight={40}
-      activeIndex={aktif}
-      onActiveIndexChange={setAktif}
+      getKey={(i) => i}
+      activeKey={aktif}
+      onActiveKeyChange={setAktif}
       onActivate={onActivate}
       renderRow={(i) => <span>Baris {i + 1}</span>}
     />
@@ -57,7 +60,7 @@ describe("VirtualList (daftar)", () => {
     fireEvent.keyDown(lb, { key: "ArrowDown" });
     expect(lb.getAttribute("aria-activedescendant")).toMatch(/-99999$/);
     fireEvent.keyDown(lb, { key: "Enter" });
-    expect(onActivate).toHaveBeenCalledWith(99999);
+    expect(onActivate).toHaveBeenCalledWith(99999, 99999);
     fireEvent.keyDown(lb, { key: "Home" });
     expect(lb.getAttribute("aria-activedescendant")).toMatch(/-0$/);
     fireEvent.keyDown(lb, { key: "ArrowUp" });
@@ -67,7 +70,7 @@ describe("VirtualList (daftar)", () => {
   it("ru7_elemen_aktif_selalu_ada_di_dom_walau_di_luar_jendela_gulir", () => {
     render(<Daftar count={100_000} />);
     const lb = screen.getByRole("listbox");
-    fireEvent.keyDown(lb, { key: "End" }); // belum ada gulir: jendela masih di awal
+    fireEvent.keyDown(lb, { key: "End" });
     const id = lb.getAttribute("aria-activedescendant")!;
     expect(document.getElementById(id)).not.toBeNull();
     expect(document.getElementById(id)).toHaveAttribute("aria-posinset", "100000");
@@ -86,7 +89,6 @@ describe("VirtualList (daftar)", () => {
     expect(terakhir).toHaveAttribute("aria-posinset", "100000");
     expect(terakhir).toHaveTextContent("Baris 100000");
     expect(screen.queryByText("Baris 500")).toBeNull();
-    // Baris aktif (0) tetap ada di DOM walau jauh di luar jendela, supaya aria-activedescendant valid.
     expect(document.getElementById(lb.getAttribute("aria-activedescendant")!)).not.toBeNull();
   });
 
@@ -99,15 +101,21 @@ describe("VirtualList (daftar)", () => {
     fireEvent.click(screen.getByText("Baris 4"));
     expect(screen.getByRole("listbox").getAttribute("aria-activedescendant")).toMatch(/-3$/);
     fireEvent.doubleClick(screen.getByText("Baris 4"));
-    expect(onActivate).toHaveBeenCalledWith(3);
+    expect(onActivate).toHaveBeenCalledWith(3, 3);
   });
 });
 
-function Tabel({ count = 200, onSelected }: { count?: number; onSelected?: (s: ReadonlySet<number>) => void }) {
-  const [aktif, setAktif] = useState(0);
-  const [dipilih, setDipilih] = useState<ReadonlySet<number>>(new Set());
-  const [urut, setUrut] = useState<"asc" | "desc">("desc");
-  function ubah(s: ReadonlySet<number>) {
+interface Item {
+  id: string;
+  nama: string;
+}
+const buat = (n: number): Item[] => Array.from({ length: n }, (_, i) => ({ id: `f${i + 1}`, nama: `Berkas ${i + 1}` }));
+const urutan = (s: ReadonlySet<Kunci>) => Array.from(s).map(String).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+
+function Tabel({ items, onSelected, onActive }: { items: Item[]; onSelected?: (s: ReadonlySet<Kunci>) => void; onActive?: (k: Kunci) => void }) {
+  const [aktif, setAktif] = useState<Kunci | undefined>(items[0]?.id);
+  const [dipilih, setDipilih] = useState<ReadonlySet<Kunci>>(new Set());
+  function ubah(s: ReadonlySet<Kunci>) {
     setDipilih(s);
     onSelected?.(s);
   }
@@ -116,36 +124,45 @@ function Tabel({ count = 200, onSelected }: { count?: number; onSelected?: (s: R
       label="Tabel File Besar"
       role="grid"
       multiselectable
-      count={count}
-      columns="40px 1fr 80px"
+      count={items.length}
+      getKey={(i) => items[i].id}
+      columns="40px 1fr 80px 120px"
       header={
         <>
           <ColumnHeader>Pilih</ColumnHeader>
-          <ColumnHeader sort={urut} onSort={() => setUrut(urut === "desc" ? "asc" : "desc")}>Ukuran</ColumnHeader>
+          <ColumnHeader sort="desc" onSort={() => {}}>Ukuran</ColumnHeader>
           <ColumnHeader>Aksi</ColumnHeader>
+          <ColumnHeader>Catatan</ColumnHeader>
         </>
       }
-      activeIndex={aktif}
-      onActiveIndexChange={setAktif}
+      activeKey={aktif}
+      onActiveKeyChange={(k) => {
+        setAktif(k);
+        onActive?.(k);
+      }}
       selected={dipilih}
       onSelectedChange={ubah}
       renderRow={(i) => (
         <>
           <GridCell>
             <Checkbox
-              ariaLabel={`Pilih baris ${i + 1}`}
-              checked={dipilih.has(i)}
+              ariaLabel={`Pilih ${items[i].nama}`}
+              checked={dipilih.has(items[i].id)}
               onChange={(c) => {
                 const s = new Set(dipilih);
-                if (c) s.add(i);
-                else s.delete(i);
+                if (c) s.add(items[i].id);
+                else s.delete(items[i].id);
                 ubah(s);
               }}
             />
           </GridCell>
-          <GridCell>Berkas {i + 1}</GridCell>
+          <GridCell>{items[i].nama}</GridCell>
           <GridCell>
             <button>Buka {i + 1}</button>
+          </GridCell>
+          <GridCell>
+            <input aria-label={`Catatan ${items[i].nama}`} />
+            <select aria-label={`Jenis ${items[i].nama}`}><option>a</option><option>b</option></select>
           </GridCell>
         </>
       )}
@@ -153,104 +170,179 @@ function Tabel({ count = 200, onSelected }: { count?: number; onSelected?: (s: R
   );
 }
 
-const urutan = (s: ReadonlySet<number>) => Array.from(s).sort((a, b) => a - b);
-const baris = (n: number) => screen.getByText(`Berkas ${n}`).closest("[role=row]") as HTMLElement;
+const baris = (nama: string) => screen.getByText(nama, { selector: "[role=gridcell]" }).closest("[role=row]") as HTMLElement;
 
-describe("VirtualList (tabel dan pilihan ganda)", () => {
-  it("ru7_peran_grid_header_kolom_baris_dan_sel", () => {
-    render(<Tabel count={100_000} />);
+describe("VirtualList (tabel dan pilihan ganda berbasis kunci)", () => {
+  it("ru7_peran_grid_header_kolom_baris_dan_sel_dan_header_ikut_lebar_gulir", () => {
+    render(<Tabel items={buat(100_000)} />);
     const g = screen.getByRole("grid", { name: "Tabel File Besar" });
-    expect(g).toHaveAttribute("aria-rowcount", "100001"); // termasuk baris judul
+    expect(g).toHaveAttribute("aria-rowcount", "100001");
     expect(g).toHaveAttribute("aria-multiselectable", "true");
     const judul = within(g).getAllByRole("columnheader");
-    expect(judul.map((h) => h.textContent)).toEqual(["Pilih", "Ukuran", "Aksi"]);
+    expect(judul.map((h) => h.textContent)).toEqual(["Pilih", "Ukuran", "Aksi", "Catatan"]);
     expect(judul[1]).toHaveAttribute("aria-sort", "descending");
-    expect(judul[0]).not.toHaveAttribute("aria-sort");
-    expect(judul[0].closest("[role=row]")).toHaveAttribute("aria-rowindex", "1");
-    const baris1 = baris(1);
-    expect(baris1).toHaveAttribute("aria-rowindex", "2");
-    expect(within(baris1).getAllByRole("gridcell")).toHaveLength(3);
+    const barisJudul = judul[0].closest("[role=row]") as HTMLElement;
+    expect(barisJudul).toHaveAttribute("aria-rowindex", "1");
+    // Judul berada di dalam wadah gulir (lengket) supaya lebarnya sama dengan baris saat ada bilah gulir.
+    expect(barisJudul.closest("[data-gulir]")).not.toBeNull();
+    expect(barisJudul.className).toMatch(/\bsticky\b/);
+    const b1 = baris("Berkas 1");
+    expect(b1).toHaveAttribute("aria-rowindex", "2");
+    expect(within(b1).getAllByRole("gridcell")).toHaveLength(4);
     expect(screen.getAllByRole("row").length).toBeLessThan(60);
-    // Urutan kolom lewat tombol di judul.
-    fireEvent.click(within(judul[1]).getByRole("button"));
-    expect(screen.getAllByRole("columnheader")[1]).toHaveAttribute("aria-sort", "ascending");
+  });
+
+  it("ru7_pilihan_berbasis_kunci_bertahan_saat_diurutkan_ulang", () => {
+    const sel: ReadonlySet<Kunci>[] = [];
+    // 12 baris: semuanya ikut dirender (jendela 400 px + cadangan), jadi urutan mana pun bisa diperiksa.
+    const { rerender } = render(<Tabel items={buat(12)} onSelected={(s) => sel.push(s)} />);
+    fireEvent.click(within(baris("Berkas 3")).getByRole("checkbox"));
+    fireEvent.click(within(baris("Berkas 5")).getByRole("checkbox"));
+    expect(urutan(sel[sel.length - 1])).toEqual(["f3", "f5"]);
+    const n = sel.length;
+    rerender(<Tabel items={buat(12).reverse()} onSelected={(s) => sel.push(s)} />); // urut menurun: indeks berubah total
+    expect(baris("Berkas 3")).toHaveAttribute("aria-selected", "true");
+    expect(baris("Berkas 5")).toHaveAttribute("aria-selected", "true");
+    expect(baris("Berkas 4")).toHaveAttribute("aria-selected", "false");
+    expect(within(baris("Berkas 3")).getByRole("checkbox")).toBeChecked();
+    expect(sel.length).toBe(n); // tidak ada perubahan pilihan karena semua item masih ada
+  });
+
+  it("ru7_item_yang_disaring_atau_dihapus_keluar_dari_pilihan", () => {
+    const sel: ReadonlySet<Kunci>[] = [];
+    const semua = buat(20);
+    const { rerender } = render(<Tabel items={semua} onSelected={(s) => sel.push(s)} />);
+    for (const n of [3, 5, 9]) fireEvent.click(within(baris(`Berkas ${n}`)).getByRole("checkbox"));
+    expect(urutan(sel[sel.length - 1])).toEqual(["f3", "f5", "f9"]);
+    // Disaring: hanya berkas bernomor ganjil > 4 yang tampil.
+    rerender(<Tabel items={semua.filter((x) => Number(x.id.slice(1)) > 4)} onSelected={(s) => sel.push(s)} />);
+    expect(urutan(sel[sel.length - 1])).toEqual(["f5", "f9"]); // f3 tersaring: keluar dari pilihan
+    // Dihapus: f5 dihapus dari daftar.
+    rerender(<Tabel items={semua.filter((x) => Number(x.id.slice(1)) > 4 && x.id !== "f5")} onSelected={(s) => sel.push(s)} />);
+    expect(urutan(sel[sel.length - 1])).toEqual(["f9"]);
+    // Daftar kosong: pilihan kosong.
+    rerender(<Tabel items={[]} onSelected={(s) => sel.push(s)} />);
+    expect(sel[sel.length - 1].size).toBe(0);
+  });
+
+  it("ru7_rentang_shift_dihitung_pada_urutan_sekarang_setelah_diurutkan", () => {
+    const sel: ReadonlySet<Kunci>[] = [];
+    const { rerender } = render(<Tabel items={buat(20)} onSelected={(s) => sel.push(s)} />);
+    fireEvent.click(screen.getByText("Berkas 3")); // jangkar f3 (indeks 2)
+    rerender(<Tabel items={buat(20).reverse()} onSelected={(s) => sel.push(s)} />); // f3 kini di indeks 17
+    fireEvent.click(screen.getByText("Berkas 15"), { shiftKey: true }); // f15 di indeks 5
+    expect(urutan(sel[sel.length - 1])).toEqual(Array.from({ length: 13 }, (_, i) => `f${i + 3}`)); // f3..f15
+  });
+
+  it("ru7_baris_aktif_mengikuti_item_yang_sama_setelah_diurutkan_dan_pindah_bila_dihapus", () => {
+    const aktif: Kunci[] = [];
+    const semua = buat(20);
+    const { rerender } = render(<Tabel items={semua} onActive={(k) => aktif.push(k)} />);
+    fireEvent.click(screen.getByText("Berkas 4"));
+    const grid = () => screen.getByRole("grid");
+    const teksAktif = () => document.getElementById(grid().getAttribute("aria-activedescendant")!)!.textContent;
+    expect(teksAktif()).toContain("Berkas 4");
+    rerender(<Tabel items={buat(20).reverse()} onActive={(k) => aktif.push(k)} />);
+    expect(teksAktif()).toContain("Berkas 4"); // item yang sama, indeks berbeda
+    const n = aktif.length;
+    rerender(<Tabel items={semua.filter((x) => x.id !== "f4")} onActive={(k) => aktif.push(k)} />);
+    expect(aktif.length).toBeGreaterThan(n); // baris aktif dihapus: berpindah ke tetangga dan dilaporkan
+    expect(document.getElementById(grid().getAttribute("aria-activedescendant")!)).not.toBeNull();
   });
 
   it("ru7_kotak_centang_dan_tombol_di_dalam_baris_bekerja_tanpa_mengubah_pilihan_baris_lain", () => {
-    const dipilih: ReadonlySet<number>[] = [];
-    render(<Tabel onSelected={(s) => dipilih.push(s)} />);
-    fireEvent.click(within(baris(3)).getByRole("checkbox"));
-    fireEvent.click(within(baris(5)).getByRole("checkbox"));
-    expect(urutan(dipilih[dipilih.length - 1])).toEqual([2, 4]);
-    // Klik tombol di baris: tidak mengganti pilihan.
-    fireEvent.click(within(baris(8)).getByRole("button"));
-    expect(urutan(dipilih[dipilih.length - 1])).toEqual([2, 4]);
-    expect(within(baris(3)).getByRole("checkbox")).toBeChecked();
-    expect(baris(3)).toHaveAttribute("aria-selected", "true");
-    expect(baris(4)).toHaveAttribute("aria-selected", "false");
-    // Spasi pada kotak centang adalah milik kotak centang, bukan pintasan daftar.
+    const dipilih: ReadonlySet<Kunci>[] = [];
+    render(<Tabel items={buat(200)} onSelected={(s) => dipilih.push(s)} />);
+    fireEvent.click(within(baris("Berkas 3")).getByRole("checkbox"));
+    fireEvent.click(within(baris("Berkas 5")).getByRole("checkbox"));
+    expect(urutan(dipilih[dipilih.length - 1])).toEqual(["f3", "f5"]);
+    fireEvent.click(within(baris("Berkas 8")).getByRole("button"));
+    expect(urutan(dipilih[dipilih.length - 1])).toEqual(["f3", "f5"]);
+    expect(baris("Berkas 3")).toHaveAttribute("aria-selected", "true");
+    expect(baris("Berkas 4")).toHaveAttribute("aria-selected", "false");
     const n = dipilih.length;
-    fireEvent.keyDown(within(baris(3)).getByRole("checkbox"), { key: " " });
+    fireEvent.keyDown(within(baris("Berkas 3")).getByRole("checkbox"), { key: " " });
     expect(dipilih.length).toBe(n);
   });
 
   it("ru7_spasi_menandai_baris_aktif_shift_panah_memperluas_rentang_ctrl_a_semua", () => {
-    const dipilih: ReadonlySet<number>[] = [];
-    render(<Tabel onSelected={(s) => dipilih.push(s)} />);
+    const dipilih: ReadonlySet<Kunci>[] = [];
+    render(<Tabel items={buat(200)} onSelected={(s) => dipilih.push(s)} />);
     const g = screen.getByRole("grid");
     g.focus();
     const terakhir = () => urutan(dipilih[dipilih.length - 1]);
     fireEvent.keyDown(g, { key: " " });
-    expect(terakhir()).toEqual([0]);
-    fireEvent.keyDown(g, { key: " " }); // spasi lagi: lepas
+    expect(terakhir()).toEqual(["f1"]);
+    fireEvent.keyDown(g, { key: " " });
     expect(terakhir()).toEqual([]);
     fireEvent.keyDown(g, { key: "ArrowDown" });
-    fireEvent.keyDown(g, { key: "ArrowDown" }); // aktif 2, jangkar 2 (panah biasa memindahkan jangkar)
+    fireEvent.keyDown(g, { key: "ArrowDown" }); // aktif f3, jangkar f3
     fireEvent.keyDown(g, { key: "ArrowDown", shiftKey: true });
     fireEvent.keyDown(g, { key: "ArrowDown", shiftKey: true });
-    expect(terakhir()).toEqual([2, 3, 4]);
+    expect(terakhir()).toEqual(["f3", "f4", "f5"]);
     fireEvent.keyDown(g, { key: "ArrowUp", shiftKey: true });
-    expect(terakhir()).toEqual([2, 3]);
+    expect(terakhir()).toEqual(["f3", "f4"]);
     fireEvent.keyDown(g, { key: "End", shiftKey: true });
-    expect(terakhir()[0]).toBe(2);
-    expect(terakhir()[terakhir().length - 1]).toBe(199);
+    expect(terakhir()[0]).toBe("f3");
+    expect(terakhir()[terakhir().length - 1]).toBe("f200");
     fireEvent.keyDown(g, { key: "a", ctrlKey: true });
     expect(terakhir()).toHaveLength(200);
   });
 
   it("ru7_klik_shift_klik_dan_ctrl_klik_pada_baris", () => {
-    const dipilih: ReadonlySet<number>[] = [];
-    render(<Tabel onSelected={(s) => dipilih.push(s)} />);
+    const dipilih: ReadonlySet<Kunci>[] = [];
+    render(<Tabel items={buat(200)} onSelected={(s) => dipilih.push(s)} />);
     const terakhir = () => urutan(dipilih[dipilih.length - 1]);
     fireEvent.click(screen.getByText("Berkas 3"));
-    expect(terakhir()).toEqual([2]);
+    expect(terakhir()).toEqual(["f3"]);
     fireEvent.click(screen.getByText("Berkas 7"), { shiftKey: true });
-    expect(terakhir()).toEqual([2, 3, 4, 5, 6]);
+    expect(terakhir()).toEqual(["f3", "f4", "f5", "f6", "f7"]);
     fireEvent.click(screen.getByText("Berkas 10"), { ctrlKey: true });
-    expect(terakhir()).toEqual([2, 3, 4, 5, 6, 9]);
+    expect(terakhir()).toEqual(["f3", "f4", "f5", "f6", "f7", "f10"]);
     fireEvent.click(screen.getByText("Berkas 10"), { ctrlKey: true });
-    expect(terakhir()).toEqual([2, 3, 4, 5, 6]);
-    fireEvent.click(screen.getByText("Berkas 12")); // klik biasa mengganti pilihan
-    expect(terakhir()).toEqual([11]);
+    expect(terakhir()).toEqual(["f3", "f4", "f5", "f6", "f7"]);
+    fireEvent.click(screen.getByText("Berkas 12"));
+    expect(terakhir()).toEqual(["f12"]);
   });
 
-  it("ru7_ctrl_a_seratus_ribu_baris_dan_elemen_aktif_ada_di_dom", () => {
-    const dipilih: ReadonlySet<number>[] = [];
-    render(<Tabel count={100_000} onSelected={(s) => dipilih.push(s)} />);
+  it("ru7_ctrl_a_seratus_ribu_baris_cepat_dan_elemen_aktif_ada_di_dom", () => {
+    const dipilih: ReadonlySet<Kunci>[] = [];
+    render(<Tabel items={buat(100_000)} onSelected={(s) => dipilih.push(s)} />);
     const g = screen.getByRole("grid");
     g.focus();
+    const mulai = performance.now();
     fireEvent.keyDown(g, { key: "a", ctrlKey: true });
+    expect(performance.now() - mulai).toBeLessThan(1500);
     expect(dipilih[dipilih.length - 1].size).toBe(100_000);
     fireEvent.keyDown(g, { key: "End" });
     expect(document.getElementById(g.getAttribute("aria-activedescendant")!)).toHaveAttribute("aria-rowindex", "100001");
   });
 
   it("ru7_panah_dari_kotak_centang_dalam_baris_memindahkan_baris_aktif", () => {
-    render(<Tabel />);
-    const cek = within(baris(1)).getByRole("checkbox");
+    render(<Tabel items={buat(200)} />);
+    const cek = within(baris("Berkas 1")).getByRole("checkbox");
     cek.focus();
     fireEvent.keyDown(cek, { key: "ArrowDown" });
     expect(screen.getByRole("grid").getAttribute("aria-activedescendant")).toMatch(/-1$/);
-    expect(document.activeElement).toBe(screen.getByRole("grid")); // fokus kembali ke tabel
+    expect(document.activeElement).toBe(screen.getByRole("grid"));
+  });
+
+  it("ru7_panah_home_end_spasi_di_kolom_teks_atau_pilihan_dalam_baris_milik_kontrol_itu", () => {
+    const aktif: Kunci[] = [];
+    const sel: ReadonlySet<Kunci>[] = [];
+    render(<Tabel items={buat(200)} onActive={(k) => aktif.push(k)} onSelected={(s) => sel.push(s)} />);
+    const kolom = within(baris("Berkas 2")).getByLabelText("Catatan Berkas 2");
+    const pilih = within(baris("Berkas 2")).getByLabelText("Jenis Berkas 2");
+    for (const el of [kolom, pilih]) {
+      el.focus();
+      for (const key of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "PageDown", " ", "Enter"]) {
+        const dibatalkan = !fireEvent.keyDown(el, { key });
+        expect(dibatalkan, `${el.tagName} ${key}`).toBe(false); // tidak di-preventDefault: bawaan kontrol tetap jalan
+      }
+      fireEvent.keyDown(el, { key: "a", ctrlKey: true });
+      expect(document.activeElement).toBe(el); // fokus tidak dicuri
+    }
+    expect(aktif).toEqual([]);
+    expect(sel).toEqual([]);
   });
 });

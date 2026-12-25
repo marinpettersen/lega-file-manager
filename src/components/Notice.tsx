@@ -1,24 +1,23 @@
 import type { ReactNode } from "react";
-import { CircleAlert, TriangleAlert, Info } from "lucide-react";
+import { CircleAlert, Info, TriangleAlert } from "lucide-react";
 import { cx } from "../lib/cx";
 
 export interface NoticeProps {
-  tone?: "warn" | "error" | "info";
+  /** `peringatan` dan `galat` berbeda lewat ikon dan kata-katanya, bukan warna: tanpa amber, tanpa merah (merah hanya untuk hapus). */
+  tone?: "peringatan" | "galat" | "info";
   title: string;
   children?: ReactNode;
   className?: string;
 }
 
-const IKON = { warn: TriangleAlert, error: CircleAlert, info: Info } as const;
-const GARIS = { warn: "border-warn", error: "border-warn", info: "border-line" } as const;
-const IKON_WARNA = { warn: "text-warn", error: "text-warn", info: "text-sec" } as const;
+const IKON = { peringatan: TriangleAlert, galat: CircleAlert, info: Info } as const;
 
-/** Pemberitahuan tetap di dalam halaman (tidak hilang sendiri), mis. Riwayat tidak tersedia. */
+/** Pemberitahuan tetap di dalam halaman (tidak hilang sendiri), mis. Riwayat tidak tersedia. Teks netral terkuat. */
 export function Notice({ tone = "info", title, children, className }: NoticeProps) {
   const Ikon = IKON[tone];
   return (
-    <div role="alert" className={cx("flex items-start gap-3 border-b bg-card px-6 py-3", GARIS[tone], className)}>
-      <Ikon aria-hidden="true" size={20} className={cx("mt-1 shrink-0", IKON_WARNA[tone])} />
+    <div role="alert" className={cx("flex items-start gap-3 border-b border-line bg-raised px-6 py-3", className)}>
+      <Ikon aria-hidden="true" size={20} className="mt-1 shrink-0 text-text" />
       <div className="min-w-0 text-small text-sec">
         <p className="font-semibold text-text">{title}</p>
         {children ? <p>{children}</p> : null}

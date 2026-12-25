@@ -150,9 +150,14 @@ describe("Toast", () => {
     act(() => void notify.dibebaskan({ freed: null }));
     expect(useApp.getState().toasts[1].message).toBe("Recycle Bin dikosongkan. Ruang yang dibebaskan Tidak tersedia.");
     expect(useApp.getState().toasts[1].figure).toBeUndefined();
-    // "dibebaskan" hanya lewat notify.dibebaskan (tanpa tombol Urungkan).
-    expect(() => useApp.getState().pushToast({ message: "4,2 GB dibebaskan", action: { label: "Urungkan", onClick: () => {} } })).toThrow(/dibebaskan/);
-    expect(() => useApp.getState().pushToast({ message: "Ruang dibebaskan" })).toThrow();
+    // pushToast tidak pernah melempar (bisa menutupi galat asli di dalam catch) dan gagal aman: tombol Urungkan dibuang
+    // bila teksnya menyebut "dibebaskan", supaya keduanya tidak pernah tampil bersama.
+    const galat = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(() => useApp.getState().pushToast({ message: "4,2 GB dibebaskan", action: { label: "Urungkan", onClick: () => {} } })).not.toThrow();
+    expect(useApp.getState().toasts.slice(-1)[0].action).toBeUndefined();
+    expect(() => useApp.getState().pushToast({ message: "Ruang dibebaskan" })).not.toThrow();
+    expect(galat).toHaveBeenCalled();
+    galat.mockRestore();
     // @ts-expect-error angka besar hanya lewat notify.dibebaskan
     expect(() => useApp.getState().pushToast({ message: "x", figure: "4,2 GB" })).not.toThrow();
     expect(useApp.getState().toasts.slice(-1)[0].figure).toBeUndefined(); // diabaikan
@@ -173,13 +178,13 @@ describe("Toast", () => {
     expect(screen.queryByText("Folder dipilih.")).toBeNull();
   });
 
-  it("toast_galat_memakai_peran_alert_token_peringatan_bukan_merah_dan_tombol_tutup", () => {
+  it("toast_galat_memakai_peran_alert_ikon_berbeda_warna_netral_dan_tombol_tutup", () => {
     render(<ToastHost />);
     act(() => void useApp.getState().pushToast({ tone: "error", message: "Gagal mengosongkan.", duration: 0 }));
     const a = screen.getByRole("alert");
     expect(a).toHaveTextContent("Gagal mengosongkan.");
-    expect(a.querySelector("svg")!.getAttribute("class")).toMatch(/text-warn/);
-    expect(a.innerHTML).not.toMatch(/neg/);
+    expect(a.querySelector("svg")!.getAttribute("class")).toMatch(/text-text/); // netral: tanpa amber dan tanpa merah
+    expect(a.innerHTML).not.toMatch(/neg|warn/);
     fireEvent.click(screen.getByRole("button", { name: "Tutup" }));
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -214,7 +219,7 @@ describe("Toast", () => {
 describe("Shell", () => {
   it("shell_menyusun_toolbar_sidebar_isi_bilah_bawah_dan_pemberitahuan", () => {
     render(
-      <Shell toolbar={<div>TB</div>} sidebar={<div>SB</div>} bottom={<div>BB</div>} notice={<Notice tone="warn" title="Perhatian">Isi pemberitahuan</Notice>}>
+      <Shell toolbar={<div>TB</div>} sidebar={<div>SB</div>} bottom={<div>BB</div>} notice={<Notice tone="peringatan" title="Perhatian">Isi pemberitahuan</Notice>}>
         <p>Isi halaman</p>
       </Shell>,
     );

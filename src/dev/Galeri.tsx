@@ -11,10 +11,10 @@ import { Num } from "../components/Num";
 import { PathText } from "../components/PathText";
 import { Radio } from "../components/Radio";
 import { Switch } from "../components/Switch";
-import { VirtualList } from "../components/VirtualList";
+import { ColumnHeader, GridCell, VirtualList } from "../components/VirtualList";
 import { longPath } from "./data";
 import { notify, useApp } from "../lib/store";
-import { formatCount } from "../lib/format";
+import { formatBytes, formatCount } from "../lib/format";
 
 export function Galeri() {
   const [buka, setBuka] = useState(false);
@@ -52,7 +52,7 @@ export function Galeri() {
       </section>
       <section className="flex max-w-[480px] flex-col gap-3">
         <Meter label="Contoh" value={0.41} tone="accent" />
-        <Meter label="Hampir penuh" value={0.9} tone="warn" />
+        <Meter label="Hampir penuh" value={0.9} tone="strong" />
         <Meter label="Tidak menentu" value={null} />
         <p className="text-small text-sec">Path panjang: <PathText path={paths[0]} max={64} /></p>
       </section>
@@ -60,13 +60,37 @@ export function Galeri() {
         <VirtualList
           label="100.000 baris uji"
           count={100_000}
-          activeIndex={aktif}
-          onActiveIndexChange={setAktif}
+          getKey={(i) => i}
+          activeKey={aktif}
+          onActiveKeyChange={(k) => setAktif(Number(k))}
           renderRow={(i) => (
             <div className="flex h-full items-center justify-between text-body">
               <span>Baris contoh {formatCount(i + 1)}</span>
               <Num className="text-sec">{formatCount((i * 7919) % 100_000)}</Num>
             </div>
+          )}
+        />
+      </section>
+      <section className="h-[240px] rounded-card border border-line bg-card">
+        <VirtualList
+          label="Tabel contoh"
+          role="grid"
+          count={200}
+          getKey={(i) => i}
+          columns="1fr 120px 120px"
+          header={
+            <>
+              <ColumnHeader>Nama</ColumnHeader>
+              <ColumnHeader sort="desc" onSort={() => {}}>Ukuran</ColumnHeader>
+              <ColumnHeader>Jenis</ColumnHeader>
+            </>
+          }
+          renderRow={(i) => (
+            <>
+              <GridCell>Berkas contoh {formatCount(i + 1)}</GridCell>
+              <GridCell><Num>{formatBytes((200 - i) * 1_048_576)}</Num></GridCell>
+              <GridCell className="text-sec">Dokumen</GridCell>
+            </>
           )}
         />
       </section>

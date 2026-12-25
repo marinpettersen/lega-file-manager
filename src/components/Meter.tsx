@@ -4,12 +4,12 @@ export interface MeterProps {
   /** Pecahan 0..1. `null` = tidak menentu (mis. pindai folder, R-5). */
   value: number | null;
   label: string;
-  /** `ink` = netral (bilah drive), `accent` = progres, `warn` = ruang hampir habis. */
-  tone?: "ink" | "accent" | "warn";
+  /** `ink` = netral (bilah drive), `strong` = netral terkuat (ruang hampir habis; sertakan teks, jangan hanya warna), `accent` = progres. */
+  tone?: "ink" | "strong" | "accent";
   className?: string;
 }
 
-const WARNA = { ink: "bg-sec", accent: "bg-accent", warn: "bg-warn" } as const;
+const WARNA = { ink: "bg-sec", strong: "bg-text", accent: "bg-accent" } as const;
 
 /** Bilah progres atau penggunaan. Satu-satunya tempat bilah digambar, dengan `role="progressbar"`. */
 export function Meter({ value, label, tone = "accent", className }: MeterProps) {

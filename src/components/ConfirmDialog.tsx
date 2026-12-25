@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, Trash2, TriangleAlert, type LucideIcon } from "lucide-react";
+import { Check, CircleAlert, Trash2, TriangleAlert, type LucideIcon } from "lucide-react";
 import { toAppError } from "../lib/api";
 import { bytesOrNA, countOrNA, formatCount, NA } from "../lib/format";
 import { isKeyHeld } from "../lib/shortcuts";
@@ -131,11 +131,16 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
       ) : null}
       {permanent ? (
         <p data-catatan="permanen" className="mt-4 flex items-center gap-2 text-small text-sec">
-          <TriangleAlert aria-hidden="true" size={16} className="shrink-0 text-warn" />
+          <TriangleAlert aria-hidden="true" size={16} className="shrink-0 text-text" />
           Entri Riwayat terkait menjadi tidak bisa diurungkan.
         </p>
       ) : null}
-      {galat ? <p role="alert" className="mt-4 text-small text-warn">{galat}</p> : null}
+      {galat ? (
+        <p role="alert" className="mt-4 flex items-center gap-2 text-small font-medium text-text">
+          <CircleAlert aria-hidden="true" size={16} className="shrink-0" />
+          {galat}
+        </p>
+      ) : null}
       <div className="mt-6 flex justify-end gap-2">
         <Button kind="secondary" keycap="Esc" onClick={onClose} disabled={sibuk}>{cancelLabel}</Button>
         <Button kind={tone === "danger" ? "danger" : "primary"} icon={tone === "danger" ? Trash2 : undefined} loading={sibuk} onClick={() => void konfirmasi()}>{confirmLabel}</Button>

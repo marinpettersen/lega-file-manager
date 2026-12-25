@@ -37,6 +37,13 @@ describe("format", () => {
     expect(formatBytes(1024 ** 3 * 1023.97)).toBe("1 TB");
   });
 
+  it("ru2_ac21_byte_kecil_yang_dibulatkan_ke_1024_naik_ke_kb", () => {
+    expect(formatBytes(1023.6)).toBe("1 KB");
+    expect(formatBytes(1023.4)).toBe("1.023 B");
+    expect(formatBytes(1023.5)).toBe("1 KB");
+    expect(formatBytes(1023)).toBe("1.023 B");
+  });
+
   it("ru2_ac21_path_unicode_tidak_terbelah_di_tengah_karakter", () => {
     const p = "D:\\Berkas 📚\\Zéta\\" + "😀".repeat(40) + "\\catatan.txt";
     const s = midTruncate(p, 30);
@@ -58,7 +65,7 @@ describe("format", () => {
     expect(relTime(t(2026, 12, 19, 9), now)).toBe("19 Des 2026");
   });
 
-  it("ru5_ac21_tidak_diketahui_ditulis_tidak_tersedia_bukan_nol", () => {
+  it("ru5_tidak_diketahui_ditulis_tidak_tersedia_bukan_nol", () => {
     expect(NA).toBe("Tidak tersedia");
     expect(bytesOrNA(null)).toBe("Tidak tersedia");
     expect(bytesOrNA(undefined)).toBe("Tidak tersedia");

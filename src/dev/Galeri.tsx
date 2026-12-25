@@ -16,6 +16,9 @@ import { longPath } from "./data";
 import { notify, useApp } from "../lib/store";
 import { formatBytes, formatCount } from "../lib/format";
 
+// Di luar komponen supaya identitasnya stabil (di layar nyata: `useCallback` terhadap datanya).
+const kunciIndeks = (i: number) => i;
+
 export function Galeri() {
   const [buka, setBuka] = useState(false);
   const [cek, setCek] = useState(true);
@@ -60,7 +63,7 @@ export function Galeri() {
         <VirtualList
           label="100.000 baris uji"
           count={100_000}
-          getKey={(i) => i}
+          getKey={kunciIndeks}
           activeKey={aktif}
           onActiveKeyChange={(k) => setAktif(Number(k))}
           renderRow={(i) => (
@@ -76,7 +79,7 @@ export function Galeri() {
           label="Tabel contoh"
           role="grid"
           count={200}
-          getKey={(i) => i}
+          getKey={kunciIndeks}
           columns="1fr 120px 120px"
           header={
             <>

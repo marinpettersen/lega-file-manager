@@ -8,7 +8,10 @@ import { isTypingTarget } from "../lib/shortcuts";
 export type Kunci = string | number;
 
 export interface VirtualListProps {
-  /** Jumlah baris seluruhnya (boleh ratusan ribu). Hanya yang terlihat yang dirender. */
+  /**
+   * Jumlah baris yang SUDAH DIMUAT dan bisa dirender (boleh ratusan ribu), bukan total di server. Hanya yang terlihat
+   * yang dirender. Bila layar mengganti daftar dengan keadaan kosong, pakai `usePilihan` supaya pilihan ikut bersih.
+   */
   count: number;
   /** Tinggi tetap tiap baris: ROW (40) atau ROW_TWO_LINES (52). */
   rowHeight?: number;
@@ -285,6 +288,28 @@ export function VirtualList({
       </div>
     </div>
   );
+}
+
+/**
+ * Pilihan ganda yang aman secara bawaan: hanya berisi kunci yang ada di daftar sekarang, juga saat layar mengganti
+ * daftar dengan keadaan kosong (VirtualList tidak dirender, jadi tidak bisa memangkasnya sendiri). Panggil di layar,
+ * sebarkan hasilnya ke `VirtualList`, dan pakai `selected` untuk hitungan serta aksi. `count` adalah jumlah baris yang
+ * sudah dimuat, bukan total di server.
+ */
+export function usePilihan(count: number, getKey: (index: number) => Kunci) {
+  const [mentah, setMentah] = useState<ReadonlySet<Kunci>>(new Set());
+  const selected = useMemo(() => {
+    if (mentah.size === 0) return mentah;
+    const ada = new Set<Kunci>();
+    for (let i = 0; i < count; i++) {
+      const k = getKey(i);
+      if (mentah.has(k)) ada.add(k);
+    }
+    return ada.size === mentah.size ? mentah : ada;
+  }, [mentah, count, getKey]);
+  // Kunci yang keluar dibuang untuk seterusnya, supaya tidak hidup lagi saat saringan dilepas.
+  if (selected !== mentah) setMentah(selected);
+  return { selected, onSelectedChange: setMentah };
 }
 
 /** Sel tabel (`role="gridcell"`). */

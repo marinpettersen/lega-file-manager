@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import tokensCss from "../styles/tokens.css?raw";
 import appCss from "../styles/app.css?raw";
 import { ROW, ROW_TWO_LINES, MENU_ROW } from "../lib/layout";
-import { periksaSumber, TOKEN } from "../test/guard";
+import { periksaSumber, periksaWarnaToken, TOKEN, tokenDariTema } from "../test/guard";
 
 /** Semua sumber di src (Vite membaca saat test, tanpa fs), kecuali token dan test. Layar baru ikut terpindai otomatis. */
 const mentah = import.meta.glob("../**/*.{ts,tsx,css}", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
@@ -27,19 +27,6 @@ const rasio = (a: string, b: string) => {
   const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
   return (x + 0.05) / (y + 0.05);
 };
-/** Rona (derajat) dan kejenuhan HSL dari #rrggbb. */
-function rona(hex: string): { h: number; s: number } {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-  const mx = Math.max(r, g, b);
-  const mn = Math.min(r, g, b);
-  const d = mx - mn;
-  const l = (mx + mn) / 2;
-  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
-  let h = 0;
-  if (d !== 0) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
-  return { h: (h * 60 + 360) % 360, s };
-}
-
 /** Pengecualian bernama (alasan wajib) untuk aturan sudut R-U3. */
 const PENGECUALIAN_SUDUT = [
   { file: "../components/Key.tsx", kelas: "rounded-sm", alasan: "sudut dalam keycap 4 px (Figma 'Tombol keyboard')" },
@@ -135,28 +122,91 @@ describe("token dan gaya", () => {
     expect(tokensCss).toMatch(/--line:\s*color-mix\(in srgb,\s*var\(--text\)\s*10%,\s*transparent\)/);
   });
 
-  it("ru1_tanpa_amber_dan_tanpa_token_peringatan_dan_tanpa_rona_baru", () => {
+  it("ru1_tanpa_amber_dan_tanpa_token_peringatan", () => {
     const t = token();
     // Pemilik menolak amber/oranye-cokelat di UI: token `warn` tidak boleh ada, dan tidak boleh kembali lewat nama lain.
     expect(Object.keys(t).filter((n) => /warn|amber|orange|yellow|gold|brown|caution/.test(n))).toEqual([]);
     expect(tokensCss).not.toMatch(/--(warn|amber|orange|yellow)/);
     expect(appCss).not.toMatch(/--color-(warn|amber|orange|yellow)/);
-    // Semua token berona netral, biru, hijau, atau merah; tidak ada rona hangat (kuning/oranye/cokelat) atau ungu.
-    const salah: string[] = [];
-    for (const [nama, pasang] of Object.entries(t)) {
-      for (const hex of pasang) {
-        const { h, s } = rona(hex);
-        if (s < 0.25) continue; // netral
-        const biru = h >= 200 && h <= 260;
-        const hijau = h >= 120 && h <= 170;
-        const merah = h <= 10 || h >= 350;
-        if (!(biru || hijau || merah)) salah.push(`${nama} ${hex} rona ${Math.round(h)} jenuh ${s.toFixed(2)}`);
-      }
-    }
-    expect(salah).toEqual([]);
+    // Setiap warna di tokens.css, apa pun sintaksnya, di luar rentang rona amber/oranye-cokelat.
+    expect(periksaWarnaToken(tokensCss)).toEqual([]);
     // Dan tidak ada kata/kelas amber di sumber mana pun.
     const sumber = Object.entries(semua).filter(([, x]) => /(?<![\w.-])(warn|amber|orange)(?![\w-])|-(warn|amber|orange)\b/.test(x.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ""))).map(([f]) => f);
     expect(sumber).toEqual([]);
+  });
+
+  it("ru1_warna_amber_dan_oranye_cokelat_tertangkap_apa_pun_sintaksnya_rona_lain_boleh", () => {
+    const tema = (isi: string) => `:root { --neg: #dc2626; --pos: #16a34a; --x: ${isi}; }`;
+    const ditolak = [
+      "#b45309", "#f80", "#b45309cc", "#8b6f5c", "rgb(245, 158, 11)", "rgba(180 83 9 / 0.5)", "hsl(30 90% 45%)", "hsla(40, 80%, 50%, 1)",
+      "light-dark(#2563eb, #f59e0b)", "orange", "goldenrod", "oklch(0.7 0.15 60)", "hwb(30 0% 0%)", "color(srgb 0.9 0.5 0)", "rgb(from var(--neg) r 150 b)",
+      "color-mix(in srgb, var(--neg) 50%, var(--pos))", "color-mix(in srgb, #dc2626, #ffff00)", "0 0 4px #f59e0b",
+    ];
+    for (const v of ditolak) expect(periksaWarnaToken(tema(v)), v).not.toEqual([]);
+    expect(periksaWarnaToken(`:root { --attention: #b45309; }`)).not.toEqual([]);
+    const boleh = [
+      "#7c3aed", "#0d9488", "#db2777", "#64748b", "#65a30d", "#0891b2", "#f5f0e8", "light-dark(#7c3aed, #a78bfa)", "rgb(13, 148, 136)", "hsl(280 60% 50%)",
+      "color-mix(in srgb, var(--neg) 30%, transparent)", "0 8px 24px color-mix(in srgb, var(--neg) 14%, transparent)", "transparent",
+    ];
+    for (const v of boleh) expect(periksaWarnaToken(tema(v)), v).toEqual([]);
+  });
+
+  it("ru1_menambah_token_cukup_di_tema_penjaga_mengikutinya", () => {
+    expect(tokenDariTema(`@theme inline { --color-*: initial; --color-bg: var(--bg); --color-cat-1: var(--cat-1); }`)).toEqual(["bg", "cat-1"]);
+    expect(TOKEN).toEqual(tokenDariTema(appCss));
+    for (const nama of TOKEN) expect(tokensCss, nama).toMatch(new RegExp(`--${nama}:`));
+  });
+
+  it("ru1_ru2_ru3_cara_sah_lolos_dan_pelanggaran_lewat_cara_yang_sama_tertangkap", () => {
+    const sah = [
+      `<p className="border-t-2 border-b-2 border-t-line border-x-4 divide-y-2 ring-offset-card">x</p>`,
+      `largeFiles({ filter: pilihan })`,
+      `largeFiles({ filter })`,
+      `largeFiles({ filter: "video" })`,
+      `interface Q { filter: string; color: string }`,
+      `const k = { label, color: "bg-accent" };`,
+      `<p className="grid-cols-[1fr_120px_96px] grid-rows-[auto_minmax(0,1fr)] max-h-[60vh]">x</p>`,
+      `<p className="data-[state=open]:bg-raised aria-[selected=true]:text-text group-data-[state=open]:block">x</p>`,
+      `<path fill="none" stroke="currentColor" />`,
+      `<p style={dibuka ? { height: tinggi } : undefined}>x</p>`,
+      `el.style.height = "40px"; el.style.transform = t;`,
+    ];
+    for (const isi of sah) expect(periksaSumber("a.tsx", isi), isi).toEqual([]);
+    const salah = [
+      `<p className="border-t-red-500">x</p>`,
+      `<p className="border-t-[red]">x</p>`,
+      `<p style={{ color: "red" }}>x</p>`,
+      `<p style={{ filter: nilai }}>x</p>`,
+      `const gaya: CSSProperties = { color: "red" };`,
+      `const gaya: React.CSSProperties = { filter: nilai };`,
+      `const gaya = { color: warna } as CSSProperties;`,
+      `const gaya = { color: "#f00" };`,
+      `const gaya = { background: "var(--neg)" };`,
+      `const gaya = { filter: "hue-rotate(40deg)" };`,
+      `<p className="grid-cols-[1fr_13px]">x</p>`,
+      `<p className="data-[state=open]:text-red-500">x</p>`,
+      `<p className="aria-[selected=true]:p-[3px]">x</p>`,
+      `<text fontWeight="700">x</text>`,
+      `<text fontSize={17}>x</text>`,
+      `<stop stopColor="red" />`,
+      `<rect fill="red" />`,
+      `<rect fill={"#fff"} />`,
+      `<Ikon color="orange" />`,
+      `el.style.color = "red";`,
+      `el.style.fontWeight = "700";`,
+      `el.style.setProperty("color", "red");`,
+      `el.style.cssText = "color: red";`,
+      `el.setAttribute("style", "color: red");`,
+      `<p style={cond ? { color: "red" } : undefined}>x</p>`,
+      `<p style={cond ? undefined : { padding: 6 }}>x</p>`,
+      `<p style={cond && { fontWeight: 700 }}>x</p>`,
+      `<p style={cond ? gaya : undefined}>x</p>`,
+    ];
+    for (const isi of salah) expect(periksaSumber("a.tsx", isi).length, isi).toBeGreaterThan(0);
+  });
+
+  it("ru7_tidak_ada_getKey_sebaris_yang_identitasnya_berubah_tiap_render", () => {
+    expect(Object.entries(kode).filter(([, x]) => /getKey=\{\s*(\(|function|[a-z]\s*=>)/.test(x)).map(([f]) => f)).toEqual([]);
   });
 
   it("ru1_tema_mengikuti_pengaturan_windows", () => {

@@ -2,6 +2,18 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Fondasi UI: putaran perbaikan 3 (Tugas 15)
+- **Apa dan kenapa:**
+  1. **Fokus setelah dialog atas ditutup:** fokus ke pembuka di dalam dialog bawah dipanggil saat dialog itu masih `inert`, jadi browser menolaknya; fokus jatuh ke panel dan Enter berikutnya mengonfirmasi dialog bawah (R-U6, R-29). `inert` kini hanya diatur di tumpukan (`shortcuts.ts`), tepat sebelum fokus dipindahkan. Setup test meniru penolakan fokus di dalam `inert`.
+  2. **Keputusan Enter sesudah dialog bersarang ditutup:** dialog di bawah diperlakukan seperti baru dibuka. Tombol harus dilepas dan jeda 250 ms berlalu, jadi penekanan yang menutup dialog atas, atau yang langsung menyusul, tidak pernah mengonfirmasi.
+  3. Menukar dialog (tombol di A menutup A dan membuka B) mewariskan pembuka A, jadi menutup B mengembalikan fokus ke sana.
+  4. **Warna:** yang ditolak kini hanya rona amber dan oranye-cokelat (12 sampai 55 derajat), supaya enam warna kategori treemap (R-9) bisa dipakai. Setiap warna di `tokens.css` diperiksa (hex, rgb, hsl); sintaks yang tidak bisa diperiksa (nama warna, oklch, dan lain-lain) dan `color-mix` dua warna ditolak.
+  5. **Penjaga gaya:** cara sah kini lolos (`border-t-2`, `border-t-line`, kunci `filter`/`color` biasa, `grid-cols-[...]`, `max-h-[60vh]`, varian `data-[...]`/`aria-[...]`). Pelanggaran lewat atribut SVG, `el.style`, gaya bersyarat, dan objek `CSSProperties` tertangkap. Daftar token diturunkan dari `@theme` di `app.css`, jadi token baru cukup ditambah di tema.
+  6. `usePilihan` ditambahkan: pilihan tidak tersisa saat layar mengganti daftar dengan keadaan kosong. Galeri memakai `getKey` yang stabil.
+- **Verifikasi:** `npm test` 133 lulus; `npm run build` (tsc, vite, cek-bundel, kontrol positif), `cargo test -p lega-core`, dan `cargo test -p lega` lulus. Fokus dialog bersarang dan pertukaran dicek di Edge headless dengan tombol sungguhan: kode lama mengonfirmasi dialog bawah lewat penekanan seketika, kode baru tidak. Tidak ada yang terlihat berubah, jadi tidak ada tangkapan layar baru.
+- **Bukti gagal:** setup `inert` saja membuat test lama gagal pada kode lama; lalu 10 test gagal sebelum kode (`task-15-fix3-red.txt`). 12 mutasi, semuanya terbunuh (`task-15-fix3-mutasi.txt`).
+- **Checklist UI (R-U8):** tidak ada perubahan tampilan. NN/g (pencegahan galat) dan Laws of UX (Jakob: fokus kembali ke tempat asal seperti dialog Windows) terkait butir 1 sampai 3; ui-ux-pro-max (pengelolaan fokus di modal) dipenuhi. unslop tidak relevan karena tidak ada visual baru.
+
 ## 2026-12-25 — Fondasi UI: putaran perbaikan 2 (Tugas 15)
 - **Keputusan pemilik: tanpa amber.** Amber dan cokelat-jingga ditolak di seluruh UI. Token `--warn` dihapus. Peringatan dan galat memakai teks netral terkuat, ikon tersendiri (`TriangleAlert`, `CircleAlert`), dan kata-kata yang jelas, bukan merah (R-U4). Drive hampir penuh memakai bilah netral terkuat ditambah teks "Hampir penuh", jadi artinya tidak bergantung pada warna. Test gagal bila token `warn`, warna amber/jingga, atau rona baru muncul lagi. Ini berbeda dengan Figma yang masih menggambar meteran kuning-cokelat (perlu dicatat di SPEC §13).
 - **Apa dan kenapa:**

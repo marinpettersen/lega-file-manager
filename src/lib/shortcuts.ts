@@ -30,21 +30,27 @@ interface Entri {
   panel: HTMLElement | null;
   /** Elemen yang memegang fokus saat dialog dibuka; fokus dikembalikan ke sini saat ditutup. */
   opener: Element | null;
+  /** Dipanggil saat dialog ini kembali menjadi yang teratas karena dialog di atasnya ditutup. */
+  onRevealed?: () => void;
 }
 const tumpukan: Entri[] = [];
-const pendengar = new Set<() => void>();
-// Versi (bukan jumlah): menukar dialog (satu tutup, satu buka) tidak mengubah jumlah tetapi harus memicu render ulang.
-let versi = 0;
-const kabari = () => {
-  versi++;
-  pendengar.forEach((f) => f());
-};
+// Dialog yang terakhir dilepas, untuk pertukaran dialog (tombol di A menutup A dan membuka B dalam satu pembaruan).
+let terakhirLepas: Entri | null = null;
+/**
+ * `inert` hanya diatur di sini (bukan lewat render): tepat sesudah tumpukan berubah dan sebelum fokus dipindahkan, karena
+ * browser menolak fokus di dalam subpohon `inert`. Wadah dialog adalah induk panelnya.
+ */
+function aturInert() {
+  tumpukan.forEach((e, i) => e.panel?.parentElement?.toggleAttribute("inert", i !== tumpukan.length - 1));
+}
 
 /** Dipanggil dialog saat terbuka; mengembalikan penanda dan fungsi pelepas (yang juga mengembalikan fokus). */
-export function registerDialog(panel: HTMLElement | null, opener: Element | null): { id: symbol; release: () => void } {
-  const entri: Entri = { id: Symbol("dialog"), panel, opener };
+export function registerDialog(panel: HTMLElement | null, opener: Element | null, onRevealed?: () => void): { id: symbol; release: () => void } {
+  // Pembuka yang sudah terlepas karena ada di dalam dialog yang baru ditutup: warisi pembuka dialog itu.
+  if (opener && !opener.isConnected && terakhirLepas?.panel?.contains(opener)) opener = terakhirLepas.opener;
+  const entri: Entri = { id: Symbol("dialog"), panel, opener, onRevealed };
   tumpukan.push(entri);
-  kabari();
+  aturInert();
   let lepas = false;
   return {
     id: entri.id,
@@ -56,26 +62,26 @@ export function registerDialog(panel: HTMLElement | null, opener: Element | null
       const teratas = i === tumpukan.length - 1;
       const di_atas = tumpukan[i + 1];
       tumpukan.splice(i, 1);
+      terakhirLepas = entri;
+      aturInert();
       if (!teratas) {
         // Ditutup lebih dulu daripada dialog di atasnya: jangan mencuri fokus. Bila pembuka dialog di atas ada di
         // dalam dialog ini (atau sudah terlepas), pembuka asal diwariskan supaya tidak hilang.
         if (di_atas && (!di_atas.opener?.isConnected || entri.panel?.contains(di_atas.opener))) di_atas.opener = entri.opener;
       } else {
+        const baru = tumpukan[tumpukan.length - 1];
+        baru?.onRevealed?.();
         const sasaran = entri.opener instanceof HTMLElement && entri.opener.isConnected ? entri.opener : null;
-        (sasaran ?? tumpukan[tumpukan.length - 1]?.panel)?.focus();
+        sasaran?.focus();
+        // Pembuka hilang atau menolak fokus (mis. nonaktif): jatuh ke panel dialog teratas.
+        if (!sasaran || document.activeElement !== sasaran) baru?.panel?.focus();
       }
-      kabari();
     },
   };
 }
 
 export const isTopDialog = (id: symbol): boolean => tumpukan[tumpukan.length - 1]?.id === id;
 export const dialogCount = (): number => tumpukan.length;
-export const dialogVersion = (): number => versi;
-export const subscribeDialogs = (f: () => void): (() => void) => {
-  pendengar.add(f);
-  return () => void pendengar.delete(f);
-};
 /** Memindahkan fokus ke dialog teratas (mis. setelah toast yang difokus ditutup). */
 export function focusTopDialog(): void {
   tumpukan[tumpukan.length - 1]?.panel?.focus();

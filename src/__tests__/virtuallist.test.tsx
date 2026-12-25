@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
-import { ColumnHeader, GridCell, VirtualList } from "../components/VirtualList";
+import { useCallback, useState } from "react";
+import { ColumnHeader, GridCell, usePilihan, VirtualList } from "../components/VirtualList";
 import { Checkbox } from "../components/Checkbox";
 
 type Kunci = string | number;
@@ -344,5 +344,42 @@ describe("VirtualList (tabel dan pilihan ganda berbasis kunci)", () => {
     }
     expect(aktif).toEqual([]);
     expect(sel).toEqual([]);
+  });
+});
+
+function LayarDenganKosong({ items, onAksi }: { items: Item[]; onAksi: (k: Kunci[]) => void }) {
+  const getKey = useCallback((i: number) => items[i].id, [items]);
+  const pilihan = usePilihan(items.length, getKey);
+  return (
+    <>
+      <button onClick={() => onAksi(Array.from(pilihan.selected))}>Hapus</button>
+      {items.length === 0 ? (
+        <p>Tidak ada hasil</p>
+      ) : (
+        <VirtualList label="Hasil" count={items.length} getKey={getKey} multiselectable {...pilihan} renderRow={(i) => <span>{items[i].nama}</span>} />
+      )}
+    </>
+  );
+}
+
+describe("usePilihan", () => {
+  it("ru7_pilihan_tidak_tersisa_saat_layar_mengganti_daftar_dengan_keadaan_kosong", () => {
+    const aksi: Kunci[][] = [];
+    const semua = buat(5);
+    const pasang = (items: Item[]) => <LayarDenganKosong items={items} onAksi={(k) => aksi.push(k)} />;
+    const { rerender } = render(pasang(semua));
+    fireEvent.click(screen.getByText("Berkas 2"));
+    fireEvent.click(screen.getByText("Berkas 4"), { ctrlKey: true });
+    fireEvent.click(screen.getByText("Hapus"));
+    expect(aksi.at(-1)).toEqual(["f2", "f4"]);
+    rerender(pasang(semua.slice(2))); // f2 tersaring
+    fireEvent.click(screen.getByText("Hapus"));
+    expect(aksi.at(-1)).toEqual(["f4"]);
+    rerender(pasang([])); // daftar tidak dirender sama sekali
+    fireEvent.click(screen.getByText("Hapus"));
+    expect(aksi.at(-1)).toEqual([]);
+    rerender(pasang(semua)); // yang sudah keluar tidak hidup lagi
+    fireEvent.click(screen.getByText("Hapus"));
+    expect(aksi.at(-1)).toEqual([]);
   });
 });

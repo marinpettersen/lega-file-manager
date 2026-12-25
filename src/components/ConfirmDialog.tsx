@@ -71,6 +71,13 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
     return () => window.removeEventListener("keyup", lepas, true);
   }, []);
 
+  // Dialog di atasnya baru ditutup: penekanan yang menutupnya (atau yang langsung menyusul) bukan untuk dialog ini.
+  // Perlakukan seperti baru dibuka: Enter harus dilepas dulu dan jeda berlalu.
+  function kembaliTeratas() {
+    dibukaPada.current = Date.now();
+    enterTertahan.current = isKeyHeld("Enter");
+  }
+
   async function konfirmasi() {
     if (terkirim.current) return;
     terkirim.current = true;
@@ -104,7 +111,7 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
   const sisa = (paths?.length ?? 0) - tampil.length;
 
   return (
-    <Dialog open labelledBy={idJudul} describedBy={summary ? idUraian : undefined} role="alertdialog" dismissible={!sibuk} onClose={onClose} onPanelKeyDown={onPanelKeyDown}>
+    <Dialog open labelledBy={idJudul} describedBy={summary ? idUraian : undefined} role="alertdialog" dismissible={!sibuk} onClose={onClose} onPanelKeyDown={onPanelKeyDown} onRevealed={kembaliTeratas}>
       <div className="flex items-center gap-3">
         <span className={`flex size-10 shrink-0 items-center justify-center rounded-full bg-raised ${tone === "danger" ? "text-neg" : "text-sec"}`}>
           <Ikon aria-hidden="true" size={20} />

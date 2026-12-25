@@ -7,8 +7,11 @@
  *  - CSS di luar token: tidak ada warna bernama atau literal, tebal paling 600.
  * Dipakai oleh `tokens.test.ts` untuk seluruh src dan untuk contoh pelanggaran yang harus tertangkap.
  */
+import appCss from "../styles/app.css?raw";
 
-export const TOKEN = ["bg", "side", "card", "raised", "line", "text", "sec", "muted", "accent", "on-accent", "accent-ink", "pos", "pos-ink", "neg", "on-neg", "scrim"];
+/** Token warna yang punya kelas Tailwind: diturunkan dari `@theme` di app.css, jadi token baru cukup ditambah di tema. */
+export const tokenDariTema = (css: string): string[] => Array.from(css.matchAll(/--color-([a-z0-9-]+)\s*:/g), (m) => m[1]);
+export const TOKEN = tokenDariTema(appCss);
 
 const WARNA_BERNAMA = [
   "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black", "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue",
@@ -36,12 +39,12 @@ const SPASI = "p|px|py|pt|pb|pl|pr|ps|pe|m|mx|my|mt|mb|ml|mr|ms|me|gap|gap-x|gap
 const STRUKTUR: Record<string, RegExp> = {
   bg: /^(none|fixed|local|scroll|clip|origin|repeat|no|cover|contain|center|top|bottom|left|right)\b/,
   text: /^(left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip|title|panel|body|small|meta)$/,
-  border: /^(t|b|l|r|x|y|s|e|solid|dashed|dotted|double|hidden|none|collapse|separate|spacing)$/,
+  border: /^((t|r|b|l|x|y|s|e)(-\d+)?|solid|dashed|dotted|double|hidden|none|collapse|separate|spacing(-.+)?)$/,
   ring: /^(inset|offset-\d+)$/,
   outline: /^(none|hidden|offset-\d+|solid|dashed|dotted|double)$/,
   fill: /^none$/,
   stroke: /^none$/,
-  divide: /^(x|y|solid|dashed)$/,
+  divide: /^((x|y)(-\d+|-reverse)?|solid|dashed)$/,
   shadow: /^(pop|none)$/,
   decoration: /^(solid|double|dotted|dashed|wavy|auto|from-font)$/,
   placeholder: /^$/,
@@ -51,6 +54,9 @@ const STRUKTUR: Record<string, RegExp> = {
   via: /^$/,
   to: /^$/,
 };
+
+/** Awalan sisi atau jarak sebelum warna: `border-t-line`, `ring-offset-card`. */
+const SISI: Record<string, RegExp> = { border: /^(t|r|b|l|x|y|s|e)-/, divide: /^(x|y)-/, ring: /^offset-/, outline: /^offset-/ };
 
 const kelas = (isi: string, awalan: string) => {
   const re = new RegExp(`(?<![\\w-])((?:[a-z0-9-]+:)*!?${awalan})-([a-z][a-z0-9-]*)(?:/\\d+)?(?![\\w[-])`, "g");
@@ -62,7 +68,8 @@ export function kelasWarnaBukanToken(isi: string): string[] {
   const out: string[] = [];
   for (const [awalan, boleh] of Object.entries(STRUKTUR)) {
     for (const { kelas: k, nilai } of kelas(isi, awalan)) {
-      if (TOKEN.includes(nilai) || ["transparent", "current", "inherit"].includes(nilai) || boleh.test(nilai)) continue;
+      const warna = SISI[awalan] ? nilai.replace(SISI[awalan], "") : nilai;
+      if (TOKEN.includes(warna) || ["transparent", "current", "inherit"].includes(warna) || boleh.test(nilai)) continue;
       out.push(k);
     }
   }
@@ -76,10 +83,66 @@ function nilaiSembarangBoleh(nilai: string): boolean {
   };
   if (/^\d+$/.test(nilai)) return true; // z-[60]
   if (/^\d+(\.\d+)?px$/.test(nilai)) return px(nilai.slice(0, -2));
-  if (/^\d+%$/.test(nilai)) return true;
+  if (/^\d+(%|vh|vw|dvh|dvw)$/.test(nilai)) return true;
   const calc = /^calc\((.*)\)$/.exec(nilai);
   if (calc) return calc[1].split(/[-+*/]/).every((p) => /^\d+%$/.test(p) || (/^\d+px$/.test(p) && px(p.slice(0, -2))));
   return false;
+}
+
+/** Daftar trek kisi: `1fr_120px_96px`, `auto_minmax(0,1fr)`, `repeat(3,1fr)`. */
+function trekBoleh(nilai: string): boolean {
+  return nilai
+    .split(/[_,()]/)
+    .filter((p) => p !== "" && !["minmax", "repeat", "fit-content"].includes(p))
+    .every((p) => /^(\d+(\.\d+)?fr|auto|min-content|max-content|auto-fill|auto-fit)$/.test(p) || nilaiSembarangBoleh(p));
+}
+
+const PROP_BEBAS = ["fontWeight", "fontSize", "fontFamily", "backgroundColor", "borderColor", "borderTopColor", "borderRightColor", "borderBottomColor", "borderLeftColor", "borderRadius", "outlineColor", "boxShadow", "textShadow", "textDecorationColor", "caretColor", "accentColor", "letterSpacing", "lineHeight", "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "margin", "marginTop", "marginRight", "marginBottom", "marginLeft", "backdropFilter"];
+/** Kunci yang lazim dipakai untuk hal lain (saringan, nama kelas): dilarang hanya bila nilainya warna atau efek CSS. */
+const PROP_GANDA = ["color", "background", "border", "borderTop", "borderRight", "borderBottom", "borderLeft", "outline", "filter", "fill", "stroke", "textDecoration", "opacity"];
+
+const NILAI_CSS = new RegExp(`#[0-9a-fA-F]{3,8}\\b|var\\(--|\\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix|hue-rotate|sepia|saturate|brightness|contrast|invert|grayscale|blur|drop-shadow|linear-gradient|radial-gradient)\\(|(?<![\\w-])(${WARNA_BERNAMA.join("|")})(?![\\w-])`);
+
+/** Isi `{ ... }` yang dibuka di `mulai`, menghormati kurung bersarang. */
+function seimbang(s: string, mulai: number): string {
+  let dalam = 0;
+  for (let i = mulai; i < s.length; i++) {
+    if (s[i] === "{") dalam++;
+    else if (s[i] === "}" && --dalam === 0) return s.slice(mulai + 1, i);
+  }
+  return s.slice(mulai + 1);
+}
+
+/** Memecah pada koma di tingkat teratas. */
+function bagian(s: string): string[] {
+  const out: string[] = [];
+  let dalam = 0;
+  let awal = 0;
+  let kutip = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (kutip) {
+      if (c === kutip && s[i - 1] !== "\\") kutip = "";
+    } else if (c === '"' || c === "'" || c === "`") kutip = c;
+    else if ("{[(".includes(c)) dalam++;
+    else if ("}])".includes(c)) dalam--;
+    else if (c === "," && dalam === 0) {
+      out.push(s.slice(awal, i));
+      awal = i + 1;
+    }
+  }
+  out.push(s.slice(awal));
+  return out.map((p) => p.trim()).filter(Boolean);
+}
+
+/** Properti objek gaya: hanya posisi dan ukuran; angka literal kelipatan 4. Sebaran (`...x`) diperiksa di deklarasinya. */
+function periksaObjekGaya(isi: string, catat: (apa: string) => void) {
+  for (const p of bagian(isi)) {
+    if (p.startsWith("...")) continue;
+    const m = /^["']?([A-Za-z-]+)["']?\s*(?::\s*([\s\S]*))?$/.exec(p);
+    if (!m || !GAYA_SEBARIS_BOLEH.includes(m[1])) catat(`gaya sebaris ${m ? m[1] : p}`);
+    else if (m[2] && /^-?\d+(\.\d+)?$/.test(m[2]) && Number(m[2]) % 4 !== 0) catat(`gaya sebaris ${m[1]}: ${m[2]} bukan kelipatan 4`);
+  }
 }
 
 function hapusKomentar(isi: string): string {
@@ -108,14 +171,16 @@ export function periksaSumber(file: string, isi: string): string[] {
     return salah;
   }
 
-  // 3. Kelas Tailwind (hanya berkas kode).
-  for (const k of kelasWarnaBukanToken(kode)) catat(`kelas warna bukan token ${k}`);
-  for (const m of kode.matchAll(/(?<![\w-])((?:[a-z0-9-]+:)*)!?(-?)([a-z]+(?:-[a-z]+)*)-\[([^\]]*)\]/g)) {
+  // 3. Kelas Tailwind (hanya berkas kode). Varian bersyarat (`data-[state=open]:`) bukan nilai sembarang.
+  const tw = kode.replace(/(?<![\w-])(group-|peer-)?(data|aria)-\[[a-z-]+(=[^\]\s]*)?\](\/[a-z-]+)?:/g, "on:");
+  for (const k of kelasWarnaBukanToken(tw)) catat(`kelas warna bukan token ${k}`);
+  for (const m of tw.matchAll(/(?<![\w-])((?:[a-z0-9-]+:)*)!?(-?)([a-z]+(?:-[a-z]+)*)-\[([^\]]*)\]/g)) {
     const util = m[3];
-    if (!(TATA_LETAK.includes(util) && nilaiSembarangBoleh(m[4]))) catat(`nilai sembarang ${m[0]}`);
+    const boleh = util === "grid-cols" || util === "grid-rows" ? trekBoleh(m[4]) : TATA_LETAK.includes(util) && nilaiSembarangBoleh(m[4]);
+    if (!boleh) catat(`nilai sembarang ${m[0]}`);
   }
   for (const m of kode.matchAll(/(?<![\w-])(?:[a-z0-9-]+:)*[a-z]+(?:-[a-z]+)*-\(--[^)]*\)/g)) catat(`variabel CSS di kelas ${m[0]}`);
-  for (const m of kode.matchAll(/(?<![\w-])(?:[a-z0-9-]+:)*\[[a-z-]+:[^\s\]]+\]/g)) catat(`properti sembarang ${m[0]}`);
+  for (const m of tw.matchAll(/(?<![\w-])(?:[a-z0-9-]+:)*\[[a-z-]+:[^\s\]]+\]/g)) catat(`properti sembarang ${m[0]}`);
   for (const m of kode.matchAll(/\bfont-(bold|extrabold|black|heavy|thin|extralight|light)\b/g)) catat(`tebal ${m[0]}`);
   for (const m of kode.matchAll(/\b(uppercase|capitalize|lowercase)\b|text-transform:\s*(uppercase|capitalize)/g)) catat(`huruf kapital paksa ${m[0]}`);
   for (const m of kode.matchAll(/<(b|strong)[\s>]/g)) catat(`tag tebal bawaan ${m[0]}`);
@@ -128,17 +193,105 @@ export function periksaSumber(file: string, isi: string): string[] {
   }
   for (const m of kode.matchAll(/(?<![\w-])(?:[a-z0-9-]+:)*text-(xs|sm|base|lg|xl|[2-9]xl)(?![\w-])/g)) catat(`ukuran huruf ${m[0]}`);
 
-  // 4. Gaya sebaris: hanya properti bernama; angka literal kelipatan 4.
+  // 4. Gaya sebaris: objek literal (boleh bersyarat) dengan properti posisi dan ukuran saja.
   if (/\bstyle="/.test(kode)) catat("atribut style berupa string");
-  for (const m of kode.matchAll(/style=\{([A-Za-z_][\w.]*)\}/g)) catat(`style dari variabel ${m[1]} (pakai objek literal agar properti bisa diperiksa)`);
-  for (const m of kode.matchAll(/style=\{\{([\s\S]*?)\}\}/g)) {
-    for (const p of m[1].matchAll(/(?:^|,)\s*([A-Za-z]+)\s*:\s*([^,]*)/g)) {
-      if (!GAYA_SEBARIS_BOLEH.includes(p[1])) catat(`gaya sebaris ${p[1]}`);
-      else if (/^-?\d+(\.\d+)?$/.test(p[2].trim()) && Number(p[2]) % 4 !== 0) catat(`gaya sebaris ${p[1]}: ${p[2].trim()} bukan kelipatan 4`);
+  for (const m of kode.matchAll(/\bstyle=\{/g)) {
+    const ekspresi = seimbang(kode, m.index + m[0].length - 1);
+    let sisa = "";
+    for (let i = 0; i < ekspresi.length; i++) {
+      if (ekspresi[i] !== "{") {
+        sisa += ekspresi[i];
+        continue;
+      }
+      const isiObjek = seimbang(ekspresi, i);
+      periksaObjekGaya(isiObjek, catat);
+      i += isiObjek.length + 1;
+    }
+    // Selain objek literal hanya syaratnya dan undefined/null: variabel tidak bisa diperiksa.
+    if (!/^\s*$|(\?|&&)\s*(undefined|null)?\s*:?\s*(undefined|null)?\s*$/.test(sisa)) catat(`style dari variabel ${ekspresi.trim()} (pakai objek literal agar properti bisa diperiksa)`);
+  }
+  // Objek bertipe CSSProperties adalah gaya sebaris yang ditulis terpisah.
+  for (const m of kode.matchAll(/:\s*(?:React\.)?CSSProperties\s*=\s*\{/g)) periksaObjekGaya(seimbang(kode, m.index + m[0].length - 1), catat);
+  for (const m of kode.matchAll(/\}\s*\)?\s*(?:as|satisfies)\s+(?:React\.)?CSSProperties/g)) {
+    let dalam = 0;
+    for (let i = m.index; i >= 0; i--) {
+      if (kode[i] === "}") dalam++;
+      else if (kode[i] === "{" && --dalam === 0) {
+        periksaObjekGaya(seimbang(kode, i), catat);
+        break;
+      }
     }
   }
-  // Kunci properti CSS di objek mana pun (mis. `const gaya = { color: ... }`) dan SVG berwarna.
-  for (const m of kode.matchAll(/(?<![\w.])(fontWeight|fontSize|fontFamily|color|backgroundColor|background|border[A-Za-z]*|outline[A-Za-z]*|padding[A-Za-z]*|margin[A-Za-z]*|filter|backdropFilter|boxShadow|textShadow|textDecoration[A-Za-z]*|opacity|fill|stroke|caretColor|accentColor|letterSpacing|lineHeight)\s*:/g)) catat(`properti CSS ${m[1]} di objek`);
-  for (const m of kode.matchAll(/\b(fill|stroke|color)=["{](?!currentColor)[^}\s>]*/g)) catat(`atribut ${m[0]}`);
+  // Perubahan gaya lewat DOM.
+  for (const m of kode.matchAll(/\.style\.([A-Za-z]+)\s*(?:=(?!=)|\()/g)) if (!GAYA_SEBARIS_BOLEH.includes(m[1])) catat(`gaya DOM ${m[1]}`);
+  for (const m of kode.matchAll(/setAttribute\(\s*["']style["']/g)) catat(`gaya DOM ${m[0]}`);
+  // Kunci properti CSS di objek mana pun dengan nilai literal.
+  for (const m of kode.matchAll(/(?<![\w.-])["']?([A-Za-z]+)["']?\s*:\s*("[^"\n]*"|'[^'\n]*'|`[^`]*`|-?\d[\d.]*)/g)) {
+    if (PROP_BEBAS.includes(m[1]) || (PROP_GANDA.includes(m[1]) && NILAI_CSS.test(m[2]))) catat(`properti CSS ${m[1]} di objek`);
+  }
+  // Atribut SVG dan prop warna.
+  for (const m of kode.matchAll(/(?<![\w-])(fontWeight|fontSize|fontFamily)=["{]/g)) catat(`atribut ${m[1]}`);
+  for (const m of kode.matchAll(/(?<![\w-])(fill|stroke|stopColor|floodColor|lightingColor)=(?:"([^"]*)"|\{([^}]*)\})/g)) {
+    const nilai = (m[2] ?? m[3]).trim().replace(/^["'](.*)["']$/, "$1");
+    if (!/^(none|currentColor|inherit|transparent|url\(#[^)]*\))$/.test(nilai)) catat(`atribut ${m[0]}`);
+  }
+  for (const m of kode.matchAll(/(?<![\w-])color=(?:"([^"]*)"|\{([^}]*)\})/g)) if (NILAI_CSS.test(m[1] ?? m[2])) catat(`atribut ${m[0]}`);
+  return salah;
+}
+
+/** Rona amber dan oranye-cokelat (derajat HSL) yang ditolak pemilik. Merah (sampai 12) dan hijau kekuningan (di atas 55) boleh. */
+const RONA_DITOLAK = [12, 55] as const;
+
+function amber(r: number, g: number, b: number): boolean {
+  const mx = Math.max(r, g, b);
+  const d = mx - Math.min(r, g, b);
+  if (d / 255 < 0.08) return false; // netral (selisih kanal hampir nol)
+  let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h * 60 + 360) % 360;
+  return h >= RONA_DITOLAK[0] && h <= RONA_DITOLAK[1];
+}
+
+function hslKeRgb(h: number, s: number, l: number): [number, number, number] {
+  const k = (n: number) => (n + h / 30) % 12;
+  const f = (n: number) => 255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)));
+  return [f(0), f(8), f(4)];
+}
+
+/**
+ * Setiap warna di berkas token: tidak boleh amber atau oranye-cokelat, apa pun sintaksnya. Yang bisa diperiksa: hex,
+ * rgb(), hsl(), dan color-mix satu warna dengan transparent. Sintaks lain (nama warna, oklch, dan seterusnya) ditolak
+ * karena tidak bisa diperiksa.
+ */
+export function periksaWarnaToken(css: string): string[] {
+  const salah: string[] = [];
+  for (const m of hapusKomentar(css).matchAll(/(--[a-z0-9-]+)\s*:\s*([^;{}]+)/g)) {
+    const [, nama, asli] = m;
+    const catat = (apa: string) => salah.push(`${nama}: ${apa}`);
+    let nilai = asli.replace(/var\(--[a-z0-9-]+\)/g, " VAR ");
+    // Campuran dua warna bisa menghasilkan rona terlarang (merah + hijau = cokelat).
+    for (const c of nilai.matchAll(/color-mix\(\s*in [a-z]+\s*,((?:[^()]|\([^()]*\))*)\)/g)) {
+      if (bagian(c[1]).filter((p) => !/^transparent\b/.test(p)).length > 1) catat("color-mix dua warna");
+    }
+    nilai = nilai.replace(/#([0-9a-fA-F]{3,8})\b/g, (semua, hex: string) => {
+      const penuh = hex.length <= 4 ? hex.replace(/./g, "$&$&") : hex;
+      const [r, g, b] = [0, 2, 4].map((i) => parseInt(penuh.slice(i, i + 2), 16));
+      if (amber(r, g, b)) catat(`rona amber ${semua}`);
+      return " ";
+    });
+    nilai = nilai.replace(/\b(rgba?|hsla?)\(([^()]*)\)/g, (semua, fn: string, isi: string) => {
+      const n = isi.split(/[\s,/]+/).filter(Boolean);
+      if (n.length < 3 || n.slice(0, 3).some((x) => Number.isNaN(parseFloat(x)))) {
+        catat(`tidak bisa diperiksa ${semua}`);
+        return " ";
+      }
+      const [a, b, c] = n.map((x) => parseFloat(x));
+      const rgb = fn.startsWith("hsl") ? hslKeRgb(((a % 360) + 360) % 360, b / 100, c / 100) : ([a, b, c].map((v, i) => (n[i].endsWith("%") ? v * 2.55 : v)) as [number, number, number]);
+      if (amber(...rgb)) catat(`rona amber ${semua}`);
+      return " ";
+    });
+    for (const kata of nilai.toLowerCase().match(/[a-z][a-z-]*/g) ?? []) {
+      if (WARNA_BERNAMA.includes(kata) || /^(hwb|lab|lch|oklab|oklch|color|from|device-cmyk)$/.test(kata)) catat(`sintaks warna tidak bisa diperiksa: ${kata}`);
+    }
+  }
   return salah;
 }

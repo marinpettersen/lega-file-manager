@@ -324,3 +324,86 @@ describe("Dialog bertumpuk (putaran 2)", () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 });
+
+describe("Dialog bertumpuk (putaran 3)", () => {
+  async function bukaDua(onA: () => void) {
+    render(<Bersarang onA={onA} onB={() => {}} />, { container: pasangRoot() });
+    fireEvent.click(screen.getByText("Buka A"));
+    maju(400);
+    const pembukaB = within(dialogA()).getByText("Buka B");
+    pembukaB.focus();
+    fireEvent.click(pembukaB);
+    maju(400);
+    return pembukaB;
+  }
+
+  it("ru6_penekanan_yang_menutup_dialog_atas_tidak_pernah_mengonfirmasi_dialog_bawah", async () => {
+    const onA = vi.fn();
+    const pembukaB = await bukaDua(onA);
+    fireEvent.keyDown(dialogB(), { key: "Enter" }); // mengonfirmasi B
+    await act(async () => {});
+    expect(screen.queryByRole("alertdialog", { name: "Dialog B" })).toBeNull();
+    expect(document.activeElement).toBe(pembukaB); // fokus kembali ke pembuka di dalam A
+    // Ditahan, atau ditekan lagi seketika: tidak mengonfirmasi A dan tidak membuka B lagi.
+    expect(fireEvent.keyDown(pembukaB, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(pembukaB, { key: "Enter" })).toBe(false);
+    fireEvent.keyDown(dialogA(), { key: "Enter", repeat: true });
+    fireEvent.keyDown(dialogA(), { key: "Enter" });
+    await act(async () => {});
+    expect(onA).not.toHaveBeenCalled();
+    // Sesudah dilepas dan jeda, penekanan baru yang disengaja bekerja.
+    fireEvent.keyUp(window, { key: "Enter" });
+    maju(400);
+    fireEvent.keyDown(dialogA(), { key: "Enter" });
+    await act(async () => {});
+    expect(onA).toHaveBeenCalledTimes(1);
+  });
+
+  it("ru6_jeda_enter_dialog_bawah_dimulai_lagi_setelah_dialog_atas_ditutup_dengan_cara_apa_pun", async () => {
+    const onA = vi.fn();
+    await bukaDua(onA);
+    maju(5000);
+    fireEvent.keyDown(dialogB(), { key: "Escape" });
+    dialogA().focus();
+    maju(50);
+    fireEvent.keyDown(dialogA(), { key: "Enter" });
+    await act(async () => {});
+    expect(onA).not.toHaveBeenCalled();
+    maju(400);
+    fireEvent.keyDown(dialogA(), { key: "Enter" });
+    await act(async () => {});
+    expect(onA).toHaveBeenCalledTimes(1);
+  });
+
+  it("ru6_tukar_dari_tombol_di_dialog_a_ke_b_lalu_menutup_b_kembali_ke_pembuka_a", () => {
+    function Tukar() {
+      const [kini, setKini] = useState<"a" | "b" | "c" | null>(null);
+      return (
+        <>
+          <button onClick={() => setKini("a")}>Buka A</button>
+          <ConfirmDialog open={kini === "a"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog A" confirmLabel="Setuju A">
+            <button onClick={() => setKini("b")}>Ganti ke B</button>
+          </ConfirmDialog>
+          <ConfirmDialog open={kini === "b"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog B" confirmLabel="Setuju B">
+            <button onClick={() => setKini("c")}>Ganti ke C</button>
+          </ConfirmDialog>
+          <ConfirmDialog open={kini === "c"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog C" confirmLabel="Setuju C" />
+        </>
+      );
+    }
+    render(<Tukar />, { container: pasangRoot() });
+    const asal = screen.getByText("Buka A");
+    for (const rantai of [["Ganti ke B"], ["Ganti ke B", "Ganti ke C"]]) {
+      asal.focus();
+      fireEvent.click(asal);
+      for (const nama of rantai) {
+        const t = screen.getByText(nama);
+        t.focus();
+        fireEvent.click(t);
+      }
+      fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(document.activeElement).toBe(asal);
+    }
+  });
+});

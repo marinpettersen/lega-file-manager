@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../lib/cx";
-import { dialogCount, dialogVersion, isTopDialog, registerDialog, subscribeDialogs } from "../lib/shortcuts";
+import { dialogCount, isTopDialog, registerDialog } from "../lib/shortcuts";
 import { InDialogContext } from "./Button";
 
 const BISA_FOKUS = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -18,6 +18,8 @@ export interface DialogProps {
   dismissible?: boolean;
   /** Menangani tombol sebelum perilaku dasar; hanya dipanggil bila dialog ini yang teratas. */
   onPanelKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
+  /** Dialog ini menjadi teratas lagi setelah dialog di atasnya ditutup (dipanggil sebelum fokus dikembalikan). */
+  onRevealed?: () => void;
   className?: string;
   children: ReactNode;
 }
@@ -32,16 +34,16 @@ export function Dialog(props: DialogProps) {
   return props.open ? <DialogTerbuka {...props} /> : null;
 }
 
-function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dismissible = true, onPanelKeyDown, className, children }: DialogProps) {
+function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dismissible = true, onPanelKeyDown, className, children, onRevealed }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
   // Elemen yang memegang fokus saat dialog dibuka (pembuka): fokus dikembalikan ke sana.
   const pembuka = useRef<Element | null>(typeof document === "undefined" ? null : document.activeElement);
   const [daftar] = useState(() => ({ id: null as symbol | null }));
-  // Versi tumpukan, supaya render ulang saat dialog lain dibuka atau ditutup.
-  useSyncExternalStore(subscribeDialogs, dialogVersion);
+  const saatKembali = useRef(onRevealed);
+  saatKembali.current = onRevealed;
 
   useEffect(() => {
-    const reg = registerDialog(panel.current, pembuka.current);
+    const reg = registerDialog(panel.current, pembuka.current, () => saatKembali.current?.());
     daftar.id = reg.id;
     const akar = document.getElementById("root");
     akar?.setAttribute("inert", "");
@@ -90,8 +92,6 @@ function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dism
     };
   }, [daftar]);
 
-  const teratas = daftar.id !== null && isTopDialog(daftar.id);
-
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     // Kejadian dari dialog di atas menggelembung lewat portal ke pohon React induknya: bukan milik dialog ini.
     if (!daftar.id || !isTopDialog(daftar.id)) return;
@@ -124,8 +124,7 @@ function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dism
 
   return createPortal(
     <div
-      // Dialog yang tertutup oleh dialog lain tidak bisa dijangkau (fokus maupun pembaca layar).
-      inert={!teratas && daftar.id !== null}
+      // `inert` pada dialog yang tertutup dialog lain diatur tumpukan di shortcuts.ts.
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-6"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && dismissible && daftar.id && isTopDialog(daftar.id)) onClose?.();

@@ -2,6 +2,23 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 17: layar Duplikat dengan pratinjau
+- **Apa** (R-13 sampai R-18, R-36 sampai R-38, AC-8 sampai AC-10, AC-20 sampai AC-22, R-U1 sampai R-U7): layar Duplikat (daftar grup bervirtualisasi, panel salinan, chip aturan simpan, "Bandingkan besar" untuk foto, "Lewati grup", "Buka" dan "Buka di Explorer"), komponen `Preview` untuk semua jenis pratinjau, dan store `useDup`. Tombol hapus dan Del menunggu Tugas 18, yang mengambil nilainya dari `usePilihanHapus()`.
+- **Keputusan:**
+  - Pencarian dimulai dengan tombol "Cari duplikat", ukuran minimum bawaan 1 MB, tanpa pengatur ukuran (SPEC tidak memintanya di UI).
+  - Hanya grup yang ditandai pengguna yang dihitung. Saran "Terlama" tampil di tiap grup, tetapi tidak menandai apa pun.
+  - Nilai untuk hapus ditahan (null) selama daftar diselaraskan, sesudah penyelarasan gagal, dan selama ada pindaian yang perlu diulang.
+  - Selain foto, isi cukup dipratinjau sekali karena semua salinan sama; kartu memuat path, tanggal, dan tombol buka.
+  - Grup boleh ditandai selagi pencarian berjalan. Urutan ditahan selama daftar dipakai, dan itu diberitahukan.
+- **Beda dari desain** (belum dicatat di SPEC §13, menunggu pemilik): tanpa amber dan "Mode Cepat"; label "Ke Recycle Bin" di kartu berwarna netral, bukan merah (R-29: merah penuh hanya di dialog, dan penjaga token melarangnya).
+- **Ditemukan saat mengerjakan:**
+  - Grup yang ditemukan selagi daftar dibaca ulang dianggap hilang. Kini hanya grup yang sudah dikenal saat pembacaan diminta yang bisa dibuang.
+  - Test "pratinjau terlambat" kosong: atribut JSX `"C:\\a"` tidak memproses escape. Diperbaiki, lalu mutasinya tertangkap.
+  - Backend sering membuang progres terakhir (`GerbangProgres`), jadi jumlah file yang dilewati bisa tidak diketahui. UI menulis "Sedikitnya N" atau "Tidak tersedia". Backend tidak diubah.
+- **Verifikasi:** `npm test` (288), `npm run build`, `cargo test -p lega-core` (319, 4 diabaikan), `cargo test -p lega` (124, 1 diabaikan), clippy `-D warnings`. Test acak (model sendiri) lulus juga dengan 12 benih lain. Langkah 2 ringkasan tugas (4 foto identik dan 2 PDF identik di folder sementara) lewat test Rust sementara: dua grup, 4 dan 2 salinan. Di Edge headless dengan mock: keadaan layar di dua tema pada 1200x800 dan 960x600, urutan Tab dan cincin fokus; 10.000 grup (panah, End, Home, Spasi 40 sampai 80 ms, 19 baris di DOM) dan satu grup 1.000 salinan (500 dikirim, 4 gambar di DOM, tombol paling lambat 176 ms). Aplikasi Tauri nyata, pemutar media, dan penampil PDF WebView2 belum dicek.
+- **Bukti gagal:** test ditulis sebelum modulnya ada (dua berkas test gagal dimuat). Mutasi yang tertangkap: pindaian usang tidak menahan nilai, salinan tersimpan diabaikan, grup terbuang boleh kembali, semua grup dihitung, hitungan dari salinan yang diterima saja, jawaban pratinjau terlambat diterima, Blob URL tidak dicabut.
+- **Checklist UI (R-U8):** *unslop* (mode polish): tanpa amber, gradien, warna literal, emoji, atau tanda seru; bobot paling tinggi 600. *NN/g:* status terlihat (progres, ditandai atau belum, urutan ditahan, salinan yang tidak tampil), pencegahan kesalahan (nilai hapus ditahan, konfirmasi sebelum membuang tandaan, satu salinan selalu disimpan), pemulihan ("Cari lagi", "Coba lagi", "Pindai ulang"), kendali pengguna (Jeda, Batalkan, Lewati). *Laws of UX:* Hick (tiga chip aturan), Jakob (daftar dan rincian berdampingan, Spasi menandai), Fitts (aksi grup di bilah bawah), Doherty (grup mengalir selagi mencari). *ui-ux-pro-max:* data pencarian skill tidak tersedia, jadi fokus, kontras, ukuran sasaran, keadaan galat dan muat diperiksa manual.
+
 ## 2026-12-25 — Tugas 16: putaran perbaikan 4 (pilihan tidak pernah dibuat sendiri)
 - **Apa dan kenapa** (R-8, R-10, R-12, R-U7): Hapus (Tugas 18) akan memakai pilihan ini, jadi layar tidak boleh memilih sesuatu yang tidak dipilih pengguna.
   - **Tidak ada pilihan otomatis:** muatan pertama, masuk folder, ganti hasil pindaian, dan pindaian ulang (juga dua versi beruntun) berakhir dengan "Tidak ada yang dipilih". Fokus tetap di tampilan, panah pertama memilih baris pertama (di peta: petak yang difokus). Naik folder tetap menandai folder asal.

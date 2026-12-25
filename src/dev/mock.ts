@@ -6,7 +6,8 @@
  * Parameter URL:
  *   ?tema=gelap|terang   paksa tema (tanpa ini mengikuti pengaturan sistem)
  *   ?riwayat=mati        app_status melaporkan Riwayat tidak tersedia
- *   ?layar=besar         buka File Besar
+ *   ?layar=besar|duplikat   buka File Besar atau Duplikat
+ *   ?duplikat=...        keadaan pencarian duplikat (lihat src/dev/dup.ts)
  *   ?pindaian=kosong     belum ada hasil pindaian
  *   ?pindaian=usang      hasil ditandai perlu dipindai ulang (dan ada hasil folder kedua)
  *   ?pindai=lama|gagal|cabut   pindaian yang tidak selesai sendiri, gagal, atau drive-nya dicabut di tengah jalan
@@ -16,10 +17,13 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type { InvokeArgs } from "@tauri-apps/api/core";
-import type { BigFile, ChildrenView, OpReport, Preview, ScanInfo } from "../lib/types";
+import type { BigFile, ChildrenView, OpReport, ScanInfo } from "../lib/types";
+import { useDup } from "../lib/dupes";
+import { usePindai } from "../lib/scan";
 import { useApp } from "../lib/store";
+import { alamatContoh, mockDuplikat, pratinjauContoh } from "./dup";
 import { susunTampilan, type Permintaan } from "./tampilan";
-import { MOCK_SENTINEL, bigFilesSample, FOLDER, driveSample, dupGroupsSample, hitsSample, historySample, longPath, opSample } from "./data";
+import { MOCK_SENTINEL, bigFilesSample, FOLDER, driveSample, hitsSample, historySample, longPath, opSample } from "./data";
 
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const galat = (kode: string, pesan: string) => ({ kode, pesan });
@@ -28,7 +32,6 @@ const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let nomorPekerjaan = 100;
 let fSiap = false;
 let pindaiBatal = false;
-let dupesBatal = false;
 let cabut = false;
 
 const hasil = (root: string, o: Partial<ScanInfo> = {}): ScanInfo => ({
@@ -82,27 +85,7 @@ async function jalankanPindai(id: number, path: string) {
   void emit("scan://done", { id, ok: !pindaiBatal, dibatalkan: pindaiBatal, pesan: null, root: path, files: pindaiBatal ? null : files, bytes: pindaiBatal ? null : bytes });
 }
 
-async function jalankanDupes(id: number) {
-  dupesBatal = false;
-  const grup = dupGroupsSample(120);
-  for (let i = 0; i < grup.length && !dupesBatal; i += 10) {
-    await tidur(150);
-    void emit("dupes://progress", { id, done: i, total: 120, skipped: 0, files_done: i * 3, files_total: 360, fraction: i / 120 });
-    grup.slice(i, i + 10).forEach((g) => void emit("dupes://group", { id, group: g }));
-  }
-  void emit("dupes://done", { id, ok: !dupesBatal, dibatalkan: dupesBatal, basi: false, groups: dupesBatal ? 0 : 120, pesan: null });
-}
-
-function pratinjau(path: string): { preview: Preview; ukuran: number; mtime: number | null; jenis: string } {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  const meta = { ukuran: 3_400_000, mtime: 1_797_000_000, jenis: ext || "berkas" };
-  if (["jpg", "png"].includes(ext)) return { ...meta, preview: { kind: "Gambar", path, exif: { width: 4032, height: 3024, taken: "2026-03-14 19:12", camera: "Kamera Contoh" } } };
-  if (ext === "pdf") return { ...meta, preview: { kind: "Pdf", path } };
-  if (ext === "txt") return { ...meta, preview: { kind: "Teks", content: "Rapat mingguan Zéta\nAgenda: anggaran, jadwal, risiko.\nCatatan zeta kedua ada di baris ini.", truncated: false, hits: 2, ranges: [[13, 17], [62, 66]] } };
-  if (ext === "docx") return { ...meta, preview: { kind: "Docx", paragraphs: ["Laporan Zéta", "Ringkasan zeta untuk semester ini."], hits: 2, ranges: [[[8, 12]], [[10, 14]]], truncated: false } };
-  if (ext === "zip") return { ...meta, preview: { kind: "Arsip", listing: { status: "Ok", total: 2, entries: [{ path: "x/zeta/a.json", size: 1200, is_dir: false }, { path: "x/zeta", size: 0, is_dir: true }] }, truncated: false } };
-  return { ...meta, preview: { kind: "Meta", note: "Pratinjau tidak tersedia untuk jenis ini." } };
-}
+const duplikat = mockDuplikat(params.get("duplikat"));
 
 async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown> {
   const args = (a ?? {}) as Record<string, unknown>;
@@ -138,22 +121,14 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
       const semua = pindaian.length ? bigFilesSample(600).filter((f) => f.size >= Number(args.min_size) && (!kind || f.kind === kind)) : [];
       return { total: semua.length, items: semua.slice(0, Math.min(Number(args.limit ?? 500), 500)) };
     }
-    case "start_dupes": {
-      const id = ++nomorPekerjaan;
-      void jalankanDupes(id);
-      return { id };
-    }
+    case "start_dupes":
+      return duplikat.mulai();
     case "pause_dupes":
-      return true;
+      return duplikat.jeda(Boolean(args.paused));
     case "cancel_dupes":
-      dupesBatal = true;
-      return true;
-    case "dup_groups": {
-      const semua = dupGroupsSample(120);
-      const offset = Number(args.offset ?? 0);
-      const limit = Math.min(Number(args.limit ?? 50), 200);
-      return { total: semua.length, total_savings: semua.reduce((x, g) => x + g.savings, 0), berjalan: false, groups: semua.slice(offset, offset + limit) };
-    }
+      return duplikat.batal();
+    case "dup_groups":
+      return duplikat.halaman(Number(args.offset ?? 0), Number(args.limit ?? 50));
     case "delete_duplicates":
       return laporan(["a", "b", "c"]);
     case "search": {
@@ -201,7 +176,7 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
     case "undo":
       return laporan(["a"]);
     case "preview":
-      return pratinjau(String(args.path));
+      return pratinjauContoh(String(args.path), args.entry ? String(args.entry) : undefined);
     case "open_path":
       if (/\.(exe|bat|msi)$/i.test(String(args.path)) && !args.konfirmasi) throw galat("perlu_konfirmasi", "File ini bisa menjalankan kode. Buka tetap?");
       return null;
@@ -218,9 +193,24 @@ export function installMock(): void {
   if (tema === "gelap") document.documentElement.dataset.theme = "dark";
   if (tema === "terang") document.documentElement.dataset.theme = "light";
   mockConvertFileSrc("windows");
+  // Skema `lega` tidak ada di browser: foto dan PDF diganti contoh sintetis.
+  (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (p: string) => string } }).__TAURI_INTERNALS__.convertFileSrc = alamatContoh;
   mockIPC((cmd, args) => tangani(cmd, args), { shouldMockEvents: true });
   const layar = params.get("layar");
-  if (layar === "besar") useApp.getState().setScreen("besar");
+  if (layar === "besar" || layar === "duplikat") useApp.getState().setScreen(layar);
+  const cara = params.get("duplikat");
+  if (cara) {
+    // Sesudah daftar pindaian ada, seperti pengguna menekan "Cari duplikat".
+    const lepas = usePindai.subscribe((p) => {
+      if (!p.scans?.length) return;
+      lepas();
+      void tidur(100).then(() => {
+        useDup.getState().mulai();
+        if (cara === "jeda") void tidur(2000).then(() => useDup.getState().jedaLanjut(true));
+        if (cara === "batal") void tidur(2000).then(() => useDup.getState().batal());
+      });
+    });
+  }
   const drive = params.get("drive");
   if (drive) useApp.getState().selectDrive(`${drive}\\`);
   // Drive F: "Memeriksa" beberapa detik lalu siap, supaya perubahan lewat drives://changed terlihat.

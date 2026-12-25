@@ -12,10 +12,12 @@ export interface CheckboxProps {
   indeterminate?: boolean;
   disabled?: boolean;
   className?: string;
+  /** `-1` untuk kotak di dalam daftar virtual: perhentian Tab-nya daftar itu sendiri (Spasi menandai). */
+  tabIndex?: number;
 }
 
 /** Kotak centang asli (`input`) yang disembunyikan secara visual dan digambar ulang; keyboard dan pembaca layar tetap bawaan. */
-export function Checkbox({ checked, onChange, label, ariaLabel, indeterminate = false, disabled, className }: CheckboxProps) {
+export function Checkbox({ checked, onChange, label, ariaLabel, indeterminate = false, disabled, className, tabIndex }: CheckboxProps) {
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (ref.current) ref.current.indeterminate = indeterminate;
@@ -26,6 +28,7 @@ export function Checkbox({ checked, onChange, label, ariaLabel, indeterminate = 
       <input
         ref={ref}
         type="checkbox"
+        tabIndex={tabIndex}
         className="peer sr-only"
         checked={checked}
         disabled={disabled}

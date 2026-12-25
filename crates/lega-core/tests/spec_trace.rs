@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 
 /// (id, alasan). Hapus entri begitu ID-nya punya test.
 const PENDING: &[(&str, &str)] = &[
-    ("R-18", "belum dibangun"),
     ("R-U8", "proses per tugas UI: hasil ui-ux-pro-max, unslop, NN/g, dan Laws of UX dicatat di DEV-LOG (entri Tugas 15 sudah ada); tidak bisa diuji otomatis"),
 ];
 
@@ -25,16 +24,15 @@ const SEBAGIAN: &[(&str, &str, &str)] = &[
     ("R-31a", "ukuran dan jumlah item Recycle Bin per drive dan tombol Kosongkan di sisi kiri teruji; tombol di kepala Riwayat belum ada", "Tugas 19"),
     ("R-30", "toast \"N GB dipindahkan ke Recycle Bin\" dengan tombol Urungkan, dan angka Peta Disk yang bergerak di layar (backend memperbarui pohon; `usePindai.terapkanLaporan` tinggal dipanggil dengan laporan operasinya)", "Tugas 18"),
     ("R-35", "pintasan Ctrl+Z dan konfirmasi singkat (backend: `undo(None)` memilih entri terbaru yang masih bisa diurungkan)", "Tugas 18"),
-    ("R-38", "\"Buka di Explorer\" di Peta Disk dan File Besar teruji; tombol \"Buka\" serta layar Duplikat, Rapikan, dan Riwayat belum ada; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`)", "Tugas 17 sampai 19"),
-    ("R-U5", "\"Tidak tersedia\" sudah teruji di format, sisi kiri, pemberitahuan Riwayat, Peta Disk, dan File Besar; layar Duplikat, Rapikan, dan Riwayat harus memakai bytesOrNA/countOrNA/relTimeOrNA", "Tugas 17 sampai 19"),
-    ("R-U7", "komponen VirtualList teruji untuk 100 ribu baris dan dipakai Peta Disk dan File Besar; layar hasil dan grup harus memakainya", "Tugas 17 sampai 19"),
-    ("R-U4", "merah penuh hanya di tombol dialog sudah teruji (ru4_r29); warna penuh di treemap dan aksen hanya untuk aksi utama diperiksa secara visual untuk Peta Disk, Memindai, dan File Besar; layar lain belum ada", "Tugas 17 sampai 19"),
+    ("R-38", "\"Buka\" dan \"Buka di Explorer\" teruji di layar Duplikat, \"Buka di Explorer\" di Peta Disk dan File Besar; layar Rapikan dan Riwayat belum ada; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`)", "Tugas 19"),
+    ("R-U5", "\"Tidak tersedia\" sudah teruji di format, sisi kiri, pemberitahuan Riwayat, Peta Disk, File Besar, dan Duplikat; layar Rapikan dan Riwayat harus memakai bytesOrNA/countOrNA/relTimeOrNA", "Tugas 19"),
+    ("R-U7", "VirtualList teruji untuk 100 ribu baris dan dipakai Peta Disk, File Besar, dan daftar grup duplikat (10.000 grup); kartu salinan dan daftar arsip divirtualisasi sendiri; hasil cari belum ada", "Tugas 19"),
+    ("R-U4", "merah penuh hanya di tombol dialog sudah teruji (ru4_r29); warna penuh di treemap dan aksen hanya untuk aksi utama diperiksa secara visual untuk Peta Disk, Memindai, File Besar, dan Duplikat; Rapikan dan Riwayat belum ada", "Tugas 19"),
     ("R-29", "tombol merah penuh hanya di dialog sudah teruji; tombol hapus garis merah di bilah aksi dan Del yang membuka dialog belum ada", "Tugas 18"),
     ("R-U6", "penjaga pintasan tunggal (useShortcut), Enter/Esc di dialog, Backspace naik folder, dan Esc membatalkan pindaian teruji; Del dan Ctrl+Z dipasang di layar", "Tugas 18"),
     ("AC-17b", "teks toast \"dipindahkan ke Recycle Bin\" dan \"dibebaskan\" di UI (backend mengembalikan selisih ruang kosong yang diukur, atau null)", "Tugas 18"),
-    ("R-36", "UI menampilkan metadata (ukuran, tanggal, jenis; sudah dikirim `preview` dari pohon pindai) di samping keterangan `Meta`", "UI Duplikat/Rapikan"),
-    ("R-37", "foto diperkecil saat ditampilkan, penampil PDF WebView2, pemutar HTML5 video/audio, tampilan thumbnail dan daftar arsip (perintah sudah mengizinkan file aset satu per satu dan CSP-nya sudah ada)", "UI Duplikat/Rapikan"),
-    ("AC-20", "sorotan kata kunci digambar di panel pratinjau memakai `ranges` (backend sudah mengembalikan posisinya)", "UI Rapikan/Duplikat"),
+    ("R-37", "semua jenis pratinjau teruji dengan jawaban tiruan (komponen `Preview`); penampil PDF WebView2, pemutar video/audio, dan skema `lega` di aplikasi nyata belum dicek", "cek manual bersama pemilik"),
+    ("AC-20", "sorotan `ranges` teruji di komponen `Preview`; layar Rapikan belum mengirim kata kuncinya", "Tugas 19"),
 ];
 
 fn is_alnum(b: u8) -> bool {

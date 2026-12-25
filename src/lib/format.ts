@@ -79,6 +79,24 @@ function tanggal(d: Date): string {
   return `${d.getDate()} ${BULAN[d.getMonth()]} ${d.getFullYear()}`;
 }
 
+const jam = (j: number, m: number) => `${String(j).padStart(2, "0")}.${String(m).padStart(2, "0")}`;
+
+/** `17 Agu 2025, 14.02` menurut jam lokal; "Tidak tersedia" bila tidak diketahui. */
+export function formatWaktu(epochSec: number | null | undefined): string {
+  if (epochSec == null || !Number.isFinite(epochSec)) return NA;
+  const d = new Date(epochSec * 1000);
+  return `${tanggal(d)}, ${jam(d.getHours(), d.getMinutes())}`;
+}
+
+/** Waktu EXIF `2025-08-17 14:02:00` (jam kamera, tanpa zona) menjadi `17 Agu 2025, 14.02`. */
+export function formatExif(taken: string | null | undefined): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/.exec(taken ?? "");
+  if (!m) return NA;
+  const [, t, b, h, j, mnt] = m;
+  const bulan = BULAN[Number(b) - 1];
+  return bulan ? `${Number(h)} ${bulan} ${t}, ${jam(Number(j), Number(mnt))}` : NA;
+}
+
 /**
  * Waktu relatif dari detik epoch: "Hari ini", "Kemarin", "3 hari lalu", "2 bulan lalu", lalu `12 Mar 2026`.
  * Hari dihitung menurut kalender lokal. Tanggal di masa depan (jam komputer maju) ditulis lengkap.

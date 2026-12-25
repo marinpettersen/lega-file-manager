@@ -2,7 +2,7 @@
  * Data sintetis untuk mock Tauri (hanya dev di browser). Semua nama dan path karangan: jangan menyalin nama atau
  * path nyata ke sini. Penanda MOCK_SENTINEL dipakai `npm run cek:bundel` untuk membuktikan berkas ini tidak masuk produksi.
  */
-import type { BigFile, BigKind, Child, DriveDto, DupGroup, HistoryRow, Hit, OpItem } from "../lib/types";
+import type { BigFile, BigKind, Child, DriveDto, HistoryRow, Hit, OpItem } from "../lib/types";
 
 export const MOCK_SENTINEL = "LEGA-MOCK-DATA-SINTETIS";
 
@@ -124,17 +124,6 @@ export function bigFilesSample(n: number): BigFile[] {
       path: panjang ? longPath("C:\\", i) : `C:\\Contoh\\${NAMA[i % NAMA.length]}\\berkas-${i + 1}.${ext}`,
       size: Math.round((4 * GB) / (1 + i * 0.07)) + 100 * MB, kind: panjang ? "dokumen" : kind, mtime: i % 11 === 0 ? null : 1_797_000_000 - i * 40_000, protected: i % 50 === 3,
     };
-  });
-}
-
-export function dupGroupsSample(n: number): DupGroup[] {
-  return Array.from({ length: n }, (_, g) => {
-    const size = Math.round((900 * MB) / (1 + g * 0.4));
-    const files = Array.from({ length: 2 + (g % 3) }, (_, k) => ({
-      path: k === 1 && g % 4 === 0 ? longPath("D:\\", g) : `${k === 0 ? "C" : "D"}:\\Contoh\\${NAMA[(g + k) % NAMA.length]}\\Salinan ${g + 1}${k ? ` (${k + 1})` : ""}.jpg`,
-      size, mtime: 1_790_000_000 - k * 86400 * 9, created: g % 5 === 0 ? null : 1_780_000_000 + k * 777, protected: false,
-    }));
-    return { id: `grup-${g + 1}`, size, savings: size * (files.length - 1), files_total: files.length, files, keep: { terlama: files[0].path, terbaru: files[files.length - 1].path, path_terpendek: files[0].path } };
   });
 }
 

@@ -6,13 +6,19 @@
  * Parameter URL:
  *   ?tema=gelap|terang   paksa tema (tanpa ini mengikuti pengaturan sistem)
  *   ?riwayat=mati        app_status melaporkan Riwayat tidak tersedia
+ *   ?layar=besar         buka File Besar
+ *   ?pindaian=kosong     belum ada hasil pindaian
+ *   ?pindaian=usang      hasil ditandai perlu dipindai ulang (dan ada hasil folder kedua)
+ *   ?pindai=lama|gagal|cabut   pindaian yang tidak selesai sendiri, gagal, atau drive-nya dicabut di tengah jalan
+ *   ?drive=D:|F:|Z:      drive terpilih saat mulai (F: memeriksa 8 detik, Z: tidak tersedia)
  *   ?galeri              tampilkan galeri komponen (src/dev/Galeri.tsx) alih-alih layar
  */
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type { InvokeArgs } from "@tauri-apps/api/core";
-import type { OpReport, Preview } from "../lib/types";
-import { MOCK_SENTINEL, bigFilesSample, childrenSample, driveSample, dupGroupsSample, hitsSample, historySample, longPath, opSample } from "./data";
+import type { BigFile, ChildrenView, OpReport, Preview, ScanInfo, SortKey } from "../lib/types";
+import { useApp } from "../lib/store";
+import { MOCK_SENTINEL, bigFilesSample, FOLDER, driveSample, dupGroupsSample, hitsSample, historySample, longPath, opSample } from "./data";
 
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const galat = (kode: string, pesan: string) => ({ kode, pesan });
@@ -22,6 +28,32 @@ let nomorPekerjaan = 100;
 let fSiap = false;
 let pindaiBatal = false;
 let dupesBatal = false;
+let cabut = false;
+
+const hasil = (root: string, o: Partial<ScanInfo> = {}): ScanInfo => ({
+  root, files: 412_380, bytes: 142 * 1024 ** 3, perlu_pindai_ulang: false, terluar: true, tidak_terbaca: 3, waktu: Math.floor(Date.now() / 1000) - 130, ...o,
+});
+const usang = params.get("pindaian") === "usang";
+let pindaian: ScanInfo[] =
+  params.get("pindaian") === "kosong" ? [] : [...(usang ? [hasil("C:\\Contoh\\Folder Kerja", { waktu: 1 })] : []), hasil("C:\\", { perlu_pindai_ulang: usang })];
+const daftarDrive = () => driveSample(fSiap).filter((d) => !cabut || d.root !== "C:\\");
+
+function isiFolder(root: string, node: number, sort: SortKey, desc: boolean): ChildrenView {
+  const f = FOLDER[node];
+  if (!f) throw galat("node_tidak_ada", "Folder ini sudah tidak ada di hasil pindaian.");
+  const nilai = (c: (typeof f.anak)[number]) => (sort === "name" ? c.name.toLowerCase() : sort === "files" ? c.files : sort === "mtime" ? (c.mtime ?? 0) : c.size);
+  const items = [...f.anak].sort((a, b) => {
+    if (a.id === null || b.id === null) return a.id === null ? 1 : -1;
+    const [x, y] = [nilai(a), nilai(b)];
+    return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1);
+  });
+  const crumbs: [number, string][] = [];
+  for (let n: number | null = node; n !== null; n = FOLDER[n].induk) crumbs.unshift([n, n === 1 ? root : FOLDER[n].nama]);
+  return {
+    root, crumbs, node, total: items.reduce((a, c) => a + c.size, 0), unreadable: node === 1 ? 3 : 0, node_unreadable: false,
+    items, items_total: node === 11 ? 4321 : items.length, terpotong: node === 11,
+  };
+}
 
 function laporan(paths: string[], extra: Partial<OpReport> = {}): OpReport {
   return {
@@ -34,13 +66,27 @@ async function jalankanPindai(id: number, path: string) {
   pindaiBatal = false;
   let files = 0;
   let bytes = 0;
-  for (let i = 1; i <= 30 && !pindaiBatal; i++) {
+  const cara = params.get("pindai");
+  const langkah = cara === "lama" ? 100_000 : 30;
+  for (let i = 1; i <= langkah && !pindaiBatal; i++) {
     await tidur(100);
     files += 14_000 + i * 37;
     bytes += 1_900_000_000;
-    void emit("scan://progress", { id, files, bytes, current: i % 5 === 0 ? longPath(path, i) : `${path}Contoh\\Folder ${i}\\Subfolder é ${i}`, elapsed_ms: i * 100 });
+    if (cara === "gagal" && i === 8) {
+      void emit("scan://done", { id, ok: false, dibatalkan: false, pesan: "Folder tidak bisa dibuka (akses ditolak).", root: path, files: null, bytes: null });
+      return;
+    }
+    if (cara === "cabut" && i === 8) {
+      cabut = true;
+      void emit("drives://changed", daftarDrive());
+    }
+    if (cara === "lama" && i > 30) {
+      await tidur(60_000);
+    }
+    void emit("scan://progress", { id, files, bytes, current: i % 5 === 0 ? longPath(path, i) : `${path.replace(/\\+$/, "")}\\Contoh\\Folder ${i}\\Subfolder é ${i}`, elapsed_ms: i * 100 });
   }
   await tidur(100);
+  if (!pindaiBatal) pindaian = [...pindaian.filter((s) => s.root !== path), hasil(path, { waktu: Math.floor(Date.now() / 1000) })];
   void emit("scan://done", { id, ok: !pindaiBatal, dibatalkan: pindaiBatal, pesan: null, root: path, files: pindaiBatal ? null : files, bytes: pindaiBatal ? null : bytes });
 }
 
@@ -71,7 +117,7 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
   switch (cmd) {
     case "list_drives":
     case "refresh_drives":
-      return driveSample(fSiap);
+      return daftarDrive();
     case "app_status":
       return { versi: "0.1.0-mock", riwayat_tersedia: params.get("riwayat") !== "mati", riwayat_pesan: params.get("riwayat") === "mati" ? "Folder data Lega tidak bisa ditulis (akses ditolak)." : null };
     case "start_scan": {
@@ -83,16 +129,22 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
       pindaiBatal = true;
       return true;
     case "list_scans":
-      return [{ root: "C:\\", files: 412_380, bytes: 142 * 1024 ** 3, perlu_pindai_ulang: false, terluar: true, tidak_terbaca: 3, waktu: 1_797_395_000 }];
-    case "view_children": {
-      const node = Number(args.node ?? 1);
-      const items = childrenSample(node);
-      return { root: String(args.root), crumbs: [[1, "C:\\"], ...(node > 1 ? [[node, "Contoh"] as [number, string]] : [])], node, total: 142 * 1024 ** 3, unreadable: 3, node_unreadable: false, items, items_total: items.length, terpotong: false };
-    }
+      return pindaian;
+    case "view_children":
+      return isiFolder(String(args.root), Number(args.node ?? 1), args.sort as SortKey, Boolean(args.desc));
+    case "unreadable_list":
+      return {
+        total: 3,
+        items: [
+          { path: "C:\\Contoh\\Folder Terkunci", reason: "Akses ditolak" },
+          { path: "C:\\Contoh\\Basis Data\\indeks.db", reason: "Sedang dipakai" },
+          { path: longPath("C:\\", 4), reason: "Akses ditolak" },
+        ],
+      };
     case "top_files": {
-      const semua = bigFilesSample(600);
-      const limit = Math.min(Number(args.limit ?? 500), 500);
-      return { total: semua.length, items: semua.slice(0, limit) };
+      const kind = args.kind as BigFile["kind"] | null;
+      const semua = pindaian.length ? bigFilesSample(600).filter((f) => f.size >= Number(args.min_size) && (!kind || f.kind === kind)) : [];
+      return { total: semua.length, items: semua.slice(0, Math.min(Number(args.limit ?? 500), 500)) };
     }
     case "start_dupes": {
       const id = ++nomorPekerjaan;
@@ -175,10 +227,14 @@ export function installMock(): void {
   if (tema === "terang") document.documentElement.dataset.theme = "light";
   mockConvertFileSrc("windows");
   mockIPC((cmd, args) => tangani(cmd, args), { shouldMockEvents: true });
+  const layar = params.get("layar");
+  if (layar === "besar") useApp.getState().setScreen("besar");
+  const drive = params.get("drive");
+  if (drive) useApp.getState().selectDrive(`${drive}\\`);
   // Drive F: "Memeriksa" beberapa detik lalu siap, supaya perubahan lewat drives://changed terlihat.
   setTimeout(() => {
     fSiap = true;
-    void emit("drives://changed", driveSample(true));
+    void emit("drives://changed", daftarDrive());
   }, 8000);
   (window as unknown as Record<string, unknown>).__LEGA_MOCK__ = MOCK_SENTINEL;
   console.info("[Lega] Mock Tauri aktif: data sintetis, tidak ada berkas nyata yang disentuh.");

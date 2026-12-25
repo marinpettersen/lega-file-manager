@@ -57,6 +57,19 @@ pub struct ChildDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct UnreadableDto {
+    pub path: String,
+    pub reason: String,
+}
+
+/// `items` paling banyak [`crate::commands::MAKS_ITEM_TAMPILAN`]; `total` = jumlah sebenarnya (R-4).
+#[derive(Debug, Clone, Serialize)]
+pub struct UnreadableListDto {
+    pub total: usize,
+    pub items: Vec<UnreadableDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ChildrenViewDto {
     pub root: String,
     /// Dari akar sampai folder ini: `[id, nama]`.

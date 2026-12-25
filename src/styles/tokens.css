@@ -33,6 +33,14 @@
   --neg: light-dark(#dc2626, #e5484d);
   --on-neg: light-dark(#ffffff, #07080d);
 
+  /* Warna kategori treemap dan legenda (R-9, R-U4). Warna Arsip & unduhan menunggu konfirmasi pemilik: ubah di sini saja. */
+  --cat-app: light-dark(#8fb3f5, #2f5bb7);
+  --cat-doc: light-dark(#86d5c8, #1f7a6e);
+  --cat-media: light-dark(#b9a7f0, #5b47a8);
+  --cat-arsip: light-dark(#f0a6c8, #a13d72);
+  --cat-kode: light-dark(#9ad8a6, #2f7a44);
+  --cat-lainnya: light-dark(#c9cfd8, #3a4150);
+
   --scrim: light-dark(color-mix(in srgb, var(--text) 45%, transparent), color-mix(in srgb, var(--side) 72%, transparent));
   --elev-pop: 0 8px 24px color-mix(in srgb, var(--text) 14%, transparent);
 }

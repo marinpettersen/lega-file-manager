@@ -10,7 +10,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppError, ChildrenView, Dest, DriveDto, DupPage, Events, Freed, HistoryRow, Id, MovePlan, OpItem, OpReport, PreviewInline,
-  PreviewResult, ScanInfo, SearchOpts, SearchResult, SortKey, Status, TopFiles,
+  PreviewResult, ScanInfo, SearchOpts, SearchResult, SortKey, Status, TopFiles, UnreadableList,
 } from "./types";
 
 // --- Galat ---
@@ -73,6 +73,7 @@ export const api = {
   cancelScan: () => call<boolean>("cancel_scan"),
   listScans: () => call<ScanInfo[]>("list_scans"),
   viewChildren: (a: { root: string; node?: number | null; sort: SortKey; desc: boolean }) => call<ChildrenView>("view_children", a),
+  unreadableList: (a: { root: string; node?: number | null }) => call<UnreadableList>("unreadable_list", a),
   topFiles: (a: { min_size: number; kind?: string | null; limit?: number | null }) => call<TopFiles>("top_files", a),
 
   startDupes: (a: { min_size?: number | null } = {}) => call<Id>("start_dupes", a),

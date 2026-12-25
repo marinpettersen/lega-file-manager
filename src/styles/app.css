@@ -27,6 +27,12 @@
   --color-neg: var(--neg);
   --color-on-neg: var(--on-neg);
   --color-scrim: var(--scrim);
+  --color-cat-app: var(--cat-app);
+  --color-cat-doc: var(--cat-doc);
+  --color-cat-media: var(--cat-media);
+  --color-cat-arsip: var(--cat-arsip);
+  --color-cat-kode: var(--cat-kode);
+  --color-cat-lainnya: var(--cat-lainnya);
 
   --font-sans: "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;

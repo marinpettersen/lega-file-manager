@@ -2,6 +2,30 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Layar Peta Disk, Memindai, File Besar (Tugas 16)
+- **Apa:**
+  - **Peta Disk** (R-4, R-7 sampai R-10, R-12, R-38): treemap squarified yang bisa dipakai dengan mouse dan keyboard (satu perhentian Tab, panah/Home/End, Enter masuk, Backspace naik), breadcrumb, legenda enam kategori, tabel yang bisa diurutkan, daftar "Tidak bisa dibaca", keterangan kapan dipindai, tawaran "Pindai ulang" untuk hasil usang, dan bilah bawah dengan "Buka di Explorer".
+  - **Memindai** (R-5, AC-3): jumlah file, byte, waktu, path berjalan, progres terhadap ruang terpakai (tidak menentu untuk folder), Batalkan dan Esc. Batal mengembalikan UI seketika dan hasil lama tetap dipakai, termasuk bila ditekan sebelum backend memberi id.
+  - **File Besar** (R-11, AC-6): saringan ukuran dan jenis, baris dua tingkat, gembok pada item terlindungi.
+  - **Backend:** perintah `unreadable_list` (daftar path dan alasan per folder, paling banyak 1000; kontrak bertambah), dan "Lainnya" yang hanya berisi satu anak kini tampil dengan nama anak itu.
+  - Sisa Tugas 15: di StrictMode, pertukaran dialog tidak lagi kehilangan pembuka asal.
+- **Keputusan:**
+  - Tombol "Pindahkan ke Recycle Bin" belum ditampilkan sampai alur hapus dibuat (Tugas 18), supaya tidak ada tombol yang terlihat bekerja padahal tidak. Tugas 18 harus menolak item `protected`.
+  - Celah 2 px antar petak digambar sebagai jarak dalam, bukan `padding` d3, supaya luas petak tetap sebanding.
+  - Token `--cat-*` hanya ada di `tokens.css`. Warna "Arsip & unduhan" (pengganti amber Figma) menunggu konfirmasi pemilik.
+- **Beda dengan Figma (perlu dicatat di SPEC §13; SPEC tidak diubah di tugas ini):** warna Arsip; baris terpilih juga bergaris tepi tebal (R-8 menyebut petak atau baris); "Mode Cepat" tidak ada (v0.3); pilihan "Hasil pindaian" muncul bila ada lebih dari satu hasil. Frame Figma Memindai (5:3045) dan File Besar (5:3211) tidak bisa dibuka (batas panggilan MCP Figma paket Starter), jadi kedua layar dibangun dari SPEC dan layar yang sudah ada.
+- **Verifikasi:**
+  - `npm test`, `npm run build`, `cargo test -p lega-core`, `cargo test -p lega`, dan clippy (`-D warnings`) lulus.
+  - Tampilan dicek di mock peramban (Edge headless), dua tema, 1200x800 dan 960x600, semua keadaan: `.superpowers/sdd/2026-12-14-lega-v0.1/task-16-screens/`. Dari sana diperbaiki: halaman tergulir di 960x600 saat ada pemberitahuan, dan drive yang dicabut saat dipindai disebut "folder".
+  - **Ukuran:** tiga folder sintetis (termasuk nama beraksen dan berspasi) dipindai `lega-core` lewat test sementara; ukuran dan jumlah file sama persis dengan PowerShell (5.242.893/2, 2.501.070/3, 1.048.580/5). Ini menggantikan Step 6: folder nyata belum dipindai dan aplikasi Tauri nyata tidak dijalankan (memilih folder butuh dialog asli); cek itu dilakukan bersama pemilik.
+- **Bukti gagal:** test ditulis dulu (Rust: 2 gagal dan 1 gagal kompilasi; treemap dan layar: modul belum ada; dialog StrictMode: 1 gagal; garis tepi baris dan drive dicabut: gagal dulu). Karena "modul belum ada" bukti yang lemah, perilaku layar juga diuji mutasi: 22 mutasi, 18 langsung terbunuh, 2 bertahan karena test lemah (test diperketat, lalu terbunuh), dan 2 setara (satu saringan yang ternyata tidak berpengaruh dibuang, satu pengaman berlapis dibiarkan).
+- **Checklist UI (R-U8):**
+  - *ui-ux-pro-max:* arti tidak hanya lewat warna (legenda, kategori di nama aksesibel dan tooltip); semua bisa dengan keyboard dan punya fokus terlihat; keadaan memuat, kosong, dan galat ada; daftar panjang divirtualisasi. Daftar periksa "pro rules" skill itu khusus aplikasi mobile, jadi target sentuh 44 px tidak diterapkan.
+  - *unslop (mode poles, periksa saja):* tanpa gradien, cahaya, emoji sebagai ikon, kapital paksa, atau warna literal; spasi kelipatan 4.
+  - *NN/g:* status terlihat (progres, "dipindai N lalu"), kendali pengguna (Esc, Backspace, breadcrumb), pemulihan galat (sebab dan "Coba lagi" tanpa membuang hasil lama).
+  - *Laws of UX:* Jakob (tabel dan breadcrumb seperti Explorer), Fitts (petak kecil sulit diklik; tabel memberi jalan yang sama), Doherty (batal terasa seketika).
+  - *Belum:* item kecil yang digabung "Lainnya" tidak bisa dibuka satu per satu; di 960x600 sisi kiri hanya menampilkan sekitar satu setengah kartu drive.
+
 ## 2026-12-25 — Fondasi UI: putaran perbaikan 3 (Tugas 15)
 - **Apa dan kenapa:**
   1. **Fokus setelah dialog atas ditutup:** fokus ke pembuka di dalam dialog bawah dipanggil saat dialog itu masih `inert`, jadi browser menolaknya; fokus jatuh ke panel dan Enter berikutnya mengonfirmasi dialog bawah (R-U6, R-29). `inert` kini hanya diatur di tumpukan (`shortcuts.ts`), tepat sebelum fokus dipindahkan. Setup test meniru penolakan fokus di dalam `inert`.

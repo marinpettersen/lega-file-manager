@@ -275,12 +275,14 @@ impl Tree {
     }
 
     /// Anak yang masih ada, siap ditampilkan (R-7, R-10). Anak di bawah 0,5% dari total folder
-    /// digabung jadi satu baris "Lainnya" yang selalu terakhir, apa pun urutannya. Seri diurut
+    /// digabung jadi satu baris "Lainnya" yang selalu terakhir, apa pun urutannya (bila hanya satu anak, barisnya
+    /// memakai nama dan id anak itu dengan `other_count` 1). Seri diurut
     /// menurut nama (tanpa membedakan huruf besar/kecil), lalu urutan pindai.
     pub fn view_children(&self, id: NodeId, sort: SortKey, desc: bool) -> Vec<ChildView> {
         let total = self.node(id).size;
         let share = |s: u64| if total == 0 { 0.0 } else { (s as f64 / total as f64) as f32 };
         let mut tampil: Vec<NodeId> = Vec::new();
+        let mut kecil_terakhir = None;
         let (mut m_size, mut m_files, mut m_count, mut m_mtime) = (0u64, 0u64, 0u32, WAKTU_TIDAK_DIKETAHUI);
         for &c in self.children(id) {
             if self.removed[c.idx()] {
@@ -291,6 +293,7 @@ impl Tree {
                 m_size += n.size;
                 m_files += n.files;
                 m_count += 1;
+                kecil_terakhir = Some(c);
                 m_mtime = m_mtime.max(n.mtime);
             } else {
                 tampil.push(c);
@@ -307,24 +310,25 @@ impl Tree {
             };
             (if desc { utama.reverse() } else { utama }).then_with(|| kunci(a).cmp(&kunci(b)))
         });
-        let mut out: Vec<ChildView> = tampil
-            .into_iter()
-            .map(|c| {
-                let n = self.node(c);
-                ChildView {
-                    id: Some(c),
-                    name: n.name.to_string(),
-                    is_dir: n.is_dir,
-                    size: n.size,
-                    files: n.files,
-                    mtime: n.mtime,
-                    category: n.category,
-                    share: share(n.size),
-                    other_count: 0,
-                }
-            })
-            .collect();
-        if m_count > 0 {
+        let baris = |c: NodeId, other_count: u32| {
+            let n = self.node(c);
+            ChildView {
+                id: Some(c),
+                name: n.name.to_string(),
+                is_dir: n.is_dir,
+                size: n.size,
+                files: n.files,
+                mtime: n.mtime,
+                category: n.category,
+                share: share(n.size),
+                other_count,
+            }
+        };
+        let mut out: Vec<ChildView> = tampil.into_iter().map(|c| baris(c, 0)).collect();
+        // "Lainnya" yang hanya berisi satu anak tampil sebagai anak itu (tetap terakhir, `other_count` 1).
+        if let (1, Some(c)) = (m_count, kecil_terakhir) {
+            out.push(baris(c, 1));
+        } else if m_count > 0 {
             out.push(ChildView {
                 id: None,
                 name: "Lainnya".to_string(),

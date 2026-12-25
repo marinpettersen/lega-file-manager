@@ -1,0 +1,415 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronRight, File, Folder, FolderOpen, HardDrive, Layers, Link2, Play } from "lucide-react";
+import { create } from "zustand";
+import { Button } from "../components/Button";
+import { Dialog } from "../components/Dialog";
+import { Key } from "../components/Key";
+import { Meter } from "../components/Meter";
+import { Notice } from "../components/Notice";
+import { Num } from "../components/Num";
+import { PathText } from "../components/PathText";
+import { Spinner } from "../components/Spinner";
+import { ColumnHeader, GridCell, VirtualList } from "../components/VirtualList";
+import { api, isErrorKode, toAppError } from "../lib/api";
+import { driveLetter } from "../lib/drive";
+import { countOrNA, formatBytes, formatCount, formatLalu, formatPct, NA, relTimeOrNA } from "../lib/format";
+import { KATEGORI } from "../lib/kategori";
+import { cx } from "../lib/cx";
+import { gabungPath } from "../lib/path";
+import { usePindai } from "../lib/scan";
+import { useShortcut } from "../lib/shortcuts";
+import { useApp, useSelectedDrive } from "../lib/store";
+import type { AppError, Child, ChildrenView, SortKey } from "../lib/types";
+import { bisaDimasuki, kunciAnak, Treemap } from "../treemap/Treemap";
+import { BilahPilihan, Gembok, useDriveHilang, useSekarang } from "./umum";
+
+interface PetaState {
+  root: string | null;
+  generasi: number;
+  /** Folder yang diminta; null = akar pindaian. `data` bisa masih milik folder sebelumnya selagi memuat. */
+  node: number | null;
+  sort: SortKey;
+  desc: boolean;
+  data: ChildrenView | null;
+  galat: AppError | null;
+  memuat: boolean;
+  pilih: string | null;
+  tampilkan: (root: string, generasi: number) => void;
+  buka: (node: number | null, pilih?: string | null) => void;
+  urut: (sort: SortKey) => void;
+  setPilih: (kunci: string) => void;
+}
+
+let urutanMinta = 0;
+
+async function muat() {
+  const nomor = ++urutanMinta;
+  const { root, node, sort, desc } = usePeta.getState();
+  if (root === null) return;
+  usePeta.setState({ memuat: true });
+  try {
+    const data = await api.viewChildren({ root, node, sort, desc });
+    // Hanya jawaban permintaan terakhir yang dipakai.
+    if (nomor === urutanMinta) usePeta.setState({ data, galat: null, memuat: false });
+  } catch (e) {
+    if (nomor !== urutanMinta) return;
+    if (node !== null && isErrorKode(e, "node_tidak_ada")) {
+      usePeta.setState({ node: null, pilih: null });
+      return muat();
+    }
+    usePeta.setState({ galat: toAppError(e), memuat: false });
+    if (isErrorKode(e, "tidak_ada_pindaian")) void usePindai.getState().muat();
+  }
+}
+
+const usePeta = create<PetaState>((set, get) => ({
+  root: null,
+  generasi: 0,
+  node: null,
+  sort: "size",
+  desc: true,
+  data: null,
+  galat: null,
+  memuat: false,
+  pilih: null,
+  tampilkan: (root, generasi) => {
+    const s = get();
+    // Root lain atau pindaian ulang: id folder lama tidak berlaku, dan barisnya bukan milik hasil ini.
+    if (s.root !== root || s.generasi !== generasi) set({ root, generasi, node: null, pilih: null, data: s.root === root ? s.data : null, galat: null });
+    void muat();
+  },
+  buka: (node, pilih = null) => {
+    set({ node, pilih });
+    void muat();
+  },
+  urut: (sort) => {
+    const s = get();
+    set({ sort, desc: s.sort === sort ? !s.desc : sort !== "name" });
+    void muat();
+  },
+  setPilih: (pilih) => set({ pilih }),
+}));
+
+/** Hanya untuk test. */
+export function resetPeta(): void {
+  urutanMinta++;
+  usePeta.setState({ root: null, generasi: 0, node: null, sort: "size", desc: true, data: null, galat: null, memuat: false, pilih: null });
+}
+
+const KOLOM = "minmax(0,1fr) 88px 160px 96px 112px";
+const JUDUL_KOLOM: { kunci: SortKey; nama: string; kanan?: boolean }[] = [
+  { kunci: "name", nama: "Nama" },
+  { kunci: "size", nama: "Ukuran", kanan: true },
+  { kunci: "size", nama: "Porsi" },
+  { kunci: "files", nama: "Jumlah file", kanan: true },
+  { kunci: "mtime", nama: "Diubah" },
+];
+
+function Tengah({ ikon: Ikon, judul, children }: { ikon: typeof HardDrive; judul: string; children?: ReactNode }) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+      <Ikon aria-hidden="true" size={32} className="text-sec" />
+      <h1 className="text-panel font-semibold text-text">{judul}</h1>
+      {children}
+    </div>
+  );
+}
+
+/** Drive yang dipilih belum punya hasil pindaian: jelaskan keadaannya dan tawarkan langkah berikutnya. */
+function BelumDipindai() {
+  const { root, drive } = useSelectedDrive();
+  const drives = useApp((s) => s.drives);
+  const huruf = root ? driveLetter({ root }) : "";
+  if (!root) return <Tengah ikon={HardDrive} judul={drives ? "Pilih drive atau folder" : "Memeriksa drive…"}>{drives ? <p className="text-body text-sec">Pilih drive di sisi kiri, atau pakai tombol Pilih folder.</p> : null}</Tengah>;
+  if (!drive) return <Tengah ikon={HardDrive} judul={`Drive ${huruf} tidak ditemukan`}><p className="text-body text-sec">Colokkan lagi drive itu, atau pilih drive lain.</p></Tengah>;
+  if (drive.status === "memeriksa") return <Tengah ikon={HardDrive} judul={`Memeriksa drive ${huruf}`}><p className="flex items-center gap-2 text-body text-sec"><Spinner />Menunggu drive menjawab.</p></Tengah>;
+  if (drive.status === "tidak_tersedia") return <Tengah ikon={HardDrive} judul={`Drive ${huruf} tidak tersedia`}><p className="text-body text-sec">Drive tidak menjawab atau tidak bisa dibaca.</p></Tengah>;
+  return (
+    <Tengah ikon={HardDrive} judul={`${huruf} belum dipindai`}>
+      <p className="max-w-[360px] text-body text-sec">Pindai untuk melihat folder mana yang paling memakan ruang. Memindai hanya membaca.</p>
+      <Button kind="primary" icon={Play} className="mt-2" onClick={() => useApp.getState().requestScan(root)}>Pindai {huruf}</Button>
+    </Tengah>
+  );
+}
+
+function DaftarTidakTerbaca({ root, node, onClose }: { root: string; node: number; onClose: () => void }) {
+  const [hasil, setHasil] = useState<Awaited<ReturnType<typeof api.unreadableList>> | null>(null);
+  const [galat, setGalat] = useState<string | null>(null);
+  useEffect(() => {
+    let lepas = false;
+    api.unreadableList({ root, node }).then(
+      (r) => !lepas && setHasil(r),
+      (e) => !lepas && setGalat(toAppError(e).pesan),
+    );
+    return () => {
+      lepas = true;
+    };
+  }, [root, node]);
+  const kunciJalur = useCallback((i: number) => hasil?.items[i].path ?? i, [hasil]);
+  return (
+    <Dialog open onClose={onClose} labelledBy="judul-tak-terbaca">
+      <h2 id="judul-tak-terbaca" className="text-panel font-semibold text-text">Tidak bisa dibaca</h2>
+      <p className="mt-1 text-small text-sec">Isinya tidak ikut dihitung, jadi ukuran sebenarnya bisa lebih besar.</p>
+      {galat ? <p role="alert" className="mt-4 text-small text-text">{galat}</p> : null}
+      {!hasil && !galat ? <p className="mt-4 flex items-center gap-2 text-small text-sec"><Spinner />Memuat…</p> : null}
+      {hasil ? (
+        <>
+          <p className="mt-4 text-meta text-sec">
+            <Num>{formatCount(hasil.total)}</Num> item
+            {hasil.total > hasil.items.length ? <>, menampilkan <Num>{formatCount(hasil.items.length)}</Num> pertama</> : null}
+          </p>
+          <div className="mt-2 h-60">
+            <VirtualList
+              label="Daftar yang tidak bisa dibaca"
+              count={hasil.items.length}
+              rowHeight={52}
+              getKey={kunciJalur}
+              renderRow={(i) => (
+                <div className="min-w-0">
+                  <p className="truncate text-small text-text"><PathText path={hasil.items[i].path} max={52} /></p>
+                  <p className="text-meta text-sec">{hasil.items[i].reason}</p>
+                </div>
+              )}
+            />
+          </div>
+        </>
+      ) : null}
+      <div className="mt-4 flex justify-end">
+        <Button onClick={onClose} keycap="Esc">Tutup</Button>
+      </div>
+    </Dialog>
+  );
+}
+
+function Baris({ c, now }: { c: Child; now: number }) {
+  const Ikon = c.id === null ? Layers : c.link ? Link2 : c.is_dir ? Folder : File;
+  const takTerbaca = c.unreadable;
+  const nama = c.id === null ? `Lainnya (${formatCount(c.other_count)} item)` : c.name;
+  return (
+    <>
+      <GridCell className="gap-2 pr-3">
+        <Ikon aria-hidden="true" size={16} className="shrink-0 text-sec" />
+        <span aria-hidden="true" title={KATEGORI[c.category].nama} className={cx("size-2 shrink-0 rounded-full", KATEGORI[c.category].kelas)} />
+        <span className="min-w-0 truncate" title={nama}>{nama}</span>
+        <span className="sr-only">, {KATEGORI[c.category].nama}</span>
+        {c.protected ? <Gembok /> : null}
+        {c.link ? <span className="shrink-0 text-meta text-sec">tautan</span> : null}
+        {takTerbaca ? <span className="shrink-0 text-meta text-sec">tidak bisa dibaca</span> : null}
+      </GridCell>
+      <GridCell className="justify-end">
+        {takTerbaca ? <span className="text-meta text-sec">{NA}</span> : <Num className="whitespace-nowrap">{formatBytes(c.size)}</Num>}
+      </GridCell>
+      <GridCell className="gap-2 px-3">
+        {takTerbaca ? null : (
+          <>
+            <Meter label={`Porsi ${nama}`} value={c.share} tone="ink" />
+            <Num className="w-10 shrink-0 text-right text-meta text-sec">{formatPct(c.share)}</Num>
+          </>
+        )}
+      </GridCell>
+      <GridCell className="justify-end pr-3">
+        {takTerbaca ? <span className="text-meta text-sec">{NA}</span> : <Num>{countOrNA(c.files)}</Num>}
+      </GridCell>
+      <GridCell className="text-small text-sec">
+        <span className="truncate text-small">{relTimeOrNA(c.mtime, now)}</span>
+      </GridCell>
+    </>
+  );
+}
+
+function Isi({ data }: { data: ChildrenView }) {
+  const { sort, desc, pilih, memuat, buka, urut, setPilih } = usePeta();
+  const scans = usePindai((s) => s.scans) ?? [];
+  const info = scans.find((s) => s.root.toLowerCase() === data.root.toLowerCase());
+  const now = useSekarang();
+  const hilang = useDriveHilang(data.root);
+  const [daftar, setDaftar] = useState(false);
+  const tabel = useRef<HTMLDivElement>(null);
+
+  const items = data.items;
+  const kunciBaris = useCallback((i: number) => kunciAnak(items[i]), [items]);
+  const terpilih = items.find((c) => kunciAnak(c) === pilih) ?? items[0] ?? null;
+  const kunci = terpilih ? kunciAnak(terpilih) : null;
+  const folder = data.crumbs.reduce((p, [, nama], i) => (i === 0 ? nama : gabungPath(p, nama)), "");
+  const induk = data.crumbs.length > 1 ? data.crumbs[data.crumbs.length - 2][0] : null;
+  const naik = () => induk !== null && buka(induk, String(data.node));
+  const masuk = (c: Child) => bisaDimasuki(c) && buka(c.id);
+  useShortcut("Backspace", naik, { enabled: induk !== null });
+
+  useEffect(() => {
+    const gulir = tabel.current?.querySelector("[data-gulir]");
+    if (gulir) gulir.scrollTop = 0;
+  }, [data.node, data.root]);
+
+  // Jalur yang dalam: tampilkan akar dan dua tingkat terakhir.
+  const remah = data.crumbs.length > 4 ? [data.crumbs[0], null, ...data.crumbs.slice(-2)] : data.crumbs;
+  const adaPeta = items.some((c) => c.size > 0);
+  const legenda = Object.values(KATEGORI);
+
+  return (
+    <section className="flex h-full flex-col gap-3" aria-busy={memuat || undefined}>
+      <h1 className="sr-only">Peta Disk</h1>
+      {info?.perlu_pindai_ulang ? (
+        <div className="flex shrink-0 items-center gap-3 rounded-card border border-line bg-raised px-4 py-2">
+          <p className="min-w-0 flex-1 text-small text-text">Isi disk berubah, jadi angka di sini mungkin usang.</p>
+          <Button size="sm" onClick={() => useApp.getState().requestScan(data.root)}>Pindai ulang</Button>
+        </div>
+      ) : null}
+      {hilang ? <p role="status" className="shrink-0 rounded-card border border-line bg-raised px-4 py-2 text-small text-text">Drive {hilang} tidak terhubung. Angka di bawah berasal dari pindaian sebelumnya.</p> : null}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+        <nav aria-label="Lokasi folder" className="flex min-w-0 flex-1 items-center gap-1">
+          {remah.map((r, i) =>
+            r === null ? (
+              <span key="lompat" className="flex items-center gap-1 text-body text-sec"><ChevronRight aria-hidden="true" size={14} />…</span>
+            ) : (
+              <span key={r[0]} className="flex min-w-0 items-center gap-1">
+                {i > 0 ? <ChevronRight aria-hidden="true" size={14} className="shrink-0 text-sec" /> : null}
+                {r[0] === data.node ? (
+                  <span aria-current="location" title={folder} className="max-w-[240px] truncate text-panel font-semibold text-text">{r[1]}</span>
+                ) : (
+                  <button type="button" title={r[1]} onClick={() => buka(r[0], String(data.crumbs[data.crumbs.findIndex((x) => x[0] === r[0]) + 1][0]))} className="max-w-[160px] truncate rounded-control text-body text-sec hover:text-text hover:underline">
+                    {r[1]}
+                  </button>
+                )}
+              </span>
+            ),
+          )}
+        </nav>
+        {scans.length > 1 ? (
+          <select aria-label="Hasil pindaian" value={data.root} onChange={(e) => usePindai.getState().lihat(e.target.value)} className="h-7 max-w-[200px] rounded-control border border-line bg-card px-2 text-meta text-text">
+            {scans.map((s) => (
+              <option key={s.root} value={s.root}>{s.root}</option>
+            ))}
+          </select>
+        ) : null}
+        <p className="text-small text-sec">
+          <Num className="text-text">{data.node_unreadable ? NA : formatBytes(data.total)}</Num> di folder ini
+          {info ? `, dipindai ${formatLalu(info.waktu, now)}` : null}
+        </p>
+        {data.unreadable > 0 ? (
+          <button type="button" onClick={() => setDaftar(true)} className="rounded-control text-small font-medium text-accent-ink underline">
+            <Num>{formatCount(data.unreadable)}</Num> tidak bisa dibaca
+          </button>
+        ) : null}
+        {induk !== null ? (
+          <p className="flex items-center gap-2 text-meta text-sec"><Key>Backspace</Key>naik folder</p>
+        ) : null}
+      </div>
+
+      {items.length === 0 ? (
+        <Tengah ikon={FolderOpen} judul={data.node_unreadable ? "Folder ini tidak bisa dibaca." : "Folder ini kosong."} />
+      ) : (
+        <>
+          <div className="min-h-24 shrink basis-0 grow-3">
+            {adaPeta ? (
+              <Treemap items={items} selected={kunci} onSelect={setPilih} onOpen={masuk} />
+            ) : (
+              <p className="flex h-full items-center justify-center rounded-card border border-line bg-card px-4 text-center text-body text-sec">Semua item di folder ini berukuran 0 B, jadi tidak ada petak yang bisa digambar.</p>
+            )}
+          </div>
+          <ul aria-label="Arti warna" className="flex shrink-0 flex-wrap gap-x-4 gap-y-1">
+            {legenda.map((k) => (
+              <li key={k.nama} className="flex items-center gap-2 text-meta text-sec">
+                <span aria-hidden="true" className={cx("size-2 rounded-full", k.kelas)} />
+                {k.nama}
+              </li>
+            ))}
+          </ul>
+          <div ref={tabel} className="min-h-40 basis-0 grow-4 rounded-card border border-line bg-card">
+            <VirtualList
+              role="grid"
+              label="Isi folder"
+              tandaiTepi
+              columns={KOLOM}
+              count={items.length}
+              getKey={kunciBaris}
+              activeKey={kunci ?? undefined}
+              onActiveKeyChange={(k) => setPilih(String(k))}
+              onActivate={(i) => masuk(items[i])}
+              header={JUDUL_KOLOM.map((j) => (
+                <ColumnHeader
+                  key={j.nama}
+                  className={cx(j.kanan && "justify-end pr-3", j.nama === "Ukuran" && "pr-0", j.nama === "Porsi" && "px-3")}
+                  sort={j.kunci === sort && j.nama !== "Porsi" ? (desc ? "desc" : "asc") : null}
+                  onSort={() => urut(j.kunci)}
+                >
+                  {j.nama}
+                </ColumnHeader>
+              ))}
+              renderRow={(i) => <Baris c={items[i]} now={now} />}
+            />
+          </div>
+          {data.terpotong ? (
+            <p className="shrink-0 text-meta text-sec">
+              Menampilkan <Num>{formatCount(items.length)}</Num> dari <Num>{formatCount(data.items_total)}</Num> item.
+            </p>
+          ) : null}
+        </>
+      )}
+
+      {terpilih ? (
+        <BilahPilihan
+          nama={terpilih.name}
+          ukuran={terpilih.unreadable ? NA : formatBytes(terpilih.size)}
+          path={terpilih.id === null ? null : gabungPath(folder, terpilih.name)}
+          terlindungi={terpilih.protected}
+          alasanMati={`"Lainnya" menggabungkan ${formatCount(terpilih.other_count)} item, jadi tidak bisa dibuka sekaligus.`}
+        />
+      ) : null}
+      {daftar ? <DaftarTidakTerbaca root={data.root} node={data.node} onClose={() => setDaftar(false)} /> : null}
+    </section>
+  );
+}
+
+/** Layar Peta Disk (R-4, R-7 sampai R-10). */
+export function PetaDisk() {
+  const scans = usePindai((s) => s.scans);
+  const galatDaftar = usePindai((s) => s.galatDaftar);
+  const lihatRoot = usePindai((s) => s.lihatRoot);
+  const generasi = usePindai((s) => (s.lihatRoot ? (s.generasi[s.lihatRoot] ?? 0) : 0));
+  const revisi = usePindai((s) => s.revisi);
+  const gagal = usePindai((s) => s.gagal);
+  const data = usePeta((s) => s.data);
+  const galat = usePeta((s) => s.galat);
+
+  useEffect(() => {
+    if (lihatRoot !== null) usePeta.getState().tampilkan(lihatRoot, generasi);
+  }, [lihatRoot, generasi, revisi]);
+
+  let isi: ReactNode;
+  if (scans === null) {
+    isi = galatDaftar ? (
+      <Tengah ikon={HardDrive} judul="Hasil pindaian tidak bisa dibaca">
+        <p className="text-body text-sec">{galatDaftar.pesan}</p>
+        <Button onClick={() => void usePindai.getState().muat()}>Coba lagi</Button>
+      </Tengah>
+    ) : (
+      <Tengah ikon={HardDrive} judul="Memuat hasil pindaian…" />
+    );
+  } else if (lihatRoot === null) isi = <BelumDipindai />;
+  else if (data && data.root.toLowerCase() === lihatRoot.toLowerCase()) isi = <Isi data={data} />;
+  else if (galat) {
+    isi = (
+      <Tengah ikon={FolderOpen} judul="Folder tidak bisa ditampilkan">
+        <p className="text-body text-sec">{galat.pesan}</p>
+        <Button onClick={() => usePeta.getState().buka(null)}>Coba lagi</Button>
+      </Tengah>
+    );
+  } else isi = <Tengah ikon={HardDrive} judul="Memuat folder…" />;
+
+  return (
+    <div className="flex h-full flex-col gap-3">
+      {gagal ? (
+        <Notice tone="galat" title="Pemindaian gagal" className="shrink-0 rounded-card border">
+          {gagal.path}: {gagal.pesan}
+          <span className="mt-2 flex gap-2">
+            <Button size="sm" onClick={() => useApp.getState().requestScan(gagal.path)}>Coba lagi</Button>
+            <Button size="sm" kind="ghost" onClick={() => usePindai.getState().tutupGagal()}>Tutup</Button>
+          </span>
+        </Notice>
+      ) : null}
+      {galat && data && lihatRoot !== null ? <p role="alert" className="shrink-0 text-small text-text">{galat.pesan}</p> : null}
+      <div className="min-h-0 flex-1">{isi}</div>
+    </div>
+  );
+}

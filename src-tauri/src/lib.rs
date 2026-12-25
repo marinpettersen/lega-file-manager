@@ -116,6 +116,7 @@ pub fn run() {
             bridge::cancel_scan,
             bridge::list_scans,
             bridge::view_children,
+            bridge::unreadable_list,
             bridge::top_files,
             bridge::start_dupes,
             bridge::pause_dupes,

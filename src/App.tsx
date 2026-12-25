@@ -4,7 +4,11 @@ import { Shell } from "./components/Shell";
 import { Sidebar } from "./components/Sidebar";
 import { StatusNotice } from "./components/StatusNotice";
 import { ToastHost } from "./components/Toast";
+import { startScanSync, usePindai } from "./lib/scan";
 import { startAppSync, useApp, type Screen } from "./lib/store";
+import { FileBesar } from "./screens/FileBesar";
+import { PetaDisk } from "./screens/PetaDisk";
+import { EscBatalPindai, Scanning, StripPindai } from "./screens/Scanning";
 
 const JUDUL: Record<Screen, string> = {
   peta: "Peta Disk",
@@ -14,8 +18,11 @@ const JUDUL: Record<Screen, string> = {
   riwayat: "Riwayat",
 };
 
-/** Tempat layar Tugas 16 sampai 19; sementara hanya judul. */
+/** Duplikat, Rapikan, dan Riwayat belum dibangun; sementara hanya judul. */
 function Layar({ screen }: { screen: Screen }): ReactNode {
+  const memindai = usePindai((s) => s.berjalan !== null);
+  if (screen === "peta") return memindai ? <Scanning /> : <PetaDisk />;
+  if (screen === "besar") return <FileBesar />;
   return (
     <section aria-labelledby="judul-layar">
       <h1 id="judul-layar" className="text-title font-semibold text-text">{JUDUL[screen]}</h1>
@@ -26,13 +33,16 @@ function Layar({ screen }: { screen: Screen }): ReactNode {
 
 export default function App({ galeri }: { galeri?: ReactNode }) {
   const screen = useApp((s) => s.screen);
+  // Pindaian dipasang lebih dulu supaya pilihan drive pertama ikut terbaca.
+  useEffect(() => startScanSync(), []);
   useEffect(() => startAppSync(), []);
   return (
     <>
-      <Shell toolbar={<AppToolbar />} sidebar={<Sidebar />} notice={<StatusNotice />}>
+      <Shell toolbar={<AppToolbar />} sidebar={<Sidebar />} notice={<><StatusNotice /><StripPindai /></>}>
         {galeri ?? <Layar screen={screen} />}
       </Shell>
       <ToastHost />
+      <EscBatalPindai />
     </>
   );
 }

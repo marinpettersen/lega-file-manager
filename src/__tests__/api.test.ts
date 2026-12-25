@@ -30,7 +30,7 @@ describe("api", () => {
 
   it("api_semua_perintah_kontrak_punya_pembungkus", () => {
     const kontrak = [
-      "listDrives", "refreshDrives", "startScan", "cancelScan", "listScans", "viewChildren", "topFiles", "startDupes", "pauseDupes",
+      "listDrives", "refreshDrives", "startScan", "cancelScan", "listScans", "viewChildren", "unreadableList", "topFiles", "startDupes", "pauseDupes",
       "cancelDupes", "dupGroups", "deleteDuplicates", "search", "startArchiveSearch", "cancelArchiveSearch", "planMove", "moveItems",
       "cancelMove", "recentDestinations", "pickFolder", "deleteItems", "quarantineItems", "emptyRecycleBin", "emptyQuarantine", "history",
       "historyItems", "undo", "preview", "openPath", "revealPath", "appStatus",

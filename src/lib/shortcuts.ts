@@ -45,7 +45,7 @@ function aturInert() {
 }
 
 /** Dipanggil dialog saat terbuka; mengembalikan penanda dan fungsi pelepas (yang juga mengembalikan fokus). */
-export function registerDialog(panel: HTMLElement | null, opener: Element | null, onRevealed?: () => void): { id: symbol; release: () => void } {
+export function registerDialog(panel: HTMLElement | null, opener: Element | null, onRevealed?: () => void): { id: symbol; opener: Element | null; release: () => void } {
   // Pembuka yang sudah terlepas karena ada di dalam dialog yang baru ditutup: warisi pembuka dialog itu.
   if (opener && !opener.isConnected && terakhirLepas?.panel?.contains(opener)) opener = terakhirLepas.opener;
   const entri: Entri = { id: Symbol("dialog"), panel, opener, onRevealed };
@@ -54,6 +54,8 @@ export function registerDialog(panel: HTMLElement | null, opener: Element | null
   let lepas = false;
   return {
     id: entri.id,
+    // Pembuka yang sudah diselesaikan: dialog menyimpannya lagi, supaya pendaftaran ulang (StrictMode) tidak kehilangannya.
+    opener,
     release: () => {
       if (lepas) return;
       lepas = true;

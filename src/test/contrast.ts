@@ -6,7 +6,7 @@
 import tokensCss from "../styles/tokens.css?raw";
 
 const TEKS = new Set(["text", "sec", "muted", "accent", "accent-ink", "on-accent", "on-neg", "pos", "pos-ink", "neg"]);
-const PERMUKAAN = new Set(["bg", "side", "card", "raised", "accent", "neg", "pos"]);
+const PERMUKAAN = new Set(["bg", "side", "card", "raised", "accent", "neg", "pos", "cat-app", "cat-doc", "cat-media", "cat-arsip", "cat-kode", "cat-lainnya"]);
 
 export function tokenHex(): Record<string, [string, string]> {
   const out: Record<string, [string, string]> = {};

@@ -1,5 +1,7 @@
 //! Pindai (R-2, R-5, R-6): hasil diganti hanya bila berhasil, satu pindaian sekali jalan, banyak root bersamaan.
 
+use lega_core::Unreadable;
+
 use super::palsu::*;
 use crate::commands as c;
 
@@ -139,4 +141,33 @@ fn pindaian_yang_tumpang_tindih_dengan_operasi_berkas_ditandai_perlu_pindai_ulan
     env.em.tunggu("scan://done");
     let info = c::list_scans(&env.st).into_iter().find(|x| x.root == akar).unwrap();
     assert!(info.perlu_pindai_ulang);
+}
+
+#[test]
+fn r4_ac2_daftar_tidak_bisa_dibaca_berisi_path_dan_alasan_per_folder() {
+    let env = Lingkungan::baru();
+    let mut pohon = pohon_sintetis("R:\\data", &[("a/x.bin", 10), ("b/y.bin", 20)]);
+    pohon.unreadable = vec![
+        Unreadable { path: "R:\\data\\a\\rahasia".into(), reason: "Akses ditolak".into() },
+        Unreadable { path: "R:\\data\\b\\kunci".into(), reason: "Sedang dipakai".into() },
+    ];
+    env.st.pasang_pohon(pohon);
+
+    let semua = c::unreadable_list(&env.st, "R:\\data", None).unwrap();
+    assert_eq!(semua.total, 2);
+    assert_eq!((semua.items[0].path.as_str(), semua.items[0].reason.as_str()), ("R:\\data\\a\\rahasia", "Akses ditolak"));
+
+    // Dibatasi ke folder yang sedang dibuka, sama dengan hitungan di kepala Peta Disk.
+    let view = c::view_children(&env.st, "R:\\data", None, "name", false).unwrap();
+    let b = view.items.iter().find(|i| i.name == "b").unwrap().id.unwrap();
+    let hanya_b = c::unreadable_list(&env.st, "R:\\data", Some(b)).unwrap();
+    assert_eq!(hanya_b.total, 1);
+    assert_eq!(hanya_b.items[0].reason, "Sedang dipakai");
+
+    // Daftar panjang dipotong, jumlahnya tetap jujur.
+    let mut banyak = pohon_sintetis("R:\\banyak", &[("x.bin", 1)]);
+    banyak.unreadable = (0..1500).map(|i| Unreadable { path: format!("R:\\banyak\\{i}").into(), reason: "Akses ditolak".into() }).collect();
+    env.st.pasang_pohon(banyak);
+    let l = c::unreadable_list(&env.st, "R:\\banyak", None).unwrap();
+    assert_eq!((l.total, l.items.len()), (1500, 1000));
 }

@@ -58,6 +58,12 @@ pub async fn view_children(st: S<'_>, root: String, node: Option<u32>, sort: Str
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn unreadable_list(st: S<'_>, root: String, node: Option<u32>) -> Result<UnreadableListDto, AppError> {
+    let st = st.inner().clone();
+    blok(move || c::unreadable_list(&st, &root, node)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn top_files(st: S<'_>, min_size: u64, kind: Option<String>, limit: Option<usize>) -> Result<TopFilesDto, AppError> {
     let st = st.inner().clone();
     blok(move || c::top_files(&st, min_size, kind.as_deref(), limit)).await

@@ -45,6 +45,7 @@ function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dism
   useEffect(() => {
     const reg = registerDialog(panel.current, pembuka.current, () => saatKembali.current?.());
     daftar.id = reg.id;
+    pembuka.current = reg.opener;
     const akar = document.getElementById("root");
     akar?.setAttribute("inert", "");
     panel.current?.focus();

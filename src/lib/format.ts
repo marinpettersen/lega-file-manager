@@ -102,6 +102,16 @@ export function relTime(epochSec: number, now: number): string {
 export const relTimeOrNA = (epochSec: number | null | undefined, now: number): string =>
   epochSec == null ? NA : relTime(epochSec, now);
 
+/** "baru saja", "2 menit lalu", "3 jam lalu", lalu sama dengan `relTime` mulai satu hari. */
+export function formatLalu(epochSec: number, now: number): string {
+  if (!Number.isFinite(epochSec) || !Number.isFinite(now)) return NA;
+  const d = now - epochSec;
+  if (d >= 86_400 || d < -60) return relTime(epochSec, now);
+  if (d < 60) return "baru saja";
+  if (d < 3600) return `${Math.floor(d / 60)} menit lalu`;
+  return `${Math.floor(d / 3600)} jam lalu`;
+}
+
 /** Waktu berjalan: `1:05` atau `1:02:05`. */
 export function formatClock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));

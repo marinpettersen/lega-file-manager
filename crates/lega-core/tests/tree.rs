@@ -44,6 +44,17 @@ fn ctx() -> ProtectCtx {
 }
 
 #[test]
+fn r7_satu_anak_kecil_tampil_dengan_namanya_sendiri() {
+    let t = tree_datar(&[("besar.bin", 1000), ("catatan.txt", 3)]);
+    for (sort, desc) in [(SortKey::Size, true), (SortKey::Size, false), (SortKey::Name, true)] {
+        let v = t.view_children(t.root, sort, desc);
+        let k = v.last().unwrap(); // tetap di petak gabungan: selalu terakhir
+        assert_eq!((k.name.as_str(), k.id, k.size, k.other_count), ("catatan.txt", Some(NodeId(2)), 3, 1));
+        assert!(!k.is_dir);
+    }
+}
+
+#[test]
 fn r7_ac4_anak_kecil_digabung_lainnya() {
     let t = tree_datar(&[("besar.bin", 1000), ("sedang.bin", 500), ("a.bin", 4), ("b.bin", 3)]);
     let v = t.view_children(t.root, SortKey::Size, true);
@@ -62,13 +73,13 @@ fn r7_ac4_anak_kecil_digabung_lainnya() {
     let t = tree_datar(&[("a", 980), ("dua_persen", 20)]);
     assert_eq!(nama(&t), ["a", "dua_persen"]);
     let t = tree_datar(&[("a", 996), ("kurang", 4)]);
-    assert_eq!(nama(&t), ["a", "Lainnya"]);
-    assert_eq!(t.view_children(t.root, SortKey::Size, true).last().unwrap().name, "Lainnya");
+    assert_eq!(nama(&t), ["a", "kurang"]); // satu anak kecil memakai namanya sendiri
+    assert_eq!(t.view_children(t.root, SortKey::Size, true).last().unwrap().other_count, 1);
 
     // Tanpa anak kecil: tidak ada "Lainnya". Lainnya selalu terakhir, juga saat urutan menaik.
     let t = tree_datar(&[("a", 10), ("b", 20)]);
     assert!(t.view_children(t.root, SortKey::Size, false).iter().all(|c| c.id.is_some()));
-    let t = tree_datar(&[("kecil", 1), ("b", 5000), ("c", 3000)]);
+    let t = tree_datar(&[("kecil", 1), ("mungil", 1), ("b", 5000), ("c", 3000)]);
     let v = t.view_children(t.root, SortKey::Size, false);
     assert_eq!(v.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["c", "b", "Lainnya"]);
 

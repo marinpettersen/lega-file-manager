@@ -2,7 +2,7 @@
  * Data sintetis untuk mock Tauri (hanya dev di browser). Semua nama dan path karangan: jangan menyalin nama atau
  * path nyata ke sini. Penanda MOCK_SENTINEL dipakai `npm run cek:bundel` untuk membuktikan berkas ini tidak masuk produksi.
  */
-import type { BigFile, BigKind, Category, Child, DriveDto, DupGroup, HistoryRow, Hit, OpItem } from "../lib/types";
+import type { BigFile, BigKind, Child, DriveDto, DupGroup, HistoryRow, Hit, OpItem } from "../lib/types";
 
 export const MOCK_SENTINEL = "LEGA-MOCK-DATA-SINTETIS";
 
@@ -35,25 +35,63 @@ export function driveSample(fSiap: boolean): DriveDto[] {
 }
 
 const NAMA = ["Proyek Aurora", "Arsip Kampus", "Zéta-Laporan", "Catatan 📚", "Salinan Cadangan", "Unduhan Lama", "Foto Liburan", "Video Mentah", "Aplikasi Portabel", "Data Eksperimen", "Perpustakaan Musik", "node_modules", "Berkas Sementara", "Sketsa Desain"];
-const KATEGORI: Category[] = ["app", "doc", "media", "arsip", "kode", "lainnya"];
 
-/** Anak folder sintetis, ukuran menurun, dengan satu "Lainnya" di akhir dan beberapa keadaan khusus. */
-export function childrenSample(node: number): Child[] {
-  const out: Child[] = [];
-  let sisa = 142 * GB;
-  for (let i = 0; i < NAMA.length; i++) {
-    const size = Math.round(sisa * 0.38);
-    sisa -= size;
-    out.push({
-      id: node * 100 + i + 1, name: NAMA[i], is_dir: i !== 11 || node % 2 === 0, size, files: Math.round(size / (180 * 1024)) + 1,
-      mtime: i === 4 ? null : 1_797_300_000 - i * 3 * 86400, category: KATEGORI[i % 6], share: 0, other_count: 0,
-      link: i === 9, unreadable: i === 5, protected: i === 7,
-    });
-  }
-  const total = out.reduce((a, c) => a + c.size, 0);
-  out.forEach((c) => (c.share = c.size / total));
-  return out;
+/** Folder sintetis Peta Disk. Id node = kunci; 1 = akar. Tiap folder mewakili satu keadaan yang perlu dilihat. */
+interface Folder {
+  nama: string;
+  induk: number | null;
+  anak: Child[];
 }
+
+const W = 1_797_300_000;
+const anak = (id: number | null, name: string, size: number, o: Partial<Child> = {}): Child => ({
+  id, name, is_dir: true, size, files: Math.round(size / (180 * 1024)) + 1, mtime: W - ((id ?? 3) % 9) * 3 * 86400, category: "doc",
+  share: 0, other_count: 0, link: false, unreadable: false, protected: false, ...o,
+});
+
+function denganPorsi(items: Child[]): Child[] {
+  const total = items.reduce((a, c) => a + c.size, 0);
+  return items.map((c) => ({ ...c, share: total ? c.size / total : 0 }));
+}
+
+export const FOLDER: Record<number, Folder> = {
+  1: {
+    nama: "",
+    induk: null,
+    anak: denganPorsi([
+      anak(2, "Proyek Aurora", Math.round(52.4 * GB), { category: "app" }),
+      anak(3, "Aplikasi Portabel", Math.round(23.1 * GB), { category: "app" }),
+      anak(4, "Arsip Kampus é 📚", Math.round(18.6 * GB), { category: "doc" }),
+      anak(5, "Unduhan Lama", Math.round(14.9 * GB), { category: "arsip" }),
+      anak(6, "Video Mentah", Math.round(9.8 * GB), { category: "media" }),
+      anak(7, "Foto Liburan", Math.round(5.1 * GB), { category: "media" }),
+      anak(8, "Folder dengan nama yang sangat panjang sekali untuk menguji pemotongan di tabel dan petak treemap", Math.round(4.2 * GB), { category: "kode" }),
+      anak(9, "Sistem Contoh", Math.round(3.4 * GB), { category: "lainnya", protected: true }),
+      anak(10, "Satu File", Math.round(2.6 * GB), { category: "kode" }),
+      anak(11, "Ribuan Item Kosong", Math.round(1.9 * GB), { category: "app" }),
+      anak(12, "Semua Nol", Math.round(1.2 * GB), { category: "doc" }),
+      anak(13, "Folder Terkunci", 0, { unreadable: true, files: 0 }),
+      anak(14, "Folder Kosong", 0, { files: 0 }),
+      anak(15, "Pintasan ke Data", 0, { link: true, files: 0, mtime: null }),
+      anak(null, "Lainnya", Math.round(0.6 * GB), { is_dir: false, category: "lainnya", other_count: 23 }),
+    ]),
+  },
+  2: {
+    nama: "Proyek Aurora",
+    induk: 1,
+    anak: denganPorsi([
+      anak(20, "node_modules", 31 * GB, { category: "app" }),
+      anak(21, "rilis.iso", 14 * GB, { is_dir: false, files: 1, category: "arsip" }),
+      anak(22, "sumber", 7 * GB, { category: "kode" }),
+      anak(23, "catatan.txt", 40 * MB, { is_dir: false, files: 1, category: "doc", other_count: 1 }),
+    ]),
+  },
+  3: { nama: "Aplikasi Portabel", induk: 1, anak: denganPorsi([anak(30, "alat-contoh.exe", 23 * GB, { is_dir: false, files: 1, category: "app" })]) },
+  10: { nama: "Satu File", induk: 1, anak: denganPorsi([anak(100, "cadangan.bin", Math.round(2.6 * GB), { is_dir: false, files: 1, category: "lainnya" })]) },
+  11: { nama: "Ribuan Item Kosong", induk: 1, anak: Array.from({ length: 1000 }, (_, i) => anak(5000 + i, `kosong-${i + 1}.tmp`, 0, { is_dir: false, files: 1, category: "lainnya" })) },
+  12: { nama: "Semua Nol", induk: 1, anak: [anak(120, "a.lock", 0, { is_dir: false, files: 1 }), anak(121, "b.lock", 0, { is_dir: false, files: 1 })] },
+  14: { nama: "Folder Kosong", induk: 1, anak: [] },
+};
 
 export function longPath(root: string, seed: number): string {
   const potong = Array.from({ length: 9 }, (_, i) => `Kumpulan Dokumen Sangat Panjang é 📚 Tahap ${seed}-${i}`);
@@ -65,7 +103,7 @@ const JENIS: BigKind[] = ["video", "arsip", "imagedisk", "installer", "gambar", 
 export function bigFilesSample(n: number): BigFile[] {
   return Array.from({ length: n }, (_, i) => ({
     root: "C:\\", id: i + 1,
-    path: i % 7 === 0 ? longPath("C:\\", i) : `C:\\Contoh\\${NAMA[i % NAMA.length]}\\berkas-${i + 1}.${["mp4", "zip", "iso", "exe", "jpg", "docx", "txt", "mp3", "bin"][i % 9]}`,
+    path: i % 63 === 0 ? longPath("C:\\", i) : `C:\\Contoh\\${NAMA[i % NAMA.length]}\\berkas-${i + 1}.${["mp4", "zip", "iso", "exe", "jpg", "docx", "txt", "mp3", "bin"][i % 9]}`,
     size: Math.round((4 * GB) / (1 + i * 0.07)) + 100 * MB, kind: JENIS[i % JENIS.length], mtime: i % 11 === 0 ? null : 1_797_000_000 - i * 40_000, protected: i % 50 === 3,
   }));
 }

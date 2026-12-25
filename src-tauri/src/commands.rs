@@ -170,16 +170,7 @@ fn urutan(s: &str) -> Result<SortKey, AppError> {
 pub fn view_children(st: &St, root: &str, node: Option<u32>, sort: &str, desc: bool) -> Result<ChildrenViewDto, AppError> {
     let kunci_urut = urutan(sort)?;
     let (tree, _) = st.pohon_menurut_root(root)?;
-    let id = match node {
-        None => tree.root,
-        Some(n) => {
-            let id = lega_core::NodeId(n);
-            if (n as usize) >= tree.nodes.len() || tree.is_removed(id) || !tree.node(id).is_dir {
-                return Err(AppError::new("node_tidak_ada", "Folder ini sudah tidak ada di hasil pindaian."));
-            }
-            id
-        }
-    };
+    let id = folder_di_pohon(&tree, node)?;
     let mut crumbs: Vec<(u32, String)> = Vec::new();
     let mut cur = id;
     loop {
@@ -233,6 +224,32 @@ pub fn view_children(st: &St, root: &str, node: Option<u32>, sort: &str, desc: b
         items_total,
         terpotong: items_total > MAKS_ITEM_TAMPILAN,
     })
+}
+
+/// Folder dan file yang tidak bisa dibaca di bawah `node` (R-4), dengan alasannya. Cakupannya sama dengan hitungan
+/// `unreadable` pada `view_children`.
+pub fn unreadable_list(st: &St, root: &str, node: Option<u32>) -> Result<UnreadableListDto, AppError> {
+    let (tree, _) = st.pohon_menurut_root(root)?;
+    let id = folder_di_pohon(&tree, node)?;
+    let kunci_node = jalur::kunci(&tree.path_of(id));
+    let mut total = 0;
+    let mut items = Vec::new();
+    for u in tree.unreadable.iter().filter(|u| di_bawah_atau_sama(&jalur::kunci(&u.path), &kunci_node)) {
+        total += 1;
+        if items.len() < MAKS_ITEM_TAMPILAN {
+            items.push(UnreadableDto { path: teks(&u.path), reason: u.reason.clone() });
+        }
+    }
+    Ok(UnreadableListDto { total, items })
+}
+
+fn folder_di_pohon(tree: &Tree, node: Option<u32>) -> Result<lega_core::NodeId, AppError> {
+    let Some(n) = node else { return Ok(tree.root) };
+    let id = lega_core::NodeId(n);
+    if (n as usize) >= tree.nodes.len() || tree.is_removed(id) || !tree.node(id).is_dir {
+        return Err(AppError::new("node_tidak_ada", "Folder ini sudah tidak ada di hasil pindaian."));
+    }
+    Ok(id)
 }
 
 fn jenis_file(s: Option<&str>) -> Result<Option<FileKind>, AppError> {

@@ -27,6 +27,8 @@ export type ChildrenView = {
   root: string; crumbs: [number, string][]; node: number; total: number; unreadable: number; node_unreadable: boolean;
   items: Child[]; items_total: number; terpotong: boolean;
 };
+/** `items` paling banyak 1000; `total` = jumlah sebenarnya. */
+export type UnreadableList = { total: number; items: { path: string; reason: string }[] };
 export type BigKind = "video" | "arsip" | "imagedisk" | "installer" | "gambar" | "dokumen" | "teks" | "audio" | "lainnya";
 export type BigFile = { root: string; id: number; path: string; size: number; kind: BigKind; mtime: number | null; protected: boolean };
 export type TopFiles = { total: number; items: BigFile[] };

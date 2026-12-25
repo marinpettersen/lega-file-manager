@@ -46,6 +46,8 @@ export interface VirtualListProps {
   header?: ReactNode;
   overscan?: number;
   className?: string;
+  /** Baris aktif juga diberi garis tepi tebal (R-8). */
+  tandaiTepi?: boolean;
 }
 
 const NAVIGASI = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"]);
@@ -75,6 +77,7 @@ export function VirtualList({
   header,
   overscan = 8,
   className,
+  tandaiTepi,
 }: VirtualListProps) {
   const induk = useRef<HTMLDivElement>(null);
   const wadah = useRef<HTMLDivElement>(null);
@@ -278,6 +281,7 @@ export function VirtualList({
               className={cx(
                 interaktif && "items-center px-4",
                 interaktif && (multiselectable ? terpilih.has(getKey(item.index)) : item.index === aktif) && "bg-raised",
+                tandaiTepi && item.index === aktif && "outline-2 -outline-offset-2 outline-text",
                 interaktif && item.index === aktif && "group-focus-visible:ring-2 group-focus-visible:ring-inset group-focus-visible:ring-accent",
               )}
             >

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { ToastHost } from "../components/Toast";
 import { notify, useApp } from "../lib/store";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -391,7 +391,13 @@ describe("Dialog bertumpuk (putaran 3)", () => {
         </>
       );
     }
-    render(<Tukar />, { container: pasangRoot() });
+    // StrictMode menjalankan efek dua kali: pembuka yang sudah diselesaikan tidak boleh hilang pada pendaftaran kedua.
+    render(
+      <StrictMode>
+        <Tukar />
+      </StrictMode>,
+      { container: pasangRoot() },
+    );
     const asal = screen.getByText("Buka A");
     for (const rantai of [["Ganti ke B"], ["Ganti ke B", "Ganti ke C"]]) {
       asal.focus();

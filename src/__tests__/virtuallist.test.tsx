@@ -418,10 +418,10 @@ describe("VirtualList: baris yang belum dimuat", () => {
     expect(onPilih).not.toHaveBeenCalled();
     expect(onBuka).not.toHaveBeenCalled();
     for (const o of screen.getAllByRole("option").slice(3)) expect(o).toHaveAttribute("aria-selected", "false");
-    // Sesudah barisnya dimuat, posisi yang ditunggu dilaporkan.
+    // Daftar tidak mengingat posisi untuk dilaporkan belakangan: halaman yang datang bukan pilihan pengguna.
     fireEvent.keyDown(lb, { key: "End" });
     r.rerender(<Sebagian {...{ onPilih, onAktif, onTunggu, onBuka }} muat={10} />);
-    expect(onAktif).toHaveBeenLastCalledWith("k9", 9);
+    expect(onAktif).not.toHaveBeenCalled();
   });
 
   it("ru7_ctrl_a_dan_rentang_yang_memuat_placeholder_ditolak_terang_terangan", () => {
@@ -444,5 +444,23 @@ describe("VirtualList: baris yang belum dimuat", () => {
     const lb = screen.getByRole("listbox");
     expect(lb).not.toHaveClass("outline-none");
     expect(screen.getAllByRole("option")[0]).toHaveClass("group-focus-visible:outline-dashed", "group-focus-visible:outline-2", "group-focus-visible:outline-text");
+  });
+});
+
+describe("VirtualList: posisi dikendalikan layar", () => {
+  it("ru7_tanpa_pilihan_tidak_ada_sorot_enter_diam_dan_panah_memilih_baris_kursor", () => {
+    const [onAktif, onBuka] = [vi.fn(), vi.fn()];
+    const getKey = (i: number) => `k${i}`;
+    const gambar = (activeIndex: number | null) => <VirtualList label="Kendali" count={10} getKey={getKey} activeIndex={activeIndex} onActiveKeyChange={onAktif} onActivate={onBuka} renderRow={(i) => <span>{i}</span>} />;
+    const r = render(gambar(3));
+    const lb = screen.getByRole("listbox");
+    r.rerender(gambar(null));
+    expect(screen.getAllByRole("option").filter((o) => o.getAttribute("aria-selected") === "true")).toEqual([]);
+    expect(lb).not.toHaveAttribute("aria-activedescendant");
+    fireEvent.keyDown(lb, { key: "Enter" });
+    expect(onBuka).not.toHaveBeenCalled();
+    expect(onAktif).not.toHaveBeenCalled();
+    fireEvent.keyDown(lb, { key: "ArrowDown" });
+    expect(onAktif).toHaveBeenLastCalledWith("k3", 3);
   });
 });

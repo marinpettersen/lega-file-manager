@@ -24,12 +24,16 @@ export interface VirtualListProps {
   getKey: (index: number) => Kunci | null;
   /**
    * `getKey` mengembalikan `null` untuk baris yang belum dimuat (placeholder). Baris itu tidak bisa dipilih atau
-   * diaktifkan lewat Enter/klik dua kali; posisinya tetap bisa dituju (`onActivePending`), dan begitu dimuat
-   * `onActiveKeyChange` melaporkannya. Ctrl+A atau rentang Shift yang melewatinya ditolak dengan pemberitahuan.
+   * diaktifkan lewat Enter/klik dua kali; posisinya tetap bisa dituju (`onActivePending`). Daftar tidak melaporkan
+   * apa pun saat barisnya kemudian dimuat: menyelesaikan pilihan itu urusan layar. Ctrl+A atau rentang Shift yang melewatinya ditolak dengan pemberitahuan.
    */
   onActivePending?: (index: number) => void;
-  /** Posisi baris aktif bila `activeKey` belum ada karena barisnya belum dimuat. */
-  activeIndex?: number;
+  /**
+   * Posisi baris aktif, dikendalikan penuh oleh layar (pakai ini, bukan `activeKey`, bila barisnya bisa belum dimuat).
+   * `null` = tidak ada yang dipilih: tanpa sorot, Enter dan Spasi diam, panah mulai dari posisi terakhir. Daftar tidak
+   * pernah melapor sendiri; `onActiveKeyChange` dan `onActivePending` hanya datang dari tindakan pengguna.
+   */
+  activeIndex?: number | null;
   /** Nama daftar untuk pembaca layar. */
   label: string;
   /**
@@ -102,8 +106,6 @@ export function VirtualList({
   const [terpilihSendiri, setTerpilihSendiri] = useState<ReadonlySet<Kunci>>(new Set());
   const jangkar = useRef<Kunci | undefined>(undefined);
   const indeksTerakhir = useRef(0);
-  /** Posisi yang dituju tetapi barisnya belum dimuat. */
-  const tunggu = useRef<number | null>(null);
   // Posisi tanpa kunci pun harus memicu render: baris aktifnya pindah.
   const [, setPosisi] = useState(0);
   const [pesan, setPesan] = useState<string | null>(null);
@@ -111,7 +113,9 @@ export function VirtualList({
   const interaktif = role !== "list";
   const adaJudul = grid && header !== undefined;
   const margin = adaJudul ? ROW : 0;
-  const kunciAktif = activeKey ?? aktifSendiri;
+  const dikendalikan = activeIndex !== undefined;
+  const adaSorot = activeIndex !== null;
+  const kunciAktif = dikendalikan ? undefined : (activeKey ?? aktifSendiri);
   const terpilih = selected ?? terpilihSendiri;
   const barisPertama = adaJudul ? 2 : 1; // aria-rowindex baris data pertama
 
@@ -162,7 +166,6 @@ export function VirtualList({
   function setAktifKunci(i: number): Kunci | null {
     const k = getKey(i);
     indeksTerakhir.current = i;
-    tunggu.current = k === null ? i : null;
     setAktifSendiri(k ?? undefined);
     setPosisi(i);
     if (k === null) onActivePending?.(i);
@@ -205,10 +208,7 @@ export function VirtualList({
       if (baru.size !== terpilih.size) ubahPilihan(baru);
     }
     if (jangkar.current !== undefined && cariIndeks(jangkar.current) < 0) jangkar.current = undefined;
-    const t = tunggu.current;
-    if (t !== null) {
-      if (t < count && getKey(t) !== null) setAktifKunci(t);
-    } else if (count > 0 && kunciAktif !== undefined && cariIndeks(kunciAktif) < 0) setAktifKunci(aktif);
+    if (count > 0 && kunciAktif !== undefined && cariIndeks(kunciAktif) < 0) setAktifKunci(aktif);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [count, getKey]);
 
@@ -263,12 +263,14 @@ export function VirtualList({
     if (NAVIGASI.has(e.key)) {
       const tujuan: Record<string, number> = { ArrowDown: aktif + 1, ArrowUp: aktif - 1, PageDown: aktif + halaman, PageUp: aktif - halaman, Home: 0, End: count - 1 };
       e.preventDefault();
-      pindahKe(tujuan[e.key], { perluas: e.shiftKey });
+      // Tanpa sorot, panah atas/bawah memilih baris kursor itu sendiri.
+      if (!adaSorot && (e.key === "ArrowDown" || e.key === "ArrowUp")) pindahKe(aktif);
+      else pindahKe(tujuan[e.key], { perluas: e.shiftKey });
       if (dalamKontrol) wadah.current?.focus(); // fokus kembali ke tabel agar panah berikutnya tetap bekerja
       return;
     }
     // Spasi dan Enter milik kontrol di dalam baris (kotak centang, tombol).
-    if (dalamKontrol) return;
+    if (dalamKontrol || !adaSorot) return;
     if (e.key === " " && multiselectable && count > 0) {
       e.preventDefault();
       const k = getKey(aktif);
@@ -316,7 +318,7 @@ export function VirtualList({
       aria-label={label}
       aria-multiselectable={interaktif && multiselectable ? true : undefined}
       aria-rowcount={grid ? count + (adaJudul ? 1 : 0) : undefined}
-      aria-activedescendant={interaktif && count > 0 ? idBaris(aktif) : undefined}
+      aria-activedescendant={interaktif && count > 0 && adaSorot ? idBaris(aktif) : undefined}
       tabIndex={interaktif ? 0 : undefined}
       onKeyDown={onKeyDown}
       className={cx("group flex h-full flex-col overflow-hidden rounded-card focus-visible:outline-2 focus-visible:outline-accent", className)}
@@ -332,7 +334,8 @@ export function VirtualList({
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
           {v.getVirtualItems().map((item) => {
             const kunci = getKey(item.index);
-            const dipilih = multiselectable ? kunci !== null && terpilih.has(kunci) : item.index === aktif;
+            const sorot = adaSorot && item.index === aktif;
+            const dipilih = multiselectable ? kunci !== null && terpilih.has(kunci) : sorot;
             return (
             <div
               key={item.key}
@@ -350,8 +353,8 @@ export function VirtualList({
                 interaktif && dipilih && "bg-raised",
                 // Pilihan memakai border, fokus memakai garis putus di dalamnya: keduanya terlihat sekaligus.
                 tandaiTepi && "border-2",
-                tandaiTepi && (item.index === aktif ? "border-text" : "border-transparent"),
-                interaktif && item.index === aktif && "group-focus-visible:outline-2 group-focus-visible:-outline-offset-6 group-focus-visible:outline-text group-focus-visible:outline-dashed",
+                tandaiTepi && (sorot ? "border-text" : "border-transparent"),
+                interaktif && sorot && "group-focus-visible:outline-2 group-focus-visible:-outline-offset-6 group-focus-visible:outline-text group-focus-visible:outline-dashed",
               )}
             >
               {renderRow(item.index)}

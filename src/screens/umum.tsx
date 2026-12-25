@@ -42,13 +42,13 @@ export function useDriveHilang(path: string | null): string | null {
  * Bilah bawah: item terpilih dan "Buka di Explorer" (R-38). Tombol hapus belum ditampilkan sampai alur hapus dibuat;
  * yang membuatnya harus menolak item terlindungi (R-12).
  */
-export function BilahPilihan({ nama, ukuran, path, terlindungi, keterangan }: { /** null = barisnya belum dimuat, jadi tidak ada item yang bisa dikenai aksi. */ nama: string | null; ukuran: string; path: string | null; terlindungi: boolean; keterangan?: string | null }) {
+export function BilahPilihan({ nama, kosong, ukuran, path, terlindungi, keterangan }: { /** null = tidak ada item yang bisa dikenai aksi: barisnya belum dimuat, atau (`kosong`) tidak ada yang dipilih. */ nama: string | null; kosong?: boolean; ukuran: string; path: string | null; terlindungi: boolean; keterangan?: string | null }) {
   return (
     <BottomBar
       left={
         <div className="min-w-0">
           <p className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-semibold" title={nama ?? undefined}>{nama === null ? "Memuat baris yang dipilih…" : `${nama} dipilih`}</span>
+            <span className="truncate font-semibold" title={nama ?? undefined}>{nama !== null ? `${nama} dipilih` : kosong ? "Tidak ada yang dipilih" : "Memuat baris yang dipilih…"}</span>
             <Num className="shrink-0 text-small text-sec">{ukuran}</Num>
             {terlindungi ? (
               <span className="flex shrink-0 items-center gap-1 text-small text-sec">

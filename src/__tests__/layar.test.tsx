@@ -5,7 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { InvokeArgs } from "@tauri-apps/api/core";
 import App from "../App";
 import appCss from "../styles/app.css?raw";
-import { resetPeta } from "../screens/PetaDisk";
+import { resetPeta, sasaranPilihan } from "../screens/PetaDisk";
 import { resetPindai, usePindai } from "../lib/scan";
 import { formatLalu } from "../lib/format";
 import { useApp } from "../lib/store";
@@ -35,8 +35,8 @@ const ISI: Record<number, Child[]> = {
   3: [],
   20: [anak({ id: 200, name: "satu.bin", is_dir: false, size: 40 * GB, share: 1, files: 1 })],
 };
-const NAMA: Record<number, string> = { 1: "C:\\", 2: "Proyek Aurora", 3: "Foto 📷 Zéta", 20: "Sketsa" };
-const INDUK: Record<number, number> = { 2: 1, 3: 1, 20: 2 };
+const NAMA: Record<number, string> = { 1: "C:\\", 2: "Proyek Aurora", 3: "Foto 📷 Zéta", 7: "Gudang", 20: "Sketsa" };
+const INDUK: Record<number, number> = { 2: 1, 3: 1, 7: 1, 20: 2 };
 
 function tampilan(root: string, node: number | null | undefined, items?: Child[], q: Partial<Permintaan> = {}, versi = 1): ChildrenView {
   const id = node ?? 1;
@@ -824,4 +824,307 @@ describe("waktu relatif", () => {
     expect(formatLalu(n - 3 * 86400, n)).toBe("3 hari lalu");
     expect(formatLalu(Number.NaN, n)).toBe("Tidak tersedia");
   });
+});
+
+/** Yang terlambat datang (jawaban, halaman, efek) hanya boleh menyelesaikan pilihan pengguna, tidak menggantinya. */
+describe("Peta Disk: pilihan terakhir pengguna menang", () => {
+  const KB = 1024;
+  const berkas = (i: number) => anak({ id: 1000 + i, name: `f${String(i).padStart(4, "0")}`, is_dir: false, size: (1000 - i) * KB, files: 1 });
+  const BANYAK: Child[] = [anak({ id: 900, name: "raksasa.bin", is_dir: false, size: 3 * GB, files: 1 }), anak({ id: 7, name: "Gudang", size: 2 * GB }), ...Array.from({ length: 1000 }, (_, i) => berkas(i))];
+  const DALAM: Child[] = Array.from({ length: 450 }, (_, i) => anak({ id: 5000 + i, name: `isi-${String(i).padStart(3, "0")}`, is_dir: false, size: (450 - i) * KB, files: 1 }));
+  const isiNode = (node: unknown) => (node === 7 ? DALAM : BANYAK);
+  const balas = (a: Record<string, unknown>, items = isiNode(a.node)) => jawab(a, items);
+
+  type Tertunda = { a: Record<string, unknown>; t: ReturnType<typeof tunda<ChildrenView>> };
+  let antrean: Tertunda[] = [];
+  /** Sesudah ini setiap `view_children` menunggu dijawab. */
+  function tahan() {
+    antrean = [];
+    timpa.view_children = (a) => {
+      const t = tunda<ChildrenView>();
+      antrean.push({ a, t });
+      return t.janji;
+    };
+  }
+  async function lepas(q: Tertunda, items?: Child[]) {
+    antrean = antrean.filter((x) => x !== q);
+    await act(async () => q.t.selesai(balas(q.a, items)));
+  }
+  async function tolak(q: Tertunda, kode = "gagal") {
+    antrean = antrean.filter((x) => x !== q);
+    await act(async () => q.t.gagal({ kode, pesan: `galat ${kode}` }));
+  }
+  async function beres() {
+    for (let i = 0; antrean.length > 0 && i < 50; i++) await lepas(antrean[0]);
+  }
+  async function bukaBanyak() {
+    timpa.view_children = (a) => balas(a);
+    await buka();
+  }
+  const kepala = (n: string) => within(tabel()).getByRole("button", { name: n });
+  const sorot = () => [...tabel().querySelectorAll('[role="row"][aria-selected="true"]')];
+  const explorer = () => within(bawah()).getByRole("button", { name: /Buka di Explorer/ });
+  /** Sorot, bilah bawah, dan sasaran aksi menunjuk item yang sama. */
+  function sepakat(nama: string) {
+    expect(bawah()).toHaveTextContent(`${nama} dipilih`);
+    expect(sorot().map((r) => r.textContent)).toEqual([expect.stringContaining(nama)]);
+    const sebelum = dipanggil("reveal_path").length;
+    fireEvent.click(explorer());
+    expect(String(dipanggil("reveal_path")[sebelum].path).endsWith(`\\${nama}`)).toBe(true);
+  }
+
+  it.each([
+    ["petak", () => fireEvent.click(petak(/^raksasa\.bin,/)), "raksasa.bin"],
+    ["Lainnya", () => fireEvent.click(petak(/^Lainnya/)), "f0000"],
+    ["kepala kolom", () => fireEvent.click(kepala("Nama")), null],
+    ["folder lain", () => fireEvent.click(petak(/^Gudang,/)), "isi-000"],
+  ])("r8_halaman_yang_terlambat_tidak_merebut_pilihan_sesudah_%s", async (_, aksi, akhir) => {
+    await bukaBanyak();
+    tahan();
+    fireEvent.keyDown(tabel(), { key: "End" });
+    const terlambat = antrean[0];
+    expect(terlambat.a.offset).toBeGreaterThan(0);
+    antrean = [];
+    aksi();
+    await beres();
+    await act(async () => terlambat.t.selesai(balas(terlambat.a)));
+    await beres();
+    if (akhir) sepakat(akhir);
+    else {
+      expect(bawah()).toHaveTextContent("Tidak ada yang dipilih");
+      expect(sorot()).toEqual([]);
+      expect(explorer()).toBeDisabled();
+    }
+  });
+
+  it.each([
+    ["ada di daftar baru", undefined],
+    ["pilihan lama sudah hilang", BANYAK.filter((c) => c.name !== "raksasa.bin")],
+  ])("r10_pilih_b_selagi_urutan_dimuat_b_tetap_terpilih_%s", async (_, isiBaru) => {
+    await bukaBanyak();
+    fireEvent.click(kepala("Nama"));
+    await waitFor(() => expect(kepala("Nama").closest('[role="columnheader"]')).toHaveAttribute("aria-sort", "ascending"));
+    fireEvent.click(kepala("Nama"));
+    await waitFor(() => expect(kepala("Nama").closest('[role="columnheader"]')).toHaveAttribute("aria-sort", "descending"));
+    fireEvent.click(baris("Gudang")); // A
+    tahan();
+    fireEvent.click(kepala("Nama")); // urutan naik: f0999 tidak ada di halaman yang dikembalikan
+    const urut = antrean[0];
+    // B dipilih di tampilan lama selagi urutan baru dimuat.
+    fireEvent.click(baris("f0999"));
+    await lepas(urut, isiBaru);
+    for (let i = 0; antrean.length > 0 && i < 20; i++) await lepas(antrean[0], isiBaru);
+    sepakat("f0999");
+  });
+
+  it("r7_item_yang_dipilih_sesudah_lainnya_tidak_diganti_saat_item_lainnya_datang", async () => {
+    await bukaBanyak();
+    fireEvent.click(kepala("Nama"));
+    await waitFor(() => expect(kepala("Nama").closest('[role="columnheader"]')).toHaveAttribute("aria-sort", "ascending"));
+    tahan();
+    fireEvent.click(petak(/^Lainnya/));
+    fireEvent.click(baris("f0001"));
+    await beres();
+    sepakat("f0001");
+  });
+
+  it("r8_backspace_lalu_kepala_kolom_tetap_membuka_induk_di_folder_asal", async () => {
+    await bukaBanyak();
+    fireEvent.click(petak(/^Gudang,/));
+    await waitFor(() => expect(remah()).toHaveTextContent("Gudang"));
+    tahan();
+    tekan("Backspace");
+    fireEvent.click(kepala("Nama"));
+    const terakhir = antrean.at(-1)!;
+    expect(terakhir.a).toMatchObject({ sort: "name", pilih: "Gudang" });
+    await lepas(terakhir);
+    await beres();
+    sepakat("Gudang");
+  });
+
+  it("r8_item_folder_lama_yang_dipilih_selagi_induk_dimuat_tidak_diganti_folder_asal", async () => {
+    await bukaBanyak();
+    fireEvent.click(petak(/^Gudang,/));
+    await waitFor(() => expect(remah()).toHaveTextContent("Gudang"));
+    tahan();
+    tekan("Backspace");
+    fireEvent.click(baris("isi-001")); // pilihan terakhir, tetapi foldernya akan ditinggalkan
+    await beres();
+    expect(bawah()).toHaveTextContent("Tidak ada yang dipilih");
+    expect(sorot()).toEqual([]);
+    expect(explorer()).toBeDisabled();
+  });
+
+  it("ru7_halaman_yang_gagal_tidak_membiarkan_pilihan_menunggu_selamanya", async () => {
+    await bukaBanyak();
+    tahan();
+    fireEvent.keyDown(tabel(), { key: "End" });
+    await tolak(antrean[0]);
+    expect(bawah()).toHaveTextContent("Tidak ada yang dipilih");
+    // Memilih baris itu lagi meminta halamannya lagi.
+    fireEvent.keyDown(tabel(), { key: "End" });
+    expect(antrean.map((q) => q.a.offset)).toEqual([1000]);
+    await beres();
+    sepakat("f0999");
+  });
+
+  it("r8_folder_hilang_dan_akar_gagal_tidak_mencampur_baris_dua_folder", async () => {
+    await bukaBanyak();
+    tahan();
+    fireEvent.click(petak(/^Gudang,/));
+    fireEvent.keyDown(tabel(), { key: "End" });
+    // Halaman menunggu selagi tampilan baru dimuat.
+    expect(antrean.map((q) => q.a.offset)).toEqual([undefined]);
+    await tolak(antrean[0], "node_tidak_ada");
+    await tolak(antrean.find((q) => q.a.node === null && q.a.offset === undefined)!);
+    // Tampilan lama (akar) tetap, dan halamannya diminta untuk akar.
+    for (const q of antrean) expect(q.a.node).toBeNull();
+    await beres();
+    fireEvent.keyDown(tabel(), { key: "End" });
+    await beres();
+    expect(tabel().textContent).not.toContain("isi-");
+  });
+
+  it("r12_sesudah_lainnya_tidak_ada_baris_tersorot_dan_enter_tidak_berbuat_apa_apa", async () => {
+    await bukaBanyak();
+    act(() => petak(/^raksasa\.bin,/).focus());
+    fireEvent.click(petak(/^raksasa\.bin,/));
+    fireEvent.keyDown(petak(/^raksasa\.bin,/), { key: "End" }); // ke petak Lainnya tanpa membukanya
+    expect(bawah()).toHaveTextContent("Lainnya dipilih");
+    expect(sorot()).toEqual([]);
+    expect(tabel()).not.toHaveAttribute("aria-activedescendant");
+    const sebelum = dipanggil("view_children").length;
+    fireEvent.keyDown(tabel(), { key: "Enter" });
+    expect(dipanggil("view_children").length).toBe(sebelum);
+    expect(explorer()).toBeDisabled();
+  });
+
+  it("r8_item_yang_hilang_saat_dimuat_ulang_membuat_pilihan_kosong", async () => {
+    await bukaBanyak();
+    fireEvent.click(baris("Gudang"));
+    timpa.view_children = (a) => balas(a, BANYAK.filter((c) => c.name !== "Gudang"));
+    await act(async () => usePindai.setState((s) => ({ revisi: s.revisi + 1 })));
+    await waitFor(() => expect(bawah()).toHaveTextContent("Tidak ada yang dipilih"));
+    expect(sorot()).toEqual([]);
+    expect(explorer()).toBeDisabled();
+  });
+
+  it("r12_sasaran_aksi_adalah_item_dengan_path_lengkap_atau_null", async () => {
+    await bukaBanyak();
+    fireEvent.click(baris("Gudang"));
+    expect(sasaranPilihan()).toMatchObject({ path: "C:\\Gudang", item: { name: "Gudang" } });
+    tahan();
+    fireEvent.keyDown(tabel(), { key: "End" });
+    expect(sasaranPilihan()).toBeNull();
+  });
+
+  it("r8_langkah_acak_sorot_bilah_dan_sasaran_selalu_sepakat", async () => {
+    // Kueri DOM langsung: kueri peran terlalu lambat untuk ratusan langkah.
+    const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
+    const tabel = () => $('[role="grid"]')!;
+    const bawah = () => $("footer")!;
+    const remah = () => $('nav[aria-label="Lokasi folder"]')!;
+    const petaEl = () => $('[aria-label="Peta folder"]')!;
+    const sorot = () => [...tabel().querySelectorAll('[role="row"][aria-selected="true"]')];
+    const explorer = () => [...bawah().querySelectorAll("button")].find((b) => b.textContent!.includes("Buka di Explorer"))!;
+    const kepala = (n: string) => [...tabel().querySelectorAll<HTMLElement>('[role="columnheader"] button')].find((b) => b.textContent === n)!;
+    const ada_ = () => $('[role="grid"]') !== null;
+    let benih = 20261225;
+    const acak = (n: number) => {
+      benih = (Math.imul(benih, 1664525) + 1013904223) >>> 0;
+      return Math.floor((benih / 2 ** 32) * n);
+    };
+    const induk = () => remah().querySelector('[aria-current="location"]')!.getAttribute("title")!;
+    const barisData = () => [...tabel().querySelectorAll<HTMLElement>('[role="row"]')].filter((r) => r.getAttribute("aria-rowindex") !== "1");
+    const namaBaris = (r: Element) => r.querySelector("[title]:not(.rounded-full)")?.getAttribute("title") ?? null;
+    const teks = () => bawah().textContent!;
+    const dipilih = () => (teks().startsWith("Tidak ada yang dipilih") ? null : (/^(.*?) dipilih/.exec(teks())?.[1] ?? null));
+    const jejak: string[] = [];
+
+    function periksa() {
+      if (!ada_()) return;
+      const nama = dipilih();
+      const s = sorot();
+      const info = `\n${jejak.slice(-8).join(" | ")}`;
+      if (nama !== null && !nama.startsWith("Memuat") && nama !== "Lainnya") {
+        expect(s.map(namaBaris), `sorot vs bilah${info}`).toEqual([nama]);
+        const sebelum = dipanggil("reveal_path").length;
+        expect(explorer(), info).toBeEnabled();
+        fireEvent.click(explorer());
+        const folder = induk().replace(/\\$/, "");
+        expect(dipanggil("reveal_path")[sebelum].path, `sasaran${info}`).toBe(`${folder}\\${nama}`);
+      } else {
+        expect(explorer(), `aksi harus mati${info}`).toBeDisabled();
+        for (const r of s) expect(r.textContent, `tidak boleh menyorot item lain${info}`).toContain("Memuat");
+      }
+    }
+
+    await bukaBanyak();
+    tahan();
+    // Nama yang boleh tampil sesudah semuanya tenang; null = apa saja yang konsisten (sesudah pindah folder).
+    let pilihan: Set<string> | null = null;
+    for (let langkah = 0; langkah < 250; langkah++) {
+      const k = acak(12);
+      const ada = ada_();
+      if (k <= 1 && ada) {
+        const b = barisData().filter((r) => namaBaris(r) !== null);
+        if (b.length) {
+          const r = b[acak(b.length)];
+          jejak.push(`klik ${namaBaris(r)}`);
+          pilihan = new Set([namaBaris(r)!]);
+          fireEvent.click(r);
+        }
+      } else if (k === 2 && ada) {
+        const tombol = [...petaEl().querySelectorAll("button")];
+        if (tombol.length) {
+          const b = tombol[acak(tombol.length)];
+          const label = b.getAttribute("aria-label")!.split(",")[0];
+          jejak.push(`petak ${label}`);
+          if (label === "Lainnya" || label === "Gudang") pilihan = null;
+          else pilihan = new Set([label]);
+          fireEvent.click(b);
+        }
+      } else if (k === 6 && ada) {
+        const tombol = petaEl().querySelector<HTMLElement>('button[tabindex="0"]');
+        if (tombol) {
+          const key = ["End", "Home", "ArrowRight", "ArrowDown"][acak(4)];
+          jejak.push(`peta ${key}`);
+          pilihan = null;
+          fireEvent.keyDown(tombol, { key });
+        }
+      } else if (k === 3 && ada) {
+        const n = ["Nama", "Ukuran", "Diubah"][acak(3)];
+        jejak.push(`urut ${n}`);
+        fireEvent.click(kepala(n));
+      } else if (k === 4 && ada) {
+        const key = ["End", "Home", "ArrowDown", "PageDown"][acak(4)];
+        jejak.push(key);
+        pilihan = null;
+        fireEvent.keyDown(tabel(), { key });
+      } else if (k === 5) {
+        jejak.push("Backspace");
+        if (induk() !== "C:\\") pilihan = null;
+        tekan("Backspace");
+      } else if (antrean.length) {
+        const q = antrean[acak(antrean.length)];
+        const nasib = acak(10);
+        jejak.push(`jawab ${q.a.node}/${q.a.sort}/${q.a.offset ?? "-"}/${q.a.pilih ?? "-"} ${nasib}`);
+        if (nasib === 0) await tolak(q);
+        else if (nasib === 1 && q.a.node !== null) await tolak(q, "node_tidak_ada");
+        else await lepas(q);
+        if (nasib <= 1) pilihan = null;
+      }
+      periksa();
+      if (langkah % 40 === 39) {
+        await beres();
+        periksa();
+      }
+      // Tidak ada yang ditunggu: yang tampil harus pilihan terakhir, atau terlihat kosong.
+      if (antrean.length === 0 && ada_()) {
+        expect(teks(), `masih memuat sesudah tenang\n${jejak.slice(-8).join(" | ")}`).not.toContain("Memuat baris");
+        const n = dipilih();
+        if (pilihan && n !== null) expect([...pilihan], `pilihan terakhir\n${jejak.slice(-12).join(" | ")}`).toContain(n);
+      }
+    }
+  }, 30_000);
 });

@@ -2,6 +2,18 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 16: putaran perbaikan 3 (pilihan terakhir pengguna menang)
+- **Apa dan kenapa** (R-8, R-10, R-12, R-U7): jawaban, halaman, atau efek yang datang belakangan bisa mengganti pilihan yang lebih baru. Tugas 18 akan memasang Hapus di pilihan ini, jadi harus tepat.
+  - **Satu pemilik pilihan** di Peta Disk (item menurut nama, posisi yang menunggu dimuat, "Lainnya", atau kosong) dengan penghitung yang naik tiap pilihan pengguna. Data yang datang hanya menyelesaikannya. Item yang tidak ada lagi membuat pilihan kosong dan terlihat kosong ("Tidak ada yang dipilih").
+  - `VirtualList` tidak lagi mengingat posisi untuk dilaporkan belakangan; `activeIndex` mengendalikan sorot penuh, `null` berarti tanpa sorot.
+  - Fokus pada petak treemap tidak lagi memilih: fokus yang dipasang program mengganti item yang tergabung di "Lainnya".
+  - Folder yang gagal dibuka tidak menyentuh tampilan sampai akar benar-benar datang; halaman tabel menunggu selagi tampilan baru dimuat; halaman yang gagal tidak membiarkan pilihan "memuat" selamanya.
+  - Memilih item di folder yang sedang ditinggalkan, atau pindaian ulang, menghasilkan pilihan kosong, bukan item lain.
+- **Sasaran aksi:** `sasaranPilihan()` (item dan path lengkap, atau null).
+- **Verifikasi:** `npm test` (208), `npm run build`, `cargo test -p lega-core` (319), `cargo test -p lega` (124, 1 diabaikan). Rust tidak berubah. Kasus jawaban terlambat dicek di Edge headless dengan `view_children` yang ditunda, data sintetis. Aplikasi Tauri nyata tidak dijalankan.
+- **Bukti gagal:** 17 test baru atau yang diubah gagal pada kode dc9147b, termasuk test langkah acak (250 langkah, benih tetap) yang menemukan baris lain tersorot sesudah "Lainnya". Test acak juga dijalankan dengan 24 benih lain; satu di antaranya menemukan pilihan yang menunggu halaman gagal selamanya, lalu diperbaiki.
+- **Checklist UI (R-U8):** *unslop:* tidak ada unsur visual baru selain teks "Tidak ada yang dipilih". *NN/g:* status terlihat, pencegahan kesalahan (aksi mati bila item belum pasti). *Laws of UX:* Jakob (pilihan tidak berpindah sendiri).
+
 ## 2026-12-25 — Tugas 16: putaran perbaikan 2
 - **Apa dan kenapa:**
   - **Fokus keyboard** (R-U4, R-U7): `outline-none` pada wadah daftar mematikan cincin fokus. Kelas itu dibuang dari daftar dan panel dialog, dan penjaga `ru4_tidak_ada_kelas_yang_mematikan_cincin_fokus` melarangnya. Baris fokus bergaris putus di dalam, pilihan bergaris tepi utuh. Wadah gulir di daftar interaktif tidak lagi menjadi perhentian Tab tambahan.

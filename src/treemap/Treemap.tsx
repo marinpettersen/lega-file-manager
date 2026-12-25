@@ -97,7 +97,6 @@ export function Treemap({ items, selected, onSelect, onOpen, onLainnya }: Treema
             aria-pressed={dipilih}
             aria-label={keterangan(c).join(", ")}
             title={keterangan(c).join(" · ")}
-            onFocus={() => onSelect(p.key)}
             onClick={() => (c.id === null ? onLainnya() : bisaDimasuki(c) ? onOpen(c) : onSelect(p.key))}
             style={{ position: "absolute", left: p.x + 1, top: p.y + 1, width: Math.max(p.w - 2, 1), height: Math.max(p.h - 2, 1) }}
             className={cx(

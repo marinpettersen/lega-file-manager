@@ -52,12 +52,13 @@ interface Permintaan {
   sort: SortKey;
   desc: boolean;
   /**
-   * Ada bila sedang pindah folder: apa yang dipilih begitu folder itu tampil, asalkan pengguna tidak memilih apa pun
-   * lagi sesudah memintanya (`n` masih sama). Bila sudah, pilihan itu milik folder yang ditinggalkan: hasilnya kosong.
+   * Ada bila sedang pindah folder. Masuk folder, ganti hasil pindaian, dan muatan pertama tidak memilih apa pun
+   * ("kosong"). Naik menandai folder asal, asalkan pengguna tidak memilih apa pun lagi sesudah memintanya (`n` masih
+   * sama). Bila sudah, pilihan itu milik folder yang ditinggalkan: hasilnya kosong.
    */
-  tuju?: { n: number; nama: string | null } | "kosong";
-  /** "Lainnya" ditekan: pindah ke posisi ini begitu urutan ukuran tiba, kecuali pengguna sudah memilih yang lain. */
-  keKecil?: { n: number; indeks: number };
+  tuju?: { n: number; nama: string } | "kosong";
+  /** "Lainnya" ditekan (pilihan ke-`n`): tuju item kecil pertama begitu urutan ukuran tiba, kecuali sudah memilih yang lain. */
+  keKecil?: number;
 }
 
 interface PetaState {
@@ -77,6 +78,8 @@ interface PetaState {
   pilih: Pilihan;
   galat: AppError | null;
   memuat: boolean;
+  /** Isi pohon berubah sesudah `data` dibaca, dan data barunya belum datang (atau gagal dimuat). */
+  usang: boolean;
   tampilkan: (root: string, versi: number) => void;
   buka: (node: number | null, nama?: string) => void;
   urut: (sort: SortKey) => void;
@@ -100,6 +103,11 @@ function buangHalaman() {
 }
 /** Pengguna baru saja berpindah folder: fokus harus tetap di tampilan. */
 let pindahFokus: "peta" | "tabel" | null = null;
+/** Dipanggil sebelum tampilan diganti: bila fokus ada di dalamnya, kembalikan ke tampilan yang baru. */
+function ingatFokus() {
+  const el = document.activeElement;
+  if (el?.closest("[data-isi-folder]")) pindahFokus = el.closest('[role="grid"]') ? "tabel" : "peta";
+}
 
 function baris(s: Pick<PetaState, "data" | "hal">, i: number): Child | undefined {
   return s.hal[Math.floor(i / HALAMAN)]?.[i % HALAMAN] ?? s.data?.peta.find((c) => c.indeks === i);
@@ -115,9 +123,16 @@ export interface Sasaran {
 
 /**
  * SATU-SATUNYA sumber sasaran aksi (buka di Explorer; hapus di Tugas 18): item yang dipilih pengguna, atau null selama
- * barisnya belum diketahui. Jangan pernah mengambil sasaran dari sorot tabel atau petak, atau dari indeks.
+ * barisnya belum diketahui ATAU barisnya mungkin sudah usang (tampilan atau daftar pindaian sedang dimuat, atau muat
+ * ulangnya gagal). Jangan pernah mengambil sasaran dari sorot tabel atau petak, atau dari indeks.
  */
-export function sasaranPilihan(s: Pick<PetaState, "data" | "hal" | "pilih"> = usePeta.getState()): Sasaran | null {
+export function sasaranPilihan(): Sasaran | null {
+  const s = usePeta.getState();
+  return s.memuat || s.usang || usePindai.getState().memuatDaftar ? null : itemPilihan(s);
+}
+
+/** Item terpilih untuk DITAMPILKAN (sorot dan bilah bawah), juga selagi dimuat ulang. Bukan sasaran aksi. */
+function itemPilihan(s: Pick<PetaState, "data" | "hal" | "pilih">): Sasaran | null {
   const { data, pilih } = s;
   if (!data || pilih.jenis !== "item" || pilih.indeks === null) return null;
   const item = baris(s, pilih.indeks);
@@ -158,34 +173,55 @@ async function temukan(nama: string, n: number) {
   const milik = generasi;
   if (!data || root === null || dicari === `${milik}:${n}`) return;
   dicari = `${milik}:${n}`;
-  const masihBerlaku = () => milik === generasi && usePeta.getState().pilih.n === n;
+  // Hanya bila pilihan itu masih dicari: halaman lain bisa saja sudah memuatnya.
+  const masihBerlaku = () => {
+    const { pilih } = usePeta.getState();
+    return milik === generasi && pilih.n === n && pilih.jenis === "item" && pilih.indeks === null;
+  };
   const kosongkan = () => usePeta.setState({ pilih: { jenis: "kosong", n } });
   try {
     const r = await api.viewChildren({ ...argumen(root, { node, versi: nodeVersi, sort, desc }), pilih: nama });
     if (!masihBerlaku()) return;
-    if (r.versi !== data.versi) return void muat();
+    if (r.versi !== data.versi) return pohonDiganti();
+    if (r.items_total !== data.items_total) return folderBerubah();
     if (r.pilih === null) return kosongkan();
     usePeta.setState((s) => ({ hal: { ...s.hal, [r.offset / HALAMAN]: r.items } }));
   } catch (e) {
     if (!masihBerlaku()) return;
+    if (barisUsang(e)) return pohonDiganti();
     usePeta.setState({ galat: toAppError(e) });
     kosongkan();
   }
 }
 
-/** Pilihan sesudah `data` baru menggantikan yang lama. */
+const barisUsang = (e: unknown) => isErrorKode(e, "pohon_berganti") || isErrorKode(e, "node_tidak_ada");
+
+/** Sebuah halaman membuktikan baris yang tampil sudah usang (pohon lain, atau foldernya hilang): kosongkan dan muat ulang. */
+function pohonDiganti() {
+  diminta.clear();
+  usePeta.setState((s) => ({ usang: true, pilih: { jenis: "kosong", n: s.pilih.n } }));
+  void muat();
+}
+
+/** Jumlah baris di halaman ini lain: folder berubah sejak dibaca dan posisinya bergeser. Item terpilih dicari lagi menurut nama. */
+function folderBerubah() {
+  diminta.clear();
+  usePeta.setState((s) => ({ usang: true, pilih: s.pilih.jenis === "posisi" ? { jenis: "kosong", n: s.pilih.n } : s.pilih }));
+  void muat();
+}
+
+/** Pilihan sesudah `data` baru menggantikan yang lama. Tidak pernah memilih yang tidak dipilih pengguna. */
 function sesudahMuat(s: PetaState, q: Permintaan, data: ChildrenView): Pilihan {
   const { pilih } = s;
-  if (q.keKecil && q.keKecil.n === pilih.n && !q.tuju) return { jenis: "posisi", indeks: q.keKecil.indeks, n: pilih.n };
-  const pindah = q.tuju !== undefined || !s.data || s.data.node !== data.node;
-  if (pindah) {
-    if (q.tuju === "kosong" || (q.tuju && q.tuju.n !== pilih.n)) return { jenis: "kosong", n: pilih.n };
-    if (q.tuju && q.tuju.nama !== null) return { jenis: "item", nama: q.tuju.nama, indeks: null, n: pilih.n };
-    return { jenis: "posisi", indeks: 0, n: pilih.n };
-  }
+  const { n } = pilih;
+  if (q.tuju && q.tuju !== "kosong" && q.tuju.n === n) return { jenis: "item", nama: q.tuju.nama, indeks: null, n };
+  if (q.tuju || !s.data || s.data.node !== data.node || s.data.versi !== data.versi) return { jenis: "kosong", n };
+  const adaLainnya = data.peta.some((c) => c.id === null);
+  // Anak di bawah 0,5% berurutan tepat setelah yang punya petak sendiri bila diurutkan menurut ukuran.
+  if (q.keKecil === n) return adaLainnya ? { jenis: "posisi", indeks: data.peta.length - 1, n } : { jenis: "kosong", n };
   // Folder yang sama: identitasnya tetap, posisinya dicari lagi. Posisi tanpa item tidak berarti di urutan baru.
   if (pilih.jenis === "item") return { ...pilih, indeks: null };
-  if (pilih.jenis === "posisi" || (pilih.jenis === "lainnya" && !data.peta.some((c) => c.id === null))) return { jenis: "kosong", n: pilih.n };
+  if (pilih.jenis === "posisi" || (pilih.jenis === "lainnya" && !adaLainnya)) return { jenis: "kosong", n };
   return pilih;
 }
 
@@ -206,7 +242,7 @@ async function muat() {
   if (root === null) return;
   const q = diinginkan();
   // Nama ikut dikirim supaya halaman yang datang langsung memuatnya.
-  const cari = q.tuju ? (q.tuju === "kosong" ? undefined : (q.tuju.nama ?? undefined)) : pilih.jenis === "item" ? pilih.nama : undefined;
+  const cari = q.tuju ? (q.tuju === "kosong" ? undefined : q.tuju.nama) : pilih.jenis === "item" ? pilih.nama : undefined;
   usePeta.setState({ memuat: true, minta: q });
   try {
     const data = await api.viewChildren({ ...argumen(root, q), ...(cari === undefined ? {} : { pilih: cari }) });
@@ -224,22 +260,31 @@ async function muat() {
       minta: null,
       galat: null,
       memuat: false,
+      usang: false,
     }));
   } catch (e) {
     if (nomor !== urutanMinta) return;
     const diganti = isErrorKode(e, "pohon_berganti");
     if (q.node !== null && (diganti || isErrorKode(e, "node_tidak_ada"))) {
-      // Folder yang tampil tidak disentuh sebelum akar benar-benar datang: baris dua folder tidak pernah bercampur.
-      if (diganti) {
+      // Pohon diganti atau folder yang tampil sendiri hilang: barisnya tidak ada lagi, jadi tampilannya dibuang. Bila
+      // yang hilang folder lain, tampilan tetap (tanpa aksi) sampai akar benar-benar datang.
+      if (diganti || q.node === usePeta.getState().node) {
+        ingatFokus();
         buangHalaman();
         usePeta.setState({ data: null, hal: {}, node: null });
       }
-      usePeta.setState((s) => ({ minta: { node: null, versi: 0, sort: q.sort, desc: q.desc, tuju: "kosong" }, pilih: tanpaPosisi(s.pilih) }));
+      usePeta.setState((s) => ({ minta: { node: null, versi: 0, sort: q.sort, desc: q.desc, tuju: "kosong" }, pilih: { jenis: "kosong", n: s.pilih.n }, usang: true }));
       return muat();
     }
-    usePeta.setState({ galat: toAppError(e), minta: null, memuat: false });
+    usePeta.setState((s) => ({
+      galat: toAppError(e),
+      minta: null,
+      memuat: false,
+      // Item yang masih dicari di baris usang tidak akan ketemu: kosongkan, jangan "memuat" selamanya.
+      pilih: s.usang && s.pilih.jenis === "item" && s.pilih.indeks === null ? { jenis: "kosong", n: s.pilih.n } : s.pilih,
+    }));
     pompa();
-    if (isErrorKode(e, "tidak_ada_pindaian")) void usePindai.getState().muat();
+    if (isErrorKode(e, "tidak_ada_pindaian")) void usePindai.getState().muat(true);
   }
 }
 
@@ -257,7 +302,8 @@ function pompa() {
       (r) => {
         if (milik !== generasi) return;
         jalan--;
-        if (r.versi !== data.versi) return void muat();
+        if (r.versi !== data.versi) return pohonDiganti();
+        if (r.items_total !== data.items_total) return folderBerubah();
         usePeta.setState((s) => ({ hal: { ...s.hal, [p]: r.items } }));
         pompa();
       },
@@ -265,6 +311,7 @@ function pompa() {
         if (milik !== generasi) return;
         jalan--;
         diminta.delete(p);
+        if (barisUsang(e)) return pohonDiganti();
         // Pilihan yang menunggu halaman ini tidak akan datang: kosongkan, jangan "memuat" selamanya.
         usePeta.setState((s) => ({
           galat: toAppError(e),
@@ -276,7 +323,7 @@ function pompa() {
   }
 }
 
-const AWAL = { root: null, versi: 0, node: null, nodeVersi: 0, sort: "size" as SortKey, desc: true, minta: null, data: null, hal: {}, pilih: { jenis: "kosong", n: 0 } as Pilihan, galat: null, memuat: false };
+const AWAL = { root: null, versi: 0, node: null, nodeVersi: 0, sort: "size" as SortKey, desc: true, minta: null, data: null, hal: {}, pilih: { jenis: "kosong", n: 0 } as Pilihan, galat: null, memuat: false, usang: false };
 
 const usePeta = create<PetaState>((set, get) => ({
   ...AWAL,
@@ -284,18 +331,16 @@ const usePeta = create<PetaState>((set, get) => ({
     const s = get();
     // Root lain atau pohon yang diganti: petak dan id lama tidak boleh dipakai lagi.
     if (s.root !== root || s.versi !== versi) {
+      ingatFokus();
       buangHalaman();
-      // Pindaian ulang folder yang sama tidak memilih apa pun sendiri; hasil lain mulai dari baris pertama.
-      const pilih = baru({ jenis: "kosong" });
-      const tuju = s.root === root && s.data ? ("kosong" as const) : { n: pilih.n, nama: null };
-      set({ root, versi, node: null, minta: { node: null, versi: 0, sort: s.sort, desc: s.desc, tuju }, pilih, data: null, hal: {}, galat: null });
-    }
+      set({ root, versi, node: null, minta: { node: null, versi: 0, sort: s.sort, desc: s.desc, tuju: "kosong" }, pilih: baru({ jenis: "kosong" }), data: null, hal: {}, galat: null, usang: false });
+    } else if (s.data) set({ usang: true });
     void muat();
   },
   buka: (node, nama) => {
     const { sort, desc } = diinginkan();
     const pilih = tanpaPosisi(get().pilih);
-    set({ minta: { node, versi: get().data?.versi ?? 0, sort, desc, tuju: { n: pilih.n, nama: nama ?? null } }, pilih });
+    set({ minta: { node, versi: get().data?.versi ?? 0, sort, desc, tuju: nama === undefined ? "kosong" : { n: pilih.n, nama } }, pilih });
     void muat();
   },
   urut: (sort) => {
@@ -312,19 +357,20 @@ const usePeta = create<PetaState>((set, get) => ({
     antre.unshift(p);
     pompa();
   },
-  // Anak di bawah 0,5% berurutan tepat setelah yang punya petak sendiri bila diurutkan menurut ukuran.
   keKecil: () => {
     const { data, minta, sort, desc } = get();
     if (!data) return;
-    const indeks = data.peta.filter((c) => c.id !== null).length;
-    pindahFokus = "tabel";
-    if (!minta && sort === "size" && desc) return get().pilihBaru({ jenis: "posisi", indeks });
+    if (!minta && sort === "size" && desc) {
+      pindahFokus = "tabel";
+      return get().pilihBaru({ jenis: "posisi", indeks: data.peta.length - 1 });
+    }
     const pilih = baru({ jenis: "lainnya" });
     set({ pilih });
     const q = diinginkan();
     // Sedang pindah folder: "Lainnya" milik folder lama tidak dibawa ke folder baru.
     if (q.tuju) return;
-    set({ minta: { ...q, sort: "size", desc: true, keKecil: { n: pilih.n, indeks } } });
+    pindahFokus = "tabel";
+    set({ minta: { ...q, sort: "size", desc: true, keKecil: pilih.n } });
     void muat();
   },
   ambil: (indeks) => {
@@ -470,21 +516,21 @@ function Baris({ c, now }: { c: Child; now: number }) {
 }
 
 function Isi({ data }: { data: ChildrenView }) {
-  const { sort, desc, pilih, memuat, hal, buka, urut, pilihBaru, keKecil, ambil } = usePeta();
+  const { sort, desc, pilih, memuat, usang, hal, buka, urut, pilihBaru, keKecil, ambil } = usePeta();
   const scans = usePindai((s) => s.scans) ?? [];
+  const memuatDaftar = usePindai((s) => s.memuatDaftar);
   const info = scans.find((s) => s.root.toLowerCase() === data.root.toLowerCase());
   const now = useSekarang();
   const hilang = useDriveHilang(data.root);
   const [daftar, setDaftar] = useState(false);
   const bagian = useRef<HTMLElement>(null);
-  const tabel = useRef<HTMLDivElement>(null);
 
   const jumlah = data.items_total;
   const petaIndeks = useMemo(() => new Map(data.peta.filter((c) => c.indeks !== null).map((c) => [c.indeks!, c])), [data]);
   const ambilBaris = useCallback((i: number) => hal[Math.floor(i / HALAMAN)]?.[i % HALAMAN] ?? petaIndeks.get(i), [hal, petaIndeks]);
   const lainnya = pilih.jenis === "lainnya" ? (data.peta.find((c) => c.id === null) ?? null) : null;
-  // Sorot, bilah bawah, dan aksi berasal dari sumber yang sama.
-  const sasaran = sasaranPilihan({ data, hal, pilih });
+  // Sorot dan bilah bawah berasal dari sumber yang sama; aksinya mati selama barisnya mungkin usang (`sasaranPilihan`).
+  const sasaran = itemPilihan({ data, hal, pilih });
   const terpilih = lainnya ?? sasaran?.item ?? null;
   const indeksSorot = pilih.jenis === "posisi" ? pilih.indeks : sasaran && pilih.jenis === "item" ? pilih.indeks : null;
   const memuatPilihan = pilih.jenis === "posisi" || (pilih.jenis === "item" && !sasaran);
@@ -501,7 +547,8 @@ function Isi({ data }: { data: ChildrenView }) {
 
   /** Ingat di mana fokus berada supaya sesudah berpindah folder ia tidak hilang. */
   function pindah(node: number, asal?: string) {
-    pindahFokus = tabel.current?.contains(document.activeElement) ? "tabel" : "peta";
+    pindahFokus = "peta";
+    ingatFokus();
     buka(node, asal);
   }
   const naik = () => induk !== null && pindah(induk, data.crumbs[data.crumbs.length - 1][1]);
@@ -522,13 +569,15 @@ function Isi({ data }: { data: ChildrenView }) {
   useEffect(() => {
     if (!pindahFokus || memuat) return;
     const el = bagian.current;
-    const petak = petakPilih === null ? null : el?.querySelector<HTMLElement>(`[data-kunci="${petakPilih}"]`);
+    // Tanpa pilihan, fokus ke perhentian Tab peta: fokus tidak memilih apa pun, panah pertama yang memilih.
+    const pemilih = petakPilih !== null ? `[data-kunci="${petakPilih}"]` : pilih.jenis === "kosong" ? '[data-kunci][tabindex="0"]' : null;
+    const petak = pemilih === null ? null : el?.querySelector<HTMLElement>(pemilih);
     const grid = el?.querySelector<HTMLElement>('[role="grid"]');
     const sasaran = (pindahFokus === "tabel" ? grid : (petak ?? grid)) ?? el?.querySelector<HTMLElement>("[aria-current=location]");
     // Treemap baru menggambar petaknya sesudah mengukur wadah: tunggu sampai ada.
-    if (sasaran === grid && pindahFokus === "peta" && petakPilih !== null && data.peta.length > 0 && !petak) {
+    if (sasaran === grid && pindahFokus === "peta" && pemilih !== null && data.peta.length > 0 && !petak) {
       const tunggu = requestAnimationFrame(() => {
-        (el?.querySelector<HTMLElement>(`[data-kunci="${petakPilih}"]`) ?? grid)?.focus();
+        (el?.querySelector<HTMLElement>(pemilih) ?? grid)?.focus();
         pindahFokus = null;
       });
       return () => cancelAnimationFrame(tunggu);
@@ -543,7 +592,7 @@ function Isi({ data }: { data: ChildrenView }) {
   const legenda = Object.values(KATEGORI);
 
   return (
-    <section ref={bagian} className="flex h-full flex-col gap-3" aria-busy={memuat || undefined}>
+    <section ref={bagian} data-isi-folder className="flex h-full flex-col gap-3" aria-busy={memuat || undefined}>
       <h1 className="sr-only">Peta Disk</h1>
       {info?.perlu_pindai_ulang ? (
         <div className="flex shrink-0 items-center gap-3 rounded-card border border-line bg-raised px-4 py-2">
@@ -572,7 +621,10 @@ function Isi({ data }: { data: ChildrenView }) {
           )}
         </nav>
         {scans.length > 1 ? (
-          <select aria-label="Hasil pindaian" value={data.root} onChange={(e) => usePindai.getState().lihat(e.target.value)} className="h-7 max-w-[200px] rounded-control border border-line bg-card px-2 text-meta text-text">
+          <select aria-label="Hasil pindaian" value={data.root} onChange={(e) => {
+            ingatFokus();
+            usePindai.getState().lihat(e.target.value);
+          }} className="h-7 max-w-[200px] rounded-control border border-line bg-card px-2 text-meta text-text">
             {scans.map((s) => (
               <option key={s.root} value={s.root}>{s.root}</option>
             ))}
@@ -616,8 +668,10 @@ function Isi({ data }: { data: ChildrenView }) {
               </li>
             ))}
           </ul>
-          <div ref={tabel} className="min-h-40 basis-0 grow-4 rounded-card border border-line bg-card">
+          <div className="min-h-40 basis-0 grow-4 rounded-card border border-line bg-card">
             <VirtualList
+              // Folder lain adalah daftar lain: kursornya mulai dari baris pertama.
+              key={`${data.versi}|${data.node}`}
               role="grid"
               label="Isi folder"
               tandaiTepi
@@ -658,7 +712,9 @@ function Isi({ data }: { data: ChildrenView }) {
           ukuran={`${ukuranTeks(terpilih)}${terpilih.tidak_lengkap ? " (tidak lengkap)" : ""}`}
           path={sasaran?.path ?? null}
           terlindungi={terpilih.protected}
-          keterangan={penjelasan(terpilih)}
+          menunggu={memuat || memuatDaftar}
+          usang={usang}
+          keterangan={usang && !memuat ? "Daftar ini belum diperbarui. Tekan Coba lagi di atas." : penjelasan(terpilih)}
         />
       ) : jumlah > 0 ? (
         <BilahPilihan nama={null} kosong={!memuatPilihan} ukuran="" path={null} terlindungi={false} />
@@ -678,6 +734,7 @@ export function PetaDisk() {
   const gagal = usePindai((s) => s.gagal);
   const data = usePeta((s) => s.data);
   const galat = usePeta((s) => s.galat);
+  const bisaUlang = usePeta((s) => s.usang && !s.memuat);
 
   useEffect(() => {
     if (lihatRoot !== null) usePeta.getState().tampilkan(lihatRoot, versi);
@@ -699,7 +756,14 @@ export function PetaDisk() {
     isi = (
       <Tengah ikon={FolderOpen} judul="Folder tidak bisa ditampilkan">
         <p className="text-body text-sec">{galat.pesan}</p>
-        <Button onClick={() => usePeta.getState().buka(null)}>Coba lagi</Button>
+        <Button
+          onClick={() => {
+            pindahFokus = "peta";
+            usePeta.getState().buka(null);
+          }}
+        >
+          Coba lagi
+        </Button>
       </Tengah>
     );
   } else isi = <Tengah ikon={HardDrive} judul="Memuat folder…" />;
@@ -715,7 +779,15 @@ export function PetaDisk() {
           </span>
         </Notice>
       ) : null}
-      {galat && data && lihatRoot !== null ? <p role="alert" className="shrink-0 text-small text-text">{galat.pesan}</p> : null}
+      {galat && data && lihatRoot !== null ? (
+        <div className="flex shrink-0 items-center gap-3">
+          <p role="alert" className="text-small text-text">{galat.pesan}</p>
+          {bisaUlang ? <Button size="sm" onClick={() => {
+            pindahFokus = "peta";
+            usePeta.getState().tampilkan(lihatRoot, versi);
+          }}>Coba lagi</Button> : null}
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1">{isi}</div>
     </div>
   );

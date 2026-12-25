@@ -71,7 +71,9 @@ export function Treemap({ items, selected, onSelect, onOpen, onLainnya }: Treema
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (e.ctrlKey || e.altKey || e.metaKey || !/^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(e.key) || perhentian === null) return;
     e.preventDefault();
-    const tujuan = tetangga(petak, (e.target as HTMLElement).dataset.kunci ?? perhentian, e.key);
+    const kini = (e.target as HTMLElement).dataset.kunci ?? perhentian;
+    // Belum ada petak terpilih: panah memilih petak yang difokus itu sendiri, seperti di tabel.
+    const tujuan = selected === null && e.key.startsWith("Arrow") ? kini : tetangga(petak, kini, e.key);
     onSelect(tujuan);
     tombol(tujuan)?.focus();
   }

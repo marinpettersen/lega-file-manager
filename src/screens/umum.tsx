@@ -42,7 +42,7 @@ export function useDriveHilang(path: string | null): string | null {
  * Bilah bawah: item terpilih dan "Buka di Explorer" (R-38). Tombol hapus belum ditampilkan sampai alur hapus dibuat;
  * yang membuatnya harus menolak item terlindungi (R-12).
  */
-export function BilahPilihan({ nama, kosong, ukuran, path, terlindungi, keterangan }: { /** null = tidak ada item yang bisa dikenai aksi: barisnya belum dimuat, atau (`kosong`) tidak ada yang dipilih. */ nama: string | null; kosong?: boolean; ukuran: string; path: string | null; terlindungi: boolean; keterangan?: string | null }) {
+export function BilahPilihan({ nama, kosong, ukuran, path, menunggu, usang, terlindungi, keterangan }: { /** null = tidak ada item yang bisa dikenai aksi: barisnya belum dimuat, atau (`kosong`) tidak ada yang dipilih. */ nama: string | null; kosong?: boolean; ukuran: string; path: string | null; /** Sedang dimuat ulang: aksi mati seketika, tetapi tampilan redupnya baru muncul bila lama. */ menunggu?: boolean; /** Barisnya mungkin sudah tidak benar: aksi mati. */ usang?: boolean; terlindungi: boolean; keterangan?: string | null }) {
   return (
     <BottomBar
       left={
@@ -64,7 +64,8 @@ export function BilahPilihan({ nama, kosong, ukuran, path, terlindungi, keterang
       right={
         <Button
           icon={ExternalLink}
-          disabled={path === null}
+          disabled={path === null || menunggu || usang}
+          className={menunggu ? "transition-opacity! disabled:delay-300" : undefined}
           onClick={() => {
             if (path !== null) api.revealPath({ path }).catch((e) => useApp.getState().pushToast({ tone: "error", message: toAppError(e).pesan }));
           }}

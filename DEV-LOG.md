@@ -2,6 +2,17 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 16: putaran perbaikan 4 (pilihan tidak pernah dibuat sendiri)
+- **Apa dan kenapa** (R-8, R-10, R-12, R-U7): Hapus (Tugas 18) akan memakai pilihan ini, jadi layar tidak boleh memilih sesuatu yang tidak dipilih pengguna.
+  - **Tidak ada pilihan otomatis:** muatan pertama, masuk folder, ganti hasil pindaian, dan pindaian ulang (juga dua versi beruntun) berakhir dengan "Tidak ada yang dipilih". Fokus tetap di tampilan, panah pertama memilih baris pertama (di peta: petak yang difokus). Naik folder tetap menandai folder asal.
+  - **Folder yang tampil hilang:** tampilannya dibuang, bukan dibiarkan hidup. Folder lain yang hilang mengosongkan pilihan.
+  - **Baris yang mungkin usang bukan sasaran:** `sasaranPilihan()` bernilai null selama tampilan atau daftar pindaian dimuat, dan sesudah muat ulang yang gagal sampai "Coba lagi" berhasil. Tombol aksi mati seketika, tetapi baru meredup sesudah 300 ms supaya bilah tidak berkedip.
+  - **Ditemukan test acak:** halaman tabel yang datang sesudah isi folder berkurang membuat bilah "Memuat baris" selamanya. Kini jumlah baris yang berbeda memicu muat ulang.
+  - "Lainnya" yang ditekan selagi pindah folder tidak lagi menarik fokus ke tabel.
+- **Verifikasi:** `npm test` (222), `npm run build`, `spec_trace`. Rust tidak berubah. Dicek di panel peramban dengan mock `view_children` yang ditunda dan data sintetis (tema terang): dua versi beruntun, folder ditolak lalu versi baru, masuk folder lalu panah, muat ulang cepat dan lambat, muat ulang gagal lalu "Coba lagi". Aplikasi Tauri nyata tidak dijalankan.
+- **Bukti gagal:** 15 test gagal pada kode 3f89275. Penjaga "posisi" (End selagi urutan dimuat) sudah benar di sana, jadi dibuktikan lewat mutasi. Test acak kini memakai model pilihan sendiri (250 langkah, sekitar 4,8 detik) dan menangkap keempat mutasi yang diminta satu per satu; 60 benih lain lulus.
+- **Checklist UI (R-U8):** *unslop:* tanpa unsur hias baru, teks pendek, warna dari token. *NN/g:* status terlihat (kosong, belum diperbarui), pencegahan kesalahan (aksi mati), pemulihan ("Coba lagi"). *Laws of UX:* Jakob (naik menandai folder asal seperti Explorer), Doherty (muat cepat tanpa kedipan). *ui-ux-pro-max:* skill tidak terpasang di sesi ini; aturan fokus, keadaan nonaktif, dan galatnya diperiksa manual.
+
 ## 2026-12-25 — Tugas 16: putaran perbaikan 3 (pilihan terakhir pengguna menang)
 - **Apa dan kenapa** (R-8, R-10, R-12, R-U7): jawaban, halaman, atau efek yang datang belakangan bisa mengganti pilihan yang lebih baru. Tugas 18 akan memasang Hapus di pilihan ini, jadi harus tepat.
   - **Satu pemilik pilihan** di Peta Disk (item menurut nama, posisi yang menunggu dimuat, "Lainnya", atau kosong) dengan penghitung yang naik tiap pilihan pengguna. Data yang datang hanya menyelesaikannya. Item yang tidak ada lagi membuat pilihan kosong dan terlihat kosong ("Tidak ada yang dipilih").

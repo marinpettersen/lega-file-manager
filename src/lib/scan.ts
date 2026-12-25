@@ -25,13 +25,16 @@ interface PindaiState {
   /** null = belum dimuat. */
   scans: ScanInfo[] | null;
   galatDaftar: AppError | null;
+  /** `list_scans` sedang dibaca karena isi pohon mungkin berubah: baris yang tampil tidak boleh jadi sasaran aksi. */
+  memuatDaftar: boolean;
   berjalan: Berjalan | null;
   gagal: { path: string; pesan: string } | null;
   /** Root hasil pindaian yang sedang dilihat di Peta Disk. */
   lihatRoot: string | null;
   /** Naik tiap isi pohon mungkin berubah: tampilan membaca ulang. */
   revisi: number;
-  muat: () => Promise<void>;
+  /** `dariTampilan`: diminta karena tampilan sendiri gagal dibaca; bila daftarnya juga gagal, tampilan tidak dimuat lagi. */
+  muat: (dariTampilan?: boolean) => Promise<void>;
   lihat: (root: string) => void;
   mulai: (path: string) => Promise<void>;
   batal: () => void;
@@ -103,13 +106,15 @@ const batalkanDiBackend = () => {
 export const usePindai = create<PindaiState>((set, get) => ({
   scans: null,
   galatDaftar: null,
+  memuatDaftar: false,
   berjalan: null,
   gagal: null,
   lihatRoot: null,
   revisi: 0,
 
-  muat: async () => {
+  muat: async (dariTampilan = false) => {
     const n = ++nomorMuat;
+    set({ memuatDaftar: true });
     try {
       const scans = await api.listScans();
       if (n !== nomorMuat) return;
@@ -118,11 +123,13 @@ export const usePindai = create<PindaiState>((set, get) => ({
       set((s) => ({
         scans,
         galatDaftar: null,
+        memuatDaftar: false,
         lihatRoot: masihAda ? lihat : pilihRoot(scans, useApp.getState().selectedDrive),
         revisi: s.revisi + 1,
       }));
     } catch (e) {
-      if (n === nomorMuat) set({ galatDaftar: toAppError(e) });
+      // Daftarnya gagal dibaca, tetapi isi pohon tetap mungkin berubah: tampilan tetap membaca ulang.
+      if (n === nomorMuat) set((s) => ({ galatDaftar: toAppError(e), memuatDaftar: false, revisi: s.revisi + (dariTampilan ? 0 : 1) }));
     }
   },
 
@@ -181,7 +188,7 @@ export function resetPindai(): void {
   idBatal.clear();
   adaBatal = false;
   nomorMuat++;
-  usePindai.setState({ scans: null, galatDaftar: null, berjalan: null, gagal: null, lihatRoot: null, revisi: 0 });
+  usePindai.setState({ scans: null, galatDaftar: null, memuatDaftar: false, berjalan: null, gagal: null, lihatRoot: null, revisi: 0 });
 }
 
 /** Memuat hasil yang ada, mengikuti event pindai, permintaan pindai, dan pilihan drive. Mengembalikan pelepas. */

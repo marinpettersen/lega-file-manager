@@ -20,6 +20,7 @@ import { usePindai } from "../lib/scan";
 import { useApp, useSelectedDrive } from "../lib/store";
 import type { DupFile, DupGroup, Exif, PreviewResult } from "../lib/types";
 import { Bandingkan, DaftarSalinan, isFoto, kalimatTanda } from "./DupSalinan";
+import { NamaTengah } from "./umum";
 
 const KOLOM = "24px minmax(0,1fr) 64px";
 const ATURAN: { nilai: AturanSimpan; nama: string }[] = [
@@ -426,7 +427,7 @@ function Hasil({ daftar, gulir }: { daftar: RefObject<HTMLDivElement | null>; gu
                       <Ikon aria-hidden="true" size={16} />
                     </span>
                     <span className="min-w-0">
-                      <span data-nama className="block truncate" title={nama}>{nama}</span>
+                      <NamaTengah nama={nama} />
                       <Num className="block truncate text-meta text-sec">{`${formatCount(g.files_total)} × ${formatBytes(g.size)}`}</Num>
                     </span>
                   </GridCell>
@@ -568,7 +569,7 @@ function Panel({ g }: { g: DupGroup }) {
       ) : (
         <div className="flex shrink-0 flex-col gap-1">
           <h3 className="text-small font-semibold text-text">Isi, sama di semua salinan</h3>
-          <Preview key={ke} path={g.files[ke].path} onGalat={() => (terakhir ? setHabis(true) : setCoba(ke + 1))} className="h-64 rounded-control border border-line" />
+          <Preview key={ke} path={g.files[ke].path} onHasil={() => setHabis(false)} onGalat={() => (terakhir ? setHabis(true) : setCoba(ke + 1))} className="h-64 rounded-control border border-line" />
           {habis ? <p className="text-small text-sec">Pratinjau: Tidak tersedia</p> : null}
         </div>
       )}

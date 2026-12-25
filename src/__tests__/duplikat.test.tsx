@@ -963,3 +963,95 @@ describe("nilai untuk Tugas 18, langkah acak", () => {
     expect(nomor).toBeGreaterThan(10);
   }, 60_000);
 });
+
+describe("sisa tinjauan sebelum Rapikan", () => {
+  const tekanRadio = async (path: string, key: string, o: Record<string, boolean> = {}) => {
+    const el = radio(path);
+    await act(async () => el.focus());
+    let lolos = true;
+    await act(async () => {
+      lolos = fireEvent.keyDown(el, { key, ...o });
+    });
+    return lolos;
+  };
+
+  it("r17_ru6_panah_yang_tidak_menuju_ke_mana_pun_tidak_menandai_dan_tidak_memindah_pilihan", async () => {
+    await tampil();
+    // Tiga salinan dalam dua kolom: baris kedua hanya berisi salinan ketiga.
+    await selesaiDengan(A);
+    await bukaGrup("alfa.txt");
+    for (const [path, key] of [
+      [A.files[0].path, "ArrowUp"],
+      [A.files[0].path, "ArrowLeft"],
+      [A.files[0].path, "Home"],
+      [A.files[1].path, "ArrowDown"],
+      [A.files[2].path, "ArrowRight"],
+      [A.files[2].path, "ArrowDown"],
+      [A.files[2].path, "End"],
+    ]) {
+      // Panah radio bawaan browser juga harus dicegah.
+      expect(await tekanRadio(path, key), `${key} dari ${path}`).toBe(false);
+      expect(useDup.getState().tandai.size, `${key} dari ${path}`).toBe(0);
+      expect(useDup.getState().simpan.size, `${key} dari ${path}`).toBe(0);
+    }
+  });
+
+  it("r17_ru6_panah_dengan_ctrl_alt_atau_shift_diabaikan", async () => {
+    await tampil();
+    await selesaiDengan(A);
+    await bukaGrup("alfa.txt");
+    for (const tahan of ["ctrlKey", "altKey", "shiftKey"]) {
+      for (const key of ["ArrowRight", "ArrowDown", "End"]) {
+        expect(await tekanRadio(A.files[0].path, key, { [tahan]: true }), `${tahan} ${key}`).toBe(false);
+        expect(useDup.getState().tandai.size, `${tahan} ${key}`).toBe(0);
+      }
+    }
+  });
+
+  it("r17_path_lengkap_mengikuti_pilihan_sesudah_fokus_pergi", async () => {
+    await tampil();
+    await selesaiDengan(A);
+    await bukaGrup("alfa.txt");
+    await tekanRadio(A.files[0].path, "ArrowRight");
+    const lengkap = () => screen.getByTestId("path-lengkap").textContent;
+    expect(lengkap()).toContain(A.files[1].path);
+    await act(async () => tombol("Terbaru").focus());
+    await klik(tombol("Terbaru"));
+    expect(lengkap()).toContain(A.files[2].path);
+    // Pilihan lain selagi fokus masih di dalam daftar (mis. klik penunjuk pada salinan lain).
+    await act(async () => radio(A.files[0].path).focus());
+    await klik(radio(A.files[1].path));
+    expect(lengkap()).toContain(A.files[1].path);
+  });
+
+  it("r36_pratinjau_tidak_tersedia_hilang_sesudah_coba_lagi_berhasil", async () => {
+    let gagal = true;
+    tb.timpa.preview = () => {
+      if (gagal) throw { kode: "os", pesan: "File sedang dipakai aplikasi lain." };
+      return { preview: { kind: "Meta", note: "isi terbaca" }, ukuran: 1, mtime: null, jenis: "teks" };
+    };
+    await tampil();
+    await selesaiDengan(A);
+    await bukaGrup("alfa.txt");
+    await jeda();
+    expect(panel().textContent).toContain("Pratinjau: Tidak tersedia");
+    gagal = false;
+    await klik(within(panel()).getByRole("button", { name: "Coba lagi" }));
+    await jeda();
+    expect(panel().textContent).toContain("isi terbaca");
+    expect(panel().textContent).not.toContain("Pratinjau: Tidak tersedia");
+  });
+
+  it("ru3_ac21_nama_di_daftar_sempit_dipotong_di_tengah_dan_ekstensinya_tetap_tampil", async () => {
+    const g = grup("laporan akhir tahun yang namanya sangat panjang (salinan 2)", 2, 5 * MB, "xlsx");
+    await tampil();
+    await selesaiDengan(g);
+    const nama = daftar().querySelector("[data-nama]")!;
+    expect(nama.textContent).toBe("laporan akhir tahun yang namanya sangat panjang (salinan 2).xlsx");
+    const [awal, ekor] = Array.from(nama.children) as HTMLElement[];
+    expect(awal.className).toContain("truncate");
+    expect(ekor.className).toContain("shrink-0");
+    expect(ekor.textContent).toMatch(/2\)\.xlsx$/);
+    expect(ekor.textContent!.length).toBeLessThanOrEqual(12);
+  });
+});

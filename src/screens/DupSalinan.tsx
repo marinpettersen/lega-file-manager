@@ -133,7 +133,8 @@ export function DaftarSalinan({
   const pendek = usePendek(salinan, max);
   const tinggi = foto ? TINGGI_FOTO : TINGGI_BARIS;
   const baris = Math.ceil(salinan.length / kolom);
-  const [fokus, setFokus] = useState<number | null>(null);
+  /** Kartu yang difokus, beserta simpanan saat itu: sesudah pilihan berubah lewat jalan lain, fokus lama tidak berlaku. */
+  const [fokus, setFokus] = useState<{ i: number; keep: string } | null>(null);
   const mintaFokus = useRef(false);
   const idNama = useId();
   const v = useVirtualizer({
@@ -146,7 +147,7 @@ export function DaftarSalinan({
     // Baris berisi radio yang sedang difokus tetap di DOM, supaya fokus tidak jatuh ke body saat digulir.
     rangeExtractor: (r) => {
       const dasar = defaultRangeExtractor(r);
-      const b = fokus === null ? null : Math.floor(fokus / kolom);
+      const b = fokus === null ? null : Math.floor(fokus.i / kolom);
       return b === null || b >= baris || dasar.includes(b) ? dasar : [...dasar, b].sort((x, y) => x - y);
     },
   });
@@ -154,27 +155,41 @@ export function DaftarSalinan({
   useEffect(() => {
     if (!mintaFokus.current || fokus === null) return;
     mintaFokus.current = false;
-    const kartu = induk.current?.querySelector<HTMLElement>(`[data-salinan="${fokus}"]`);
+    const kartu = induk.current?.querySelector<HTMLElement>(`[data-salinan="${fokus.i}"]`);
     kartu?.querySelector<HTMLInputElement>('input[type="radio"]')?.focus({ preventScroll: true });
     kartu?.scrollIntoView?.({ block: "nearest" });
   });
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if ((e.target as HTMLElement).getAttribute("type") !== "radio") return;
-    const arah: Record<string, number> = { ArrowRight: 1, ArrowDown: kolom, ArrowLeft: -1, ArrowUp: -kolom, Home: -salinan.length, End: salinan.length };
+    const arah: Record<string, number> = { ArrowRight: 1, ArrowDown: kolom, ArrowLeft: -1, ArrowUp: -kolom, Home: 0, End: 0 };
     if (!(e.key in arah)) return;
+    // Selalu dicegah: panah bawaan radio akan mengganti pilihan sendiri.
     e.preventDefault();
+    if (e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
     const kini = Number((e.target as HTMLElement).closest("[data-salinan]")?.getAttribute("data-salinan"));
-    const j = Math.min(Math.max(kini + arah[e.key], 0), salinan.length - 1);
+    const j = e.key === "Home" ? 0 : e.key === "End" ? salinan.length - 1 : kini + arah[e.key];
+    // Tombol yang tidak menuju ke mana pun tidak menandai grup dan tidak memindah simpanan.
+    if (j === kini || j < 0 || j >= salinan.length) return;
     useDup.getState().pilihSalinan(g.id, salinan[j].path);
     mintaFokus.current = true;
-    setFokus(j);
+    setFokus({ i: j, keep: salinan[j].path });
   }
 
-  const ditunjuk = (fokus !== null ? salinan[fokus]?.path : undefined) ?? keep;
+  const ditunjuk = (fokus !== null && fokus.keep === keep ? salinan[fokus.i]?.path : undefined) ?? keep;
   return (
     <div className="flex shrink-0 flex-col gap-1">
-      <div ref={induk} role="radiogroup" aria-label="Salinan yang disimpan" className="relative" style={{ height: v.getTotalSize() }} onKeyDown={onKeyDown}>
+      <div
+        ref={induk}
+        role="radiogroup"
+        aria-label="Salinan yang disimpan"
+        className="relative"
+        style={{ height: v.getTotalSize() }}
+        onKeyDown={onKeyDown}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFokus(null);
+        }}
+      >
         {v.getVirtualItems().map((x) => (
           <div
             key={x.key}
@@ -189,7 +204,7 @@ export function DaftarSalinan({
                 <div
                   key={f.path}
                   data-salinan={i}
-                  onFocus={() => setFokus(i)}
+                  onFocus={() => setFokus({ i, keep })}
                   className={cx("flex min-w-0 flex-col gap-1 rounded-card border p-2", f.path === keep ? "border-accent bg-raised" : "border-line")}
                 >
                   <div className="flex items-center gap-1">

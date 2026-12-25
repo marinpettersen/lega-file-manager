@@ -6,6 +6,7 @@ import { Num } from "../components/Num";
 import { BottomBar } from "../components/Shell";
 import { api, toAppError } from "../lib/api";
 import { driveLetter } from "../lib/drive";
+import { karakter } from "../lib/format";
 import { driveRoot } from "../lib/path";
 import { useApp } from "../lib/store";
 import { TERLINDUNGI } from "../treemap/Treemap";
@@ -74,5 +75,17 @@ export function BilahPilihan({ nama, kosong, ukuran, path, menunggu, usang, terl
         </Button>
       }
     />
+  );
+}
+
+/** Nama di kolom sempit dipotong di tengah oleh CSS: awalnya yang menyusut, akhir dan ekstensinya selalu tampil. */
+export function NamaTengah({ nama }: { nama: string }) {
+  const huruf = karakter(nama);
+  const potong = Math.max(huruf.length - 12, 0);
+  return (
+    <span data-nama className="flex min-w-0 whitespace-pre" title={nama}>
+      {potong > 0 ? <span className="truncate">{huruf.slice(0, potong).join("")}</span> : null}
+      <span className="shrink-0">{huruf.slice(potong).join("")}</span>
+    </span>
   );
 }

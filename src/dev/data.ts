@@ -2,7 +2,7 @@
  * Data sintetis untuk mock Tauri (hanya dev di browser). Semua nama dan path karangan: jangan menyalin nama atau
  * path nyata ke sini. Penanda MOCK_SENTINEL dipakai `npm run cek:bundel` untuk membuktikan berkas ini tidak masuk produksi.
  */
-import type { BigFile, BigKind, Child, DriveDto, HistoryRow, Hit, OpItem } from "../lib/types";
+import type { BigFile, BigKind, Child, DriveDto, HistoryRow, OpItem } from "../lib/types";
 
 export const MOCK_SENTINEL = "LEGA-MOCK-DATA-SINTETIS";
 
@@ -125,15 +125,6 @@ export function bigFilesSample(n: number): BigFile[] {
       size: Math.round((4 * GB) / (1 + i * 0.07)) + 100 * MB, kind: panjang ? "dokumen" : kind, mtime: i % 11 === 0 ? null : 1_797_000_000 - i * 40_000, protected: i % 50 === 3,
     };
   });
-}
-
-export function hitsSample(kw: string): Hit[] {
-  const nama = ["ZETA_notulen.docx", "Zéta.txt", "zeta-dashboard", "ze-ta_rekap.xlsx", "zetta.pdf"];
-  return nama.map((n, i) => ({
-    root: "C:\\", id: i + 1, path: `C:\\Contoh\\${NAMA[i]}\\${n}`, is_dir: n === "zeta-dashboard", size: (i + 1) * 3 * MB,
-    group: i < 3 ? "nama" : i === 3 ? "mirip" : "arsip", score: i < 3 ? 1 : i === 3 ? 0.92 : 0.7, archive_hits: i === 4 ? 3 : 0,
-    archive_note: i === 4 ? "Isi arsip cocok dengan \"" + kw + "\"" : null, relevant: true,
-  }));
 }
 
 const op = (i: number, ok = true): OpItem => ({

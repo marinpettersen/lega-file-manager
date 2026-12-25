@@ -882,3 +882,40 @@ fn rf_item_berubah_di_tengah_operasi_dilewati_saat_giliran_tiba() {
         assert!(dest.join("a.txt").exists() && !dest.join("b.txt").exists());
     }
 }
+
+/// Alur layar Rapikan dari ujung ke ujung dengan file sintetis: pindai, cari, pindahkan yang relevan (instan, lalu
+/// jalur salin seperti antar drive), dan urungkan keduanya.
+#[test]
+fn ac13_ac14_rapikan_cari_pindah_instan_dan_salin_lalu_urungkan() {
+    let u = Uji::new();
+    let a = u.fx.p("data/zeta_notulen.txt");
+    let b = u.fx.p("data/Zeta Proyek/rincian.bin");
+    let lain = u.fx.p("data/lain.txt");
+    tulis(&a, b"notulen zeta sintetis");
+    tulis(&b, &[9u8; 5000]);
+    tulis(&lain, b"tidak ikut");
+    let data = u.fx.p("data");
+    let tujuan = u.fx.dir("tujuan");
+
+    for (opts, nama) in [(BIASA, "instan"), (SALIN, "salin")] {
+        let pohon = lega_core::scan::scan(&data, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let o = lega_core::search::SearchOpts { fuzzy: false, archives: false, drives: None, kind: lega_core::search::KindFilter::Semua };
+        let hits = lega_core::search::search_names(&[&pohon], "zeta", &o);
+        let t: Vec<Target> = hits.iter().filter(|h| h.relevant).map(|h| target(&h.path)).collect();
+        assert_eq!(t.len(), 2, "{nama}: {hits:?}");
+        let dest = Dest::Existing(tujuan.clone());
+        let j = u.journal();
+        let r = pindah(t, &dest, &j, opts).unwrap();
+        assert!(r.skipped.is_empty(), "{nama}: {:?}", r.skipped);
+        assert_eq!(r.done.len(), 2, "{nama}");
+        assert!(tujuan.join("zeta_notulen.txt").exists() && tujuan.join("Zeta Proyek/rincian.bin").exists(), "{nama}");
+        assert!(!a.exists() && !b.exists() && lain.exists(), "{nama}");
+
+        let un = undo_with(r.op_id, &j, &opts).unwrap();
+        assert!(un.skipped.is_empty(), "{nama}: {:?}", un.skipped);
+        assert_eq!(fs::read(&a).unwrap(), b"notulen zeta sintetis", "{nama}");
+        assert_eq!(fs::read(&b).unwrap(), vec![9u8; 5000], "{nama}");
+        assert!(!tujuan.join("zeta_notulen.txt").exists() && !tujuan.join("Zeta Proyek").exists(), "{nama}");
+        tidak_ada_sementara(&tujuan);
+    }
+}

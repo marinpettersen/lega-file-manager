@@ -19,20 +19,19 @@ const PENDING: &[(&str, &str)] = &[
 /// `spec_trace_sebagian_dicetak_dan_valid` agar tetap terlihat. Hapus entri bila bagian itu selesai.
 const SEBAGIAN: &[(&str, &str, &str)] = &[
     ("R-1", "sisi kiri menampilkan huruf, label, total, dan ruang kosong per drive (teruji); jenis dan filesystem baru di tooltip kartu; pembaruan lewat `drives://changed` teruji di UI dengan event tiruan, belum dengan drive sungguhan", "cek manual bersama pemilik"),
-    ("R-28", "ConfirmDialog menampilkan paling banyak 5 path dan \"dan N lainnya\" (teruji); jumlah file dan total ukuran di ringkasan disusun oleh layar yang memanggilnya", "Tugas 18"),
+    ("R-28", "ConfirmDialog menampilkan paling banyak 5 path dan \"dan N lainnya\" (teruji); jumlah file dan total ukuran di ringkasan disusun oleh layar yang memanggilnya", "Tugas 19"),
     ("R-31", "dialog permanen untuk Recycle Bin dari sisi kiri teruji (ringkasan, ukuran, jumlah, \"Tidak tersedia\"); \"Kosongkan karantina\" dari Riwayat belum ada", "Tugas 19"),
     ("R-31a", "ukuran dan jumlah item Recycle Bin per drive dan tombol Kosongkan di sisi kiri teruji; tombol di kepala Riwayat belum ada", "Tugas 19"),
-    ("R-30", "toast \"N GB dipindahkan ke Recycle Bin\" dengan tombol Urungkan, dan angka Peta Disk yang bergerak di layar (backend memperbarui pohon; `usePindai.terapkanLaporan` tinggal dipanggil dengan laporan operasinya)", "Tugas 18"),
-    ("R-35", "pintasan Ctrl+Z dan konfirmasi singkat (backend: `undo(None)` memilih entri terbaru yang masih bisa diurungkan)", "Tugas 18"),
-    ("R-38", "\"Buka\" dan \"Buka di Explorer\" teruji di layar Duplikat, \"Buka di Explorer\" di Peta Disk dan File Besar; layar Rapikan dan Riwayat belum ada; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`)", "Tugas 19"),
-    ("R-U5", "\"Tidak tersedia\" sudah teruji di format, sisi kiri, pemberitahuan Riwayat, Peta Disk, File Besar, dan Duplikat; layar Rapikan dan Riwayat harus memakai bytesOrNA/countOrNA/relTimeOrNA", "Tugas 19"),
-    ("R-U7", "VirtualList teruji untuk 100 ribu baris dan dipakai Peta Disk, File Besar, dan daftar grup duplikat (10.000 grup); kartu salinan dan daftar arsip divirtualisasi sendiri; hasil cari belum ada", "Tugas 19"),
-    ("R-U4", "merah penuh hanya di tombol dialog sudah teruji (ru4_r29); warna penuh di treemap dan aksen hanya untuk aksi utama diperiksa secara visual untuk Peta Disk, Memindai, File Besar, dan Duplikat; Rapikan dan Riwayat belum ada", "Tugas 19"),
-    ("R-29", "tombol merah penuh hanya di dialog sudah teruji; tombol hapus garis merah di bilah aksi dan Del yang membuka dialog belum ada", "Tugas 18"),
-    ("R-U6", "penjaga pintasan tunggal (useShortcut), Enter/Esc di dialog, Backspace naik folder, dan Esc membatalkan pindaian teruji; Del dan Ctrl+Z dipasang di layar", "Tugas 18"),
-    ("AC-17b", "teks toast \"dipindahkan ke Recycle Bin\" dan \"dibebaskan\" di UI (backend mengembalikan selisih ruang kosong yang diukur, atau null)", "Tugas 18"),
+    ("R-30", "toast \"N GB dipindahkan ke Recycle Bin\" dengan tombol Urungkan untuk hapus, dan angka yang bergerak di layar (alur pindah sudah memanggil `usePindai.terapkanLaporan`; alur hapus tinggal memakainya)", "Tugas 19"),
+    ("R-35", "tombol Urungkan di toast dan ringkasan pindah teruji; pintasan Ctrl+Z, konfirmasi singkatnya, dan layar Riwayat belum (backend: `undo(None)` memilih entri terbaru yang masih bisa diurungkan)", "Tugas 19"),
+    ("R-38", "\"Buka\" dan \"Buka di Explorer\" teruji di Duplikat dan Rapikan, \"Buka di Explorer\" di Peta Disk dan File Besar; layar Riwayat belum ada; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`)", "Tugas 19"),
+    ("R-U5", "\"Tidak tersedia\" sudah teruji di format, sisi kiri, pemberitahuan Riwayat, Peta Disk, File Besar, Duplikat, dan Rapikan; layar Riwayat harus memakai bytesOrNA/countOrNA/relTimeOrNA", "Tugas 19"),
+    ("R-U7", "VirtualList teruji untuk 100 ribu baris dan dipakai Peta Disk, File Besar, grup duplikat (10.000 grup), dan hasil cari Rapikan (4.500 dan batas 20.000); daftar Riwayat belum ada", "Tugas 19"),
+    ("R-U4", "merah penuh hanya di tombol dialog sudah teruji (ru4_r29); warna penuh di treemap dan aksen hanya untuk aksi utama diperiksa secara visual untuk Peta Disk, Memindai, File Besar, Duplikat, dan Rapikan; Riwayat belum ada", "Tugas 19"),
+    ("R-29", "tombol merah penuh hanya di dialog sudah teruji; tombol hapus garis merah di bilah aksi dan Del yang membuka dialog belum ada", "Tugas 19"),
+    ("R-U6", "penjaga pintasan tunggal (useShortcut), Enter/Esc di dialog, Backspace naik folder, dan Esc membatalkan pindaian teruji; Del dan Ctrl+Z dipasang di layar", "Tugas 19"),
+    ("AC-17b", "teks toast \"dipindahkan ke Recycle Bin\" dan \"dibebaskan\" di UI (backend mengembalikan selisih ruang kosong yang diukur, atau null)", "Tugas 19"),
     ("R-37", "semua jenis pratinjau teruji dengan jawaban tiruan (komponen `Preview`); penampil PDF WebView2, pemutar video/audio, dan skema `lega` di aplikasi nyata belum dicek", "cek manual bersama pemilik"),
-    ("AC-20", "sorotan `ranges` teruji di komponen `Preview`; layar Rapikan belum mengirim kata kuncinya", "Tugas 19"),
 ];
 
 fn is_alnum(b: u8) -> bool {

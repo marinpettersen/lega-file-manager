@@ -84,7 +84,7 @@ export function NamaTengah({ nama }: { nama: string }) {
   const potong = Math.max(huruf.length - 12, 0);
   return (
     <span data-nama className="flex min-w-0 whitespace-pre" title={nama}>
-      {potong > 0 ? <span className="truncate">{huruf.slice(0, potong).join("")}</span> : null}
+      {potong > 0 ? <span className="truncate whitespace-pre!">{huruf.slice(0, potong).join("")}</span> : null}
       <span className="shrink-0">{huruf.slice(potong).join("")}</span>
     </span>
   );

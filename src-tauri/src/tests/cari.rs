@@ -173,3 +173,14 @@ fn pencarian_arsip_tanpa_opsi_arsip_atau_tanpa_pindaian_ditolak_jelas() {
     siapkan_arsip(&env);
     assert_eq!(c::start_archive_search(&env.st, "zeta", opsi()).unwrap_err().kode, "opsi_arsip_mati");
 }
+
+#[test]
+fn r12_hasil_cari_menandai_item_terlindungi() {
+    let env = Lingkungan::baru();
+    env.st.pasang_pohon(pohon_sintetis("Q:\\", &[("System Volume Information/zeta.txt", 1), ("data/zeta.txt", 1)]));
+    let r = c::search(&env.st, "zeta", opsi(), None, None).unwrap();
+    assert_eq!(r.hits.len(), 2);
+    for h in &r.hits {
+        assert_eq!(h.protected, h.path.contains("System Volume Information"), "{}", h.path);
+    }
+}

@@ -206,6 +206,8 @@ pub struct HitDto {
     pub archive_hits: u32,
     pub archive_note: Option<String>,
     pub relevant: bool,
+    /// Area terlindungi (R-12): `plan_move` dan `move_items` menolaknya, jadi UI tidak boleh menawarkannya.
+    pub protected: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

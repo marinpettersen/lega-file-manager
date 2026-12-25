@@ -2,6 +2,22 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 18: layar Rapikan dan dialog pindah
+- **Apa** (R-12, R-19 sampai R-27, R-33, R-34, R-36 sampai R-38, AC-11 sampai AC-15, AC-20, R-U1 sampai R-U7): layar Rapikan (cari lewat kata kunci, kelompok hasil, pemeriksaan arsip dengan progres dan batal, pratinjau dengan sorotan, "Relevan/Bukan") dan dialog pindah (folder baru atau yang sudah ada, "Terakhir dipakai", rencana, progres, ringkasan, "Urungkan").
+- **Keputusan, kenapa:**
+  - Semua halaman hasil dimuat sebelum daftar ditampilkan, jadi hitungan, ukuran, dan isi pemindahan sama dengan yang ada di daftar. Batasnya 20.000 hasil; bila lebih, itu dinyatakan dan sisanya tidak ikut dipindahkan.
+  - Pilihan pengguna bertahan untuk kata kunci yang sama (hit arsip susulan, halaman, cari ulang, pindaian baru) dan direset untuk kata kunci baru.
+  - Satu path satu baris: hit arsip digabung ke baris nama. Item di dalam folder yang relevan tampil "Otomatis ikut folder X" dan tidak dihitung dua kali.
+  - "Pindahkan" mati, dengan sebabnya, selagi daftar usang, arsip diperiksa, atau pindaian berjalan. Dialog memegang daftar saat dibuka; kalau daftar berubah, tombolnya mati. Rencana hanya berlaku untuk tujuan yang sedang dipilih.
+  - "Termasuk nama mirip" menyala sebagai bawaan (sesuai desain dan AC-11), "Periksa isi arsip" mati.
+  - **Kontrak (tambahan):** `HitDto.protected`, supaya item terlindungi tidak bisa ditandai dan sebabnya tampil. Penolakan tetap di `lega-core`.
+  - `Preview` mendapat sorotan kata kunci di daftar isi arsip, dengan file yang cocok di atas.
+- **Ditemukan saat melihat tangkapan layar:** spasi sebelum ekor nama hilang ("zetarencana.docx"), juga di daftar Duplikat dari commit sebelumnya; tombol dialog terpotong di 960x600 (kini menempel di bawah, rencana dua kolom); catatan "sedang dipakai" tampil dua kali di pratinjau.
+- **Verifikasi:** `npm test` (350), `npm run build`, `cargo test -p lega-core` (320, 4 diabaikan), `cargo test -p lega` (128, 1 diabaikan), clippy `-D warnings`. Pindah instan, salin antar drive (disimulasikan), dan urungkan diuji di Rust hanya pada file sintetis di folder sementara. Di Edge headless dengan mock (tidak memindahkan apa pun), dua tema, 1200x800 dan 960x600, konsol tanpa galat; 10.000 hasil: 19 baris di DOM, tandai atau hapus semua 116 sampai 128 ms; 20.000 hasil: paling lambat 293 ms. Aplikasi Tauri nyata tidak dijalankan.
+- **Bukti gagal:** `rapikan.test.tsx` dijalankan sebelum modulnya ada (gagal dimuat). Mutasi yang tertangkap: centang awal semua kelompok, jawaban lama tidak dibuang, isi folder dihitung dua kali, hanya halaman pertama, daftar tidak ditandai usang, pilihan dibuang saat cari ulang, rencana usang dipakai, daftar berubah diabaikan, arsip tidak digabung, item terlindungi bisa ditandai. `r12_hasil_cari_menandai_item_terlindungi` tidak terkompilasi sebelum bidangnya ada. Test pindah di `movefs.rs` memeriksa backend yang sudah ada; gagal saat relevansi awal dimatikan.
+- **Batas yang diketahui:** di 960x600 kontrol memakan dua baris, daftar tampil sekitar 4 baris. Backend menghitung ulang pencarian untuk tiap halaman (2.000), jadi hasil sangat banyak bisa lambat di pohon besar.
+- **Checklist UI (R-U8):** *unslop* (mode polish): tanpa amber, gradien, warna literal, emoji, atau unsur hias; bobot paling tinggi 600; angka format Indonesia. *NN/g:* status terlihat (progres cari, arsip, pindah), pencegahan kesalahan (tombol mati dengan sebab, tidak menimpa), pengenalan (kelompok dan sebab per baris), kendali (batal, urungkan), pemulihan ("Coba lagi", "Periksa lagi"). *Laws of UX:* Fitts (aksi utama di bilah bawah, daftar tidak bergeser karena status di bawahnya), Hick (dua pilihan tujuan), Kedekatan (kelompok), Von Restorff (satu tombol biru). *ui-ux-pro-max:* data pencarian tidak tersedia, diperiksa manual.
+
 ## 2026-12-25 — Tugas 17: putaran perbaikan 1 (path, tata letak, keadaan)
 - **Apa dan kenapa** (R-15, R-17, R-18, R-U3, R-U5, R-U6, R-U7, AC-21): pengguna memilih salinan yang disimpan dari teks path dan posisi di layar, jadi keduanya tidak boleh menyesatkan.
   - **Path:** `pendekkan()` menggantikan `bedaPath`/`potongBeda`. Folder ke-k dibandingkan dengan folder ke-k dan nama dengan nama, bagian yang berbeda selalu tampil, dan bila dua hasil masih sama, keduanya ditulis utuh. `TeksPath` hanya mematahkan baris sesudah pemisah, tidak di ekstensi.

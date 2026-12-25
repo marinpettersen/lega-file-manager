@@ -56,7 +56,7 @@ export type DupPage = { total: number; total_savings: number; berjalan: boolean;
 export type SearchOpts = { fuzzy: boolean; archives: boolean; drives: string[] | null; kind: "semua" | "file" | "folder" };
 export type Hit = {
   root: string; id: number; path: string; is_dir: boolean; size: number; group: "nama" | "mirip" | "arsip";
-  score: number; archive_hits: number; archive_note: string | null; relevant: boolean;
+  score: number; archive_hits: number; archive_note: string | null; relevant: boolean; protected: boolean;
 };
 export type SearchResult = { id: number; total: number; per_kelompok: { nama: number; mirip: number; arsip: number }; offset: number; hits: Hit[] };
 export type Dest = { jenis: "ada"; path: string } | { jenis: "baru"; induk: string; nama: string };

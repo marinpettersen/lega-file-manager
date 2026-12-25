@@ -6,7 +6,8 @@
  * Parameter URL:
  *   ?tema=gelap|terang   paksa tema (tanpa ini mengikuti pengaturan sistem)
  *   ?riwayat=mati        app_status melaporkan Riwayat tidak tersedia
- *   ?layar=besar|duplikat   buka File Besar atau Duplikat
+ *   ?layar=besar|duplikat|rapikan   buka File Besar, Duplikat, atau Rapikan
+ *   ?rapikan=...         keadaan layar Rapikan (lihat src/dev/rapikan.ts)
  *   ?duplikat=...        keadaan pencarian duplikat (lihat src/dev/dup.ts)
  *   ?pindaian=kosong     belum ada hasil pindaian
  *   ?pindaian=usang      hasil ditandai perlu dipindai ulang (dan ada hasil folder kedua)
@@ -19,11 +20,13 @@ import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type { InvokeArgs } from "@tauri-apps/api/core";
 import type { BigFile, ChildrenView, OpReport, ScanInfo } from "../lib/types";
 import { useDup } from "../lib/dupes";
+import { setKataKunci, useRapikan } from "../lib/rapikan";
 import { usePindai } from "../lib/scan";
 import { useApp } from "../lib/store";
 import { alamatContoh, mockDuplikat, pratinjauContoh } from "./dup";
+import { mockRapikan } from "./rapikan";
 import { susunTampilan, type Permintaan } from "./tampilan";
-import { MOCK_SENTINEL, bigFilesSample, FOLDER, driveSample, hitsSample, historySample, longPath, opSample } from "./data";
+import { MOCK_SENTINEL, bigFilesSample, FOLDER, driveSample, historySample, longPath, opSample } from "./data";
 
 const params = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const galat = (kode: string, pesan: string) => ({ kode, pesan });
@@ -86,6 +89,7 @@ async function jalankanPindai(id: number, path: string) {
 }
 
 const duplikat = mockDuplikat(params.get("duplikat"));
+const rapikan = mockRapikan(params.get("rapikan"));
 
 async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown> {
   const args = (a ?? {}) as Record<string, unknown>;
@@ -131,24 +135,13 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
       return duplikat.halaman(Number(args.offset ?? 0), Number(args.limit ?? 50));
     case "delete_duplicates":
       return laporan(["a", "b", "c"]);
-    case "search": {
-      const hits = hitsSample(String(args.kw));
-      return { id: ++nomorPekerjaan, total: hits.length, per_kelompok: { nama: 3, mirip: 1, arsip: 1 }, offset: 0, hits };
-    }
-    case "start_archive_search": {
-      const id = ++nomorPekerjaan;
-      void tidur(300).then(() => {
-        void emit("archive://hit", { id, hits: hitsSample(String((args as { kw?: string }).kw ?? "")).slice(4) });
-        void emit("archive://done", { id, ok: true, dibatalkan: false, tidak_lengkap: false, total: 40, pesan: null });
-      });
-      return { id };
-    }
+    case "search":
+    case "start_archive_search":
     case "cancel_archive_search":
-    case "cancel_move":
-      return true;
     case "plan_move":
-      return { dest_dir: "E:\\Arsip Kerja\\Contoh", instant: 0, copy: 6, copy_bytes: 1_181_116_006, est_secs: 14, space_ok: true, blocked: null };
     case "move_items":
+    case "cancel_move":
+      return rapikan.tangani(cmd, args);
     case "quarantine_items":
       void emit("move://progress", { selesai: 3, total: 3 });
       return laporan(args.paths as string[]);
@@ -174,9 +167,12 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
     case "history_items":
       return { total: 6, items: Array.from({ length: 6 }, (_, i) => opSample(i)) };
     case "undo":
-      return laporan(["a"]);
-    case "preview":
-      return pratinjauContoh(String(args.path), args.entry ? String(args.entry) : undefined);
+      return rapikan.tangani(cmd, args);
+    case "preview": {
+      const path = String(args.path);
+      const entry = args.entry ? String(args.entry) : undefined;
+      return useApp.getState().screen === "rapikan" ? rapikan.pratinjau(path, args.kw ? String(args.kw) : undefined, entry) : pratinjauContoh(path, entry);
+    }
     case "open_path":
       if (/\.(exe|bat|msi)$/i.test(String(args.path)) && !args.konfirmasi) throw galat("perlu_konfirmasi", "File ini bisa menjalankan kode. Buka tetap?");
       return null;
@@ -185,6 +181,33 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
     default:
       throw galat("gagal", `Perintah belum ada di mock: ${cmd}`);
   }
+}
+
+/** Membawa layar Rapikan ke keadaan yang diminta, seperti tindakan pengguna. */
+function siapkanRapikan(cara: string | null): void {
+  const tunggu = async (ya: () => boolean) => {
+    for (let i = 0; i < 200 && !ya(); i++) await tidur(50);
+  };
+  void (async () => {
+    await tunggu(() => Boolean(usePindai.getState().scans?.length));
+    const kw = params.get("kw") ?? "zeta";
+    if (!kw) return;
+    if (["arsip", "memeriksa", "batal", "arsipdibuka"].includes(cara ?? "")) useRapikan.setState({ arsipOn: true });
+    setKataKunci(kw);
+    await tunggu(() => useRapikan.getState().nama.length > 0 && useRapikan.getState().arsip.status !== "jalan");
+    const s = useRapikan.getState();
+    if (cara === "pratinjau") s.pilihBaris("C:\\Contoh\\Unduhan\\zeta catatan.txt");
+    if (cara === "arsip") s.pilihBaris("C:\\Contoh\\Unduhan\\zeta cadangan.zip");
+    if (cara === "arsipdibuka") s.pilihBaris("C:\\Contoh\\Cadangan\\surel.tar");
+    if (["dialog", "salin", "ruang", "tidaktahu", "blokir", "progres", "ringkasan"].includes(cara ?? "")) {
+      s.setTujuan({ induk: "D:\\Contoh\\Tujuan" });
+      s.bukaDialog();
+      if (cara === "progres" || cara === "ringkasan") {
+        const t = useRapikan.getState();
+        void t.pindahkan(t.dialog!, { jenis: "baru", induk: "D:\\Contoh\\Tujuan", nama: kw });
+      }
+    }
+  })();
 }
 
 /** Memasang mock. Dipanggil sebelum React dirender. */
@@ -197,7 +220,8 @@ export function installMock(): void {
   (window as unknown as { __TAURI_INTERNALS__: { convertFileSrc: (p: string) => string } }).__TAURI_INTERNALS__.convertFileSrc = alamatContoh;
   mockIPC((cmd, args) => tangani(cmd, args), { shouldMockEvents: true });
   const layar = params.get("layar");
-  if (layar === "besar" || layar === "duplikat") useApp.getState().setScreen(layar);
+  if (layar === "besar" || layar === "duplikat" || layar === "rapikan") useApp.getState().setScreen(layar);
+  if (layar === "rapikan") siapkanRapikan(params.get("rapikan"));
   const cara = params.get("duplikat");
   // Seperti halaman yang dimuat ulang: pekerjaan sudah ada di backend, layar menyambungnya sendiri.
   if (cara === "muatulang") duplikat.mulai();

@@ -23,7 +23,7 @@ use lega_core::ops::movefs::Dest;
 use lega_core::scan::{HARDLINK_MIN, IdentitasFile};
 use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts};
 use lega_core::shell::{self, BukaGalat};
-use lega_core::{Cancelled, DupCtl, DupGroup, FileKind, KeepRule, OpKind, OpStatus, ScanError, SortKey, Tree, find_duplicates, is_protected, pick_keep, removal_targets};
+use lega_core::{Cancelled, DupCtl, DupGroup, FileKind, KeepRule, OpKind, OpStatus, ProtectCtx, ScanError, SortKey, Tree, find_duplicates, is_protected, pick_keep, removal_targets};
 use serde_json::json;
 
 use crate::dto::*;
@@ -718,8 +718,9 @@ fn opsi_inti(o: &SearchOptsDto) -> SearchOpts {
     }
 }
 
-fn dto_hit(roots: &[(String, Arc<Tree>)], h: &Hit) -> HitDto {
+fn dto_hit(roots: &[(String, Arc<Tree>)], h: &Hit, ctx: &ProtectCtx) -> HitDto {
     HitDto {
+        protected: is_protected(&h.path, ctx),
         root: roots[h.tree_idx].0.clone(),
         id: h.id.0,
         path: teks(&h.path),
@@ -753,7 +754,7 @@ pub fn search(st: &St, kw: &str, opts: SearchOptsDto, offset: Option<usize>, lim
         total: hits.len(),
         per_kelompok,
         offset,
-        hits: hits.iter().skip(offset).take(limit).map(|h| dto_hit(&pohon, h)).collect(),
+        hits: hits.iter().skip(offset).take(limit).map(|h| dto_hit(&pohon, h, &st.protect)).collect(),
     })
 }
 
@@ -819,7 +820,7 @@ fn jalankan_arsip(st: &St, id: u64, pohon: &[(String, Arc<Tree>)], kw: &str, o: 
         // oleh yang baru tidak mengirim apa pun (hasilnya sudah tidak relevan).
         Ok(hits) if !digantikan.load(Ordering::SeqCst) => {
             for batch in hits.chunks(BATCH_HIT_ARSIP) {
-                let v: Vec<HitDto> = batch.iter().map(|h| dto_hit(pohon, h)).collect();
+                let v: Vec<HitDto> = batch.iter().map(|h| dto_hit(pohon, h, &st.protect)).collect();
                 em.emit(ARCHIVE_HIT, json!({ "id": id, "hits": v }));
             }
             let pesan = dibatalkan.then_some("Pencarian arsip dibatalkan; hasilnya belum lengkap");

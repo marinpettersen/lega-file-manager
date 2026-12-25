@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { File, Folder, RotateCw } from "lucide-react";
 import { api, fileSrc, inlineToBlobUrl, toAppError } from "../lib/api";
+import { rentangCocok } from "../lib/cocok";
 import { cx } from "../lib/cx";
 import { formatBytes, formatCount, formatWaktu, midTruncate } from "../lib/format";
 import { ROW } from "../lib/layout";
@@ -141,7 +142,7 @@ export function Preview({ path, kw, entry, mode = "penuh", onHasil, onGalat, onP
 
   const kini = status.kunci === kunci ? status : { kunci };
   let isi: ReactNode;
-  if (kini.hasil) isi = <IsiPratinjau key={kunci} r={kini.hasil} path={path} entry={entry} mode={mode} onPilihEntri={onPilihEntri} />;
+  if (kini.hasil) isi = <IsiPratinjau key={kunci} r={kini.hasil} path={path} kw={kw} entry={entry} mode={mode} onPilihEntri={onPilihEntri} />;
   else if (kini.galat) {
     isi = mode === "kartu" ? (
       <div className="flex h-full flex-col items-center justify-center" title={kini.galat}>
@@ -176,7 +177,7 @@ const NAMA_JENIS: Record<string, string> = {
   dokumen: "Dokumen", teks: "Teks", audio: "Audio", lainnya: "Lainnya",
 };
 
-function IsiPratinjau({ r, path, entry, mode, onPilihEntri }: { r: PreviewResult; path: string; entry?: string | null; mode: ModePratinjau; onPilihEntri?: (e: string) => void }) {
+function IsiPratinjau({ r, path, kw, entry, mode, onPilihEntri }: { r: PreviewResult; path: string; kw?: string | null; entry?: string | null; mode: ModePratinjau; onPilihEntri?: (e: string) => void }) {
   const p: Isi = r.preview;
   const nama = entry ? entry.slice(entry.lastIndexOf("/") + 1) : namaDanFolder(path).nama;
   switch (p.kind) {
@@ -225,7 +226,7 @@ function IsiPratinjau({ r, path, entry, mode, onPilihEntri }: { r: PreviewResult
         </Berketerangan>
       );
     case "Arsip":
-      return <Arsip listing={p.listing} dipotong={p.truncated} onPilih={onPilihEntri} />;
+      return <Arsip listing={p.listing} dipotong={p.truncated} kw={kw} onPilih={onPilihEntri} />;
     case "Thumbnail":
       return <img src={`data:image/png;base64,${p.png}`} alt={`Gambar kecil ${nama}`} className="min-h-0 w-full flex-1 object-contain p-2" />;
     case "Meta":
@@ -364,9 +365,15 @@ const STATUS_ARSIP: Record<Exclude<Listing["status"], "Ok">, string> = {
   TidakBisaDibuka: "Tidak bisa dibuka. Mungkin sedang dipakai program lain.",
 };
 
-function Arsip({ listing, dipotong, onPilih }: { listing: Listing; dipotong: boolean; onPilih?: (e: string) => void }) {
+function Arsip({ listing, dipotong, kw, onPilih }: { listing: Listing; dipotong: boolean; kw?: string | null; onPilih?: (e: string) => void }) {
   const induk = useRef<HTMLDivElement>(null);
-  const entri = useMemo(() => listing.entries, [listing]);
+  // File yang cocok dengan kata kunci dinaikkan ke atas; urutan selebihnya tetap (R-37).
+  const entri = useMemo(() => {
+    if (!kw) return listing.entries;
+    const cocok = listing.entries.filter((e) => !e.is_dir && rentangCocok(e.path, kw).length > 0);
+    const atas = new Set(cocok);
+    return [...cocok, ...listing.entries.filter((e) => !atas.has(e))];
+  }, [listing, kw]);
   const v = useVirtualizer({ count: entri.length, getScrollElement: () => induk.current, estimateSize: () => ROW, overscan: 6 });
   if (listing.status !== "Ok") return <Catatan>{STATUS_ARSIP[listing.status]}</Catatan>;
   return (
@@ -379,10 +386,13 @@ function Arsip({ listing, dipotong, onPilih }: { listing: Listing; dipotong: boo
         <ul aria-label="Isi arsip" className="relative" style={{ height: v.getTotalSize() }}>
           {v.getVirtualItems().map((x) => {
             const e = entri[x.index];
+            const pendek = midTruncate(e.path, 56);
             const baris = (
               <>
                 {e.is_dir ? <Folder aria-hidden="true" size={16} className="shrink-0 text-sec" /> : <File aria-hidden="true" size={16} className="shrink-0 text-sec" />}
-                <span className="min-w-0 flex-1 truncate text-left" title={e.path}>{midTruncate(e.path, 56)}</span>
+                <span className="min-w-0 flex-1 truncate text-left" title={e.path}>
+                  <Sorot teks={pendek} ranges={kw && !e.is_dir ? rentangCocok(pendek, kw) : []} />
+                </span>
                 {e.is_dir ? null : <Num className="shrink-0 text-meta text-sec">{formatBytes(e.size)}</Num>}
               </>
             );

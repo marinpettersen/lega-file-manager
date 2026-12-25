@@ -1,10 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach } from "vitest";
 import { cleanup } from "@testing-library/react";
+import { resetAksi } from "../lib/actions";
 
 afterEach(() => {
   cleanup();
   document.body.innerHTML = "";
+  // Operasi yang sengaja dibiarkan menggantung oleh sebuah test tidak boleh mengunci test berikutnya.
+  resetAksi();
 });
 
 // jsdom tidak punya ResizeObserver; tanstack-virtual memakainya.

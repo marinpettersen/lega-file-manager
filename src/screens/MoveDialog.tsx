@@ -3,12 +3,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { FolderInput, FolderOpen } from "lucide-react";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
+import { DaftarItem, Sesudah } from "../components/Laporan";
 import { Meter } from "../components/Meter";
 import { Num } from "../components/Num";
 import { Radio } from "../components/Radio";
 import { TeksPath } from "../components/TeksPath";
+import { urungkan } from "../lib/actions";
 import { api, toAppError } from "../lib/api";
-import { formatBytes, formatCount, midTruncate } from "../lib/format";
+import { formatBytes, formatCount } from "../lib/format";
 import { cekNamaFolder } from "../lib/namaFolder";
 import { gabungPath, namaDanFolder } from "../lib/path";
 import { MAKS_HASIL, relevan, useRapikan, type Pilihan, type Tujuan } from "../lib/rapikan";
@@ -16,9 +18,6 @@ import { useApp } from "../lib/store";
 import type { Dest, MovePlan, OpReport } from "../lib/types";
 import { ukuranTeks } from "../treemap/Treemap";
 import { CatatanBatas, ukuranPilihan, useAlasanPindah } from "./Rapikan";
-
-/** Daftar di ringkasan dibatasi; sisanya disebut jumlahnya. */
-const MAKS_DAFTAR = 100;
 
 /** Nama folder baru: yang diketik, atau kata kunci bila sah sebagai nama folder. */
 const namaBaru = (t: Tujuan, kw: string): string => t.nama ?? (cekNamaFolder(kw) === null ? kw : "");
@@ -117,6 +116,11 @@ function Isian({ p, judul }: { p: Pilihan; judul: string }) {
   return (
     <div className="flex flex-col gap-3">
       <h2 id={judul} className="text-panel font-semibold text-text">Pindahkan {formatCount(paths.length)} item</h2>
+      {p.ikut.size > 0 ? (
+        <p className="text-small text-text">
+          <Num>{formatCount(p.ikut.size)}</Num> hasil ikut di dalam folder yang dipindahkan{bukan > 0 ? <>, termasuk <Num>{formatCount(bukan)}</Num> yang ditandai Bukan</> : null}.
+        </p>
+      ) : null}
       {total > MAKS_HASIL ? <p className="text-small text-text"><CatatanBatas total={total} /></p> : null}
       <div role="radiogroup" aria-label="Tujuan" className="flex gap-4">
         <Radio name={grupTujuan} value="baru" checked={tujuan.jenis === "baru"} onChange={() => useRapikan.getState().setTujuan({ jenis: "baru" })} label="Folder baru" />
@@ -193,11 +197,6 @@ function Isian({ p, judul }: { p: Pilihan; judul: string }) {
         <dt className="text-sec">Ruang di tujuan</dt>
         <dd className="text-text">{ruang}</dd>
       </dl>
-      {p.ikut.size > 0 ? (
-        <p className="text-small text-text">
-          <Num>{formatCount(p.ikut.size)}</Num> hasil ikut di dalam folder yang dipindahkan{bukan > 0 ? <>, termasuk <Num>{formatCount(bukan)}</Num> yang ditandai Bukan</> : null}.
-        </p>
-      ) : null}
       <p className="text-small text-sec">
         Nama yang sama tidak ditimpa, yang baru diberi akhiran (2). Bisa diurungkan dari Riwayat.
         {sudahAda > 0 ? <> <Num>{formatCount(sudahAda)}</Num> item sudah ada di tujuan dan dibiarkan.</> : null}
@@ -219,6 +218,7 @@ function Isian({ p, judul }: { p: Pilihan; judul: string }) {
 
 function Progres({ judul }: { judul: string }) {
   const pindah = useRapikan((s) => s.pindah)!;
+  const membatalkan = useRapikan((s) => s.membatalkan);
   return (
     <div className="flex flex-col gap-3">
       <h2 id={judul} className="text-panel font-semibold text-text">Memindahkan item</h2>
@@ -233,89 +233,25 @@ function Progres({ judul }: { judul: string }) {
           )}
         </p>
         <p className="text-small text-sec">
-          <Num>{formatCount(pindah.item_selesai)}</Num> dari <Num>{formatCount(pindah.item_total)}</Num> item
+          {membatalkan ? (
+            "Membatalkan…"
+          ) : (
+            <>
+              <Num>{formatCount(pindah.item_selesai)}</Num> dari <Num>{formatCount(pindah.item_total)}</Num> item
+            </>
+          )}
         </p>
       </div>
       <Meter value={pindah.total > 0 ? pindah.selesai / pindah.total : null} label="Pemindahan" />
       <div className="flex justify-end">
-        <Button onClick={() => useRapikan.getState().batalPindah()}>Batalkan</Button>
-      </div>
-    </div>
-  );
-}
-
-/** Galat riwayat dan tawaran pindai ulang sesudah pindah atau urungkan. */
-function Sesudah({ r }: { r: OpReport }) {
-  return (
-    <>
-      {r.journal_error ? <p role="alert" className="text-small font-semibold text-text">{r.journal_error}</p> : null}
-      {r.perlu_pindai_ulang.length > 0 ? (
-        <div className="flex flex-col items-start gap-2">
-          <p className="text-small text-sec">Angka di hasil pindaian belum tentu benar. Pindai ulang supaya benar lagi.</p>
-          {r.perlu_pindai_ulang.map((akar) => (
-            <Button
-              key={akar}
-              size="sm"
-              title={akar}
-              onClick={() => {
-                useRapikan.getState().tutupDialog();
-                useApp.getState().requestScan(akar);
-              }}
-            >
-              Pindai ulang {midTruncate(akar.replace(/\\$/, ""), 40)}
-            </Button>
-          ))}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-function DaftarGagal({ label, gagal }: { label: string; gagal: { path: string; pesan: string }[] }) {
-  if (gagal.length === 0) return null;
-  return (
-    <ul aria-label={label} tabIndex={0} className="max-h-48 overflow-auto rounded-control border border-line p-2 text-small">
-      {gagal.slice(0, MAKS_DAFTAR).map((g, i) => (
-        <li key={i} className="py-1">
-          <span className="text-text"><TeksPath teks={g.path} /></span>
-          <span className="block text-sec">{g.pesan}</span>
-        </li>
-      ))}
-      {gagal.length > MAKS_DAFTAR ? <li className="py-1 text-sec">dan <Num>{formatCount(gagal.length - MAKS_DAFTAR)}</Num> lainnya</li> : null}
-    </ul>
-  );
-}
-
-function Mengurungkan({ judul }: { judul: string }) {
-  return (
-    <div className="flex flex-col gap-3">
-      <h2 id={judul} className="text-panel font-semibold text-text">Mengurungkan…</h2>
-      <p role="status" className="text-body text-text">Mengembalikan item ke tempat asalnya. Tunggu sampai selesai.</p>
-      <Meter value={null} label="Urungkan" />
-    </div>
-  );
-}
-
-function HasilUrung({ r, judul }: { r: OpReport; judul: string }) {
-  const kembali = r.done.filter((d) => d.ok).length;
-  const gagal = [...r.done.filter((d) => !d.ok).map((d) => ({ path: d.from, pesan: d.error ?? "Gagal dikembalikan" })), ...r.skipped];
-  return (
-    <div className="flex flex-col gap-3">
-      <h2 id={judul} className="text-panel font-semibold text-text">Urungkan selesai</h2>
-      <div role="status" className="text-body text-text">
-        <p><Num>{formatCount(kembali)}</Num> item dikembalikan</p>
-        {gagal.length > 0 ? <p><Num>{formatCount(gagal.length)}</Num> item tidak bisa dikembalikan. Lihat Riwayat.</p> : null}
-      </div>
-      <DaftarGagal label="Tidak dikembalikan" gagal={gagal} />
-      <Sesudah r={r} />
-      <div className="flex justify-end">
-        <Button kind="primary" onClick={() => useRapikan.getState().tutupDialog()}>Selesai</Button>
+        <Button disabled={membatalkan} onClick={() => useRapikan.getState().batalPindah()}>Batalkan</Button>
       </div>
     </div>
   );
 }
 
 function Ringkasan({ r, judul }: { r: OpReport; judul: string }) {
+  const tidakLengkap = useRapikan((s) => s.pindahTidakLengkap);
   const berhasil = r.done.filter((d) => d.ok);
   const batal = r.skipped.filter((s) => s.pesan === "Dibatalkan").length;
   const gagal = [
@@ -329,16 +265,16 @@ function Ringkasan({ r, judul }: { r: OpReport; judul: string }) {
       <div role="status" className="flex flex-col gap-1 text-body text-text">
         <p>
           <Num>{formatCount(berhasil.length)}</Num> item dipindahkan
-          {berhasil.length > 0 ? <> (<Num>{formatBytes(r.bytes)}</Num>)</> : null}
+          {berhasil.length > 0 ? <> (<Num>{ukuranTeks({ size: r.bytes, unreadable: false, tidak_lengkap: tidakLengkap })}</Num>)</> : null}
         </p>
         {gagal.length > 0 ? <p><Num>{formatCount(gagal.length)}</Num> item tidak dipindahkan</p> : null}
         {batal > 0 ? <p><Num>{formatCount(batal)}</Num> item belum sempat dipindahkan</p> : null}
         {berakhiran > 0 ? <p><Num>{formatCount(berakhiran)}</Num> item diberi akhiran karena namanya sudah ada</p> : null}
       </div>
-      <DaftarGagal label="Tidak dipindahkan" gagal={gagal} />
-      <Sesudah r={r} />
+      <DaftarItem label="Tidak dipindahkan" items={gagal} />
+      <Sesudah r={r} tutup={() => useRapikan.getState().tutupDialog()} />
       <div className="flex justify-end gap-2">
-        {berhasil.length > 0 ? <Button onClick={() => void useRapikan.getState().urungkan(r.op_id)}>Urungkan</Button> : null}
+        {berhasil.length > 0 ? <Button onClick={() => void urungkan(r.op_id)}>Urungkan</Button> : null}
         <Button kind="primary" onClick={() => useRapikan.getState().tutupDialog()}>Selesai</Button>
       </div>
     </div>
@@ -348,26 +284,20 @@ function Ringkasan({ r, judul }: { r: OpReport; judul: string }) {
 export function MoveDialog({ p }: { p: Pilihan }) {
   const buka = useRapikan((s) => s.dialog !== null);
   const sedang = useRapikan((s) => s.pindah !== null);
-  const mengurungkan = useRapikan((s) => s.mengurungkan);
   const laporan = useRapikan((s) => s.laporan);
-  const hasilUrung = useRapikan((s) => s.hasilUrung);
   const judul = useId();
   const sudahPindah = useRef(false);
-  if (laporan || mengurungkan) sudahPindah.current = true;
-  // Sesudah pindah atau urungkan, tombol pembukanya biasanya mati: fokus ke kata kunci, bukan ke body.
+  if (laporan) sudahPindah.current = true;
+  // Sesudah pindah, tombol pembukanya biasanya mati: fokus ke kata kunci, bukan ke body.
   useEffect(() => {
     if (buka || !sudahPindah.current) return;
     sudahPindah.current = false;
     document.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
   }, [buka]);
   return (
-    <Dialog open={buka} labelledBy={judul} dismissible={!sedang && !mengurungkan} onClose={() => useRapikan.getState().tutupDialog()}>
+    <Dialog open={buka} labelledBy={judul} dismissible={!sedang} onClose={() => useRapikan.getState().tutupDialog()}>
       {sedang ? (
         <Progres judul={judul} />
-      ) : mengurungkan ? (
-        <Mengurungkan judul={judul} />
-      ) : hasilUrung ? (
-        <HasilUrung r={hasilUrung} judul={judul} />
       ) : laporan ? (
         <Ringkasan r={laporan} judul={judul} />
       ) : (

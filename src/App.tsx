@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { AppToolbar } from "./components/AppToolbar";
+import { DialogOperasi } from "./components/DialogOperasi";
 import { Shell } from "./components/Shell";
 import { Sidebar } from "./components/Sidebar";
 import { StatusNotice } from "./components/StatusNotice";
@@ -49,6 +50,7 @@ export default function App({ galeri }: { galeri?: ReactNode }) {
       <Shell toolbar={<AppToolbar />} sidebar={<Sidebar />} notice={<><StatusNotice /><StripPindai /></>}>
         {galeri ?? <Layar screen={screen} />}
       </Shell>
+      <DialogOperasi />
       <ToastHost />
       <EscBatalPindai />
     </>

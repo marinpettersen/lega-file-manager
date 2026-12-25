@@ -9,6 +9,7 @@ import { Num } from "../components/Num";
 import { Preview } from "../components/Preview";
 import { Radio } from "../components/Radio";
 import { BottomBar } from "../components/Shell";
+import { useAksi } from "../lib/actions";
 import { Switch } from "../components/Switch";
 import { TeksPath } from "../components/TeksPath";
 import { Sorot } from "../components/TextContent";
@@ -381,9 +382,10 @@ function Kosong() {
 export function useAlasanPindah(jumlah: number): string | null {
   const berjalan = usePindai((s) => s.berjalan !== null);
   const memuat = usePindai((s) => s.memuatDaftar);
+  const sibuk = useAksi((s) => s.sibuk);
   return useRapikan((s) => {
     if (s.pindah) return "Pemindahan sedang berjalan";
-    if (s.mengurungkan) return "Urungkan sedang berjalan";
+    if (sibuk) return "Operasi lain sedang berjalan";
     if (berjalan) return "Pemindaian sedang berjalan. Tunggu sampai selesai";
     if (s.fasa === "gagal") return "Pencarian gagal. Cari lagi dulu";
     if (s.usang || memuat || s.fasa === "mencari") return "Daftar sedang diperbarui";

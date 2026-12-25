@@ -566,6 +566,69 @@ describe("putaran perbaikan 1", () => {
   };
   const utama = () => within(dialog()).getByRole("button", { name: /^Pindahkan \d/ });
 
+  it("r27_r33_urungkan_dari_toast_lama_selagi_memindahkan_tidak_menutup_dialog_progres", async () => {
+    await siapDialog();
+    await klik(utama());
+    await jeda(60);
+    const lama = useApp.getState().toasts.at(-1)!;
+    await klik(within(dialog()).getByRole("button", { name: "Selesai" }));
+    await jeda(60);
+    const jalan = tunda<OpReport>();
+    tb.timpa.move_items = () => jalan.janji;
+    await klik(pindahkan());
+    await klik(utama());
+    await act(async () => lama.action!.onClick());
+    await jeda(60);
+    expect(tb.dipanggil("undo")).toHaveLength(0);
+    expect(within(dialog()).getByRole("button", { name: "Batalkan" })).toBeInTheDocument();
+    expect(useApp.getState().toasts.at(-1)!.message).toContain("Operasi lain masih berjalan");
+    await act(async () => jalan.selesai(laporan([A.path])));
+    await jeda(60);
+    expect(dialog().textContent).toContain("Pemindahan selesai");
+  });
+
+  it("r35_masalah_urungkan_tampil_di_layar_lain", async () => {
+    tb.timpa.undo = () => laporan([A.path], { skipped: [{ path: B.path, kode: "hilang", pesan: "Item sudah tidak ada." }] });
+    await siapDialog();
+    await klik(utama());
+    await jeda(60);
+    const toast = useApp.getState().toasts.at(-1)!;
+    await klik(within(dialog()).getByRole("button", { name: "Selesai" }));
+    await act(async () => useApp.getState().setScreen("peta"));
+    await act(async () => toast.action!.onClick());
+    await jeda(60);
+    expect(dialog().textContent).toContain("1 item tidak bisa dikembalikan");
+    expect(dialog().textContent).toContain("Item sudah tidak ada.");
+  });
+
+  it("r27_ru5_ringkasan_pindah_tidak_menulis_0_b_untuk_ukuran_yang_tidak_diketahui", async () => {
+    tb.timpa.move_items = () => laporan([A.path], { bytes: 0 });
+    await siapDialog([hit(A.path, { size: 0, unreadable: true })]);
+    await klik(utama());
+    await jeda(60);
+    expect(dialog().textContent).toContain("1 item dipindahkan (Tidak tersedia)");
+    expect(dialog().textContent).not.toContain("0 B");
+  });
+
+  it("r27_sesudah_batal_hitungan_item_tidak_berkedip_penuh", async () => {
+    tb.timpa.move_items = () => tunda<OpReport>().janji;
+    await siapDialog();
+    await klik(utama());
+    await klik(within(dialog()).getByRole("button", { name: "Batalkan" }));
+    await kirim("move://progress", { selesai: 2, total: 2, item_selesai: 2, item_total: 2 });
+    expect(dialog().textContent).not.toContain("2 dari 2 item");
+    expect(dialog().textContent).toContain("Membatalkan");
+  });
+
+  it("r26_baris_item_bukan_yang_ikut_berada_tepat_di_bawah_judul", async () => {
+    const folder = hit("C:\\Contoh\\Zeta Proyek", { is_dir: true });
+    const anak = hit("C:\\Contoh\\Zeta Proyek\\zeta satu.txt");
+    await cari([folder, anak]);
+    await klik(pindahkan());
+    const judul = within(dialog()).getByRole("heading", { level: 2 });
+    expect(judul.nextElementSibling!.textContent).toContain("1 hasil ikut di dalam folder");
+  });
+
   it("r27_progres_pindah_ditulis_dalam_ukuran_persen_dan_jumlah_item", async () => {
     tb.timpa.move_items = () => tunda<OpReport>().janji;
     await siapDialog();

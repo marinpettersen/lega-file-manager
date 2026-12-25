@@ -10,6 +10,7 @@ pub mod state;
 pub mod sistem;
 pub mod skema;
 pub mod terakhir;
+mod urutan;
 
 #[cfg(test)]
 mod tests;

@@ -2,6 +2,19 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 16: putaran perbaikan 2
+- **Apa dan kenapa:**
+  - **Fokus keyboard** (R-U4, R-U7): `outline-none` pada wadah daftar mematikan cincin fokus. Kelas itu dibuang dari daftar dan panel dialog, dan penjaga `ru4_tidak_ada_kelas_yang_mematikan_cincin_fokus` melarangnya. Baris fokus bergaris putus di dalam, pilihan bergaris tepi utuh. Wadah gulir di daftar interaktif tidak lagi menjadi perhentian Tab tambahan.
+  - **Isi tidak terbaca** (R-4, R-U5): folder yang hanya berisi item tak terbaca menyebut "Ukuran tidak tersedia" beserta jumlah dan sebabnya; folder terbaca sebagian yang hasilnya 0 tidak ditulis 0 B. "Tidak tersedia" tidak lagi memakai Plex Mono (R-U2).
+  - **Urut dan buka folder** (R-8, R-10): kepala tabel, folder, dan urutan baru berubah bersama datanya; pilihan disimpan menurut nama, jadi tetap ada setelah urut dua kali cepat.
+  - **Baris belum dimuat** (R-U7): `VirtualList` mengenalnya (kunci `null`): tidak bisa dipilih atau dikenai aksi, dan Ctrl+A atau rentang Shift yang memuatnya ditolak dengan pemberitahuan. Kunci baris Peta Disk adalah path lengkap.
+  - **Kinerja** (R-U7): urutan anak disimpan per pohon, folder, dan kolom (paling banyak 4, dibuang bila pohonnya diganti atau diubah); permintaan halaman paling banyak dua sekaligus dan hanya untuk yang terlihat.
+  - **Lain-lain:** angka ruang kosong dan Recycle Bin utuh di 960x600; breadcrumb tidak lagi tergencet; "Coba lagi" di File Besar menghapus galat lama; setiap folder contoh yang bisa dibuka punya isi.
+- **Pengukuran 100.000 anak** (release; debug di kurung): permintaan pertama ukuran 37 ms (70), nama 48 ms (143); halaman berikutnya 0,3 sampai 0,6 ms (0,5 sampai 0,6). Sebelumnya tiap halaman membayar biaya permintaan pertama. Ulangi dengan `cargo test --release -p lega ukur_100 -- --ignored --nocapture`.
+- **Verifikasi:** `npm test` (192), `npm run build`, `cargo test -p lega-core`, `cargo test -p lega` (124, 1 pengukuran diabaikan), clippy `-D warnings` lulus. Fokus dicek di Edge headless dengan Tab sungguhan, dua tema, pada layar Peta Disk, File Besar, dialog, galeri (checkbox, radio, sakelar, daftar, tabel), dan toast. Aplikasi Tauri nyata tidak dijalankan.
+- **Bukti gagal:** 14 test layar, daftar, dan penjaga gagal sebelum kodenya ada; test Rust gagal kompilasi, lalu mutasi "cache tidak mencocokkan dan tidak membuang pohon lama" tertangkap kedua test urutan.
+- **Checklist UI (R-U8):** *unslop:* tanpa amber, warna literal, atau gradien. *NN/g:* status dan sebab terlihat (memuat baris, ukuran tidak tersedia), pencegahan kesalahan (aksi mati selama item belum diketahui). *Laws of UX:* kesamaan dan kontras (fokus berbeda dari pilihan).
+
 ## 2026-12-25 — Tugas 16: putaran perbaikan 1 (hasil tinjauan)
 - **Apa dan kenapa:**
   - **Pohon yang diganti** (R-6): `list_scans` dan `view_children` membawa `versi`; backend menolak id folder tanpa versi yang cocok (`pohon_berganti`), dan UI membuang petak lama begitu versinya berubah. Sebelumnya pindaian batal yang tetap selesai membuat id lama dikirim ke pohon baru.

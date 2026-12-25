@@ -44,7 +44,7 @@ function isiFolder(root: string, node: number, q: Permintaan): ChildrenView {
   if (!f) throw galat("node_tidak_ada", "Folder ini sudah tidak ada di hasil pindaian.");
   const crumbs: [number, string][] = [];
   for (let n: number | null = node; n !== null; n = FOLDER[n].induk) crumbs.unshift([n, n === 1 ? root : FOLDER[n].nama]);
-  return { root, versi: 1, crumbs, node, unreadable: node === 1 || node === 5 ? 3 : 0, node_unreadable: false, ...susunTampilan(f.anak, q) };
+  return { root, versi: 1, crumbs, node, unreadable: node === 1 || node === 5 ? 3 : node === 52 ? 2 : node === 521 ? 1 : 0, node_unreadable: false, sebab_tak_terbaca: node === 1 || node === 5 || node === 52 || node === 521 ? "Akses ditolak" : null, ...susunTampilan(f.anak, q) };
 }
 
 function laporan(paths: string[], extra: Partial<OpReport> = {}): OpReport {

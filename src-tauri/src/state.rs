@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use lega_core::ops::{OpReport, Target};
 use lega_core::{DupCtl, DupGroup, Journal, Node, NodeId, ProtectCtx, Tree, is_protected};
 
+use crate::urutan::CacheUrutan;
 use crate::drives::{DrivePoller, SumberDrive};
 use crate::error::AppError;
 use crate::events::Pemancar;
@@ -143,6 +144,7 @@ pub struct AppState {
     pub terakhir: Terakhir,
     pub(crate) inner: Mutex<Inner>,
     pub(crate) id_seq: AtomicU64,
+    pub urutan: CacheUrutan,
     /// Naik saat operasi berkas mulai dan selesai: pindaian yang berjalan selama itu ditandai usang.
     pub(crate) epoch: AtomicU64,
     /// Hanya test: perlambat tiap pembacaan hash (ms) agar jeda bisa diuji tanpa balapan.
@@ -287,6 +289,7 @@ impl AppState {
             terakhir,
             inner: Mutex::new(Inner::default()),
             id_seq: AtomicU64::new(0),
+            urutan: CacheUrutan::default(),
             epoch: AtomicU64::new(0),
             #[cfg(test)]
             uji_vertraging_dup_ms: AtomicU64::new(0),
@@ -350,6 +353,7 @@ impl AppState {
         }
         g.tree_gen += 1;
         g.dup.akhir.clear();
+        self.urutan.buang_mati();
     }
 
     /// Pohon terluar saja (bukan di dalam pohon lain), terurut menurut pemasangan. Mengembalikan `(root, pohon)`.
@@ -511,6 +515,7 @@ impl AppState {
         }
         roots_perlu.sort();
         dibuang.sort();
+        self.urutan.buang_mati();
         HasilTerap { perlu: roots_perlu, dibuang }
     }
 

@@ -49,6 +49,11 @@ const anak = (id: number | null, name: string, size: number, o: Partial<Child> =
   share: 0, other_count: 0, link: false, unreadable: false, protected: false, tidak_lengkap: false, alasan: null, indeks: null, ...o,
 });
 
+/** Folder contoh berisi beberapa file (ukuran dalam GB). */
+function folder(nama: string, induk: number, id: number, ...isi: [string, number, Child["category"], boolean?][]): Folder {
+  return { nama, induk, anak: isi.map(([n, gb, category, dilindungi], i) => anak(id * 10 + i, n, Math.round(gb * GB), { is_dir: false, files: 1, category, protected: dilindungi ?? false })) };
+}
+
 export const FOLDER: Record<number, Folder> = {
   1: {
     nama: "",
@@ -82,6 +87,20 @@ export const FOLDER: Record<number, Folder> = {
     ],
   },
   3: { nama: "Aplikasi Portabel", induk: 1, anak: [anak(30, "alat-contoh.exe", 23 * GB, { is_dir: false, files: 1, category: "app" })]},
+  4: folder("Arsip Kampus é 📚", 1, 40, ["skripsi.zip", 11.2, "arsip"], ["jurnal.pdf", 7.4, "doc"]),
+  5: folder("Unduhan Lama", 1, 50, ["pemasang-contoh.exe", 9.1, "app"], ["paket.zip", 5.8, "arsip"]),
+  52: {
+    nama: "Hanya Terkunci",
+    induk: 5,
+    anak: [anak(520, "tertutup", 0, { unreadable: true, alasan: "Akses ditolak", files: 0 }), anak(521, "separuh terbaca", 0, { tidak_lengkap: true, files: 0 })],
+  },
+  521: { nama: "separuh terbaca", induk: 52, anak: [anak(5210, "terkunci", 0, { unreadable: true, alasan: "Akses ditolak", files: 0 })] },
+  6: folder("Video Mentah", 1, 60, ["rekaman-01.mp4", 6.3, "media"], ["rekaman-02.mp4", 3.5, "media"]),
+  7: folder("Foto Liburan", 1, 70, ["album.zip", 3.2, "arsip"], ["panorama.png", 1.9, "media"]),
+  8: folder("Folder dengan nama yang sangat panjang sekali untuk menguji pemotongan di tabel dan petak treemap", 1, 80, ["basis-data.db", 4.2, "kode"]),
+  9: folder("Sistem Contoh", 1, 90, ["inti.sys", 3.4, "lainnya", true]),
+  20: folder("node_modules", 2, 201000, ["paket-contoh.tar", 31, "arsip"]),
+  22: folder("sumber", 2, 221000, ["aset.bin", 7, "lainnya"]),
   10: { nama: "Satu File", induk: 1, anak: [anak(100, "cadangan.bin", Math.round(2.6 * GB), { is_dir: false, files: 1, category: "lainnya" })]},
   11: { nama: "Ribuan File Kecil", induk: 1, anak: Array.from({ length: 4321 }, (_, i) => anak(5000 + i, `potongan-${i + 1}.tmp`, 450 * 1024, { is_dir: false, files: 1, category: "lainnya" })) },
   12: { nama: "Semua Nol", induk: 1, anak: [anak(120, "a.lock", 0, { is_dir: false, files: 1 }), anak(121, "b.lock", 0, { is_dir: false, files: 1 })] },
@@ -143,3 +162,5 @@ export function historySample(): HistoryRow[] {
 }
 
 export const opSample = op;
+
+FOLDER[5].anak.push(anak(52, "Hanya Terkunci", 0, { tidak_lengkap: true, files: 0 }));

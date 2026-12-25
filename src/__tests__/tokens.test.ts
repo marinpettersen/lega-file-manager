@@ -205,6 +205,11 @@ describe("token dan gaya", () => {
     for (const isi of salah) expect(periksaSumber("a.tsx", isi).length, isi).toBeGreaterThan(0);
   });
 
+  // Di Tailwind v4 `outline-none` menyetel --tw-outline-style: none, jadi `focus-visible:outline-2` pun tidak tergambar.
+  it("ru4_tidak_ada_kelas_yang_mematikan_cincin_fokus", () => {
+    expect(Object.entries(kode).filter(([, x]) => /(?<![\w-])(?:[a-z-]+:)*outline-(none|hidden|0)(?![\w-])/.test(x)).map(([f]) => f)).toEqual([]);
+  });
+
   it("ru7_tidak_ada_getKey_sebaris_yang_identitasnya_berubah_tiap_render", () => {
     expect(Object.entries(kode).filter(([, x]) => /getKey=\{\s*(\(|function|[a-z]\s*=>)/.test(x)).map(([f]) => f)).toEqual([]);
   });

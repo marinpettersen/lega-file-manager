@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, File, Folder, FolderOpen, HardDrive, Link2, Play } from "lucide-react";
 import { create } from "zustand";
 import { Button } from "../components/Button";
@@ -26,19 +26,33 @@ import { BilahPilihan, Gembok, useDriveHilang, useSekarang } from "./umum";
 /** Jumlah baris tabel per permintaan. */
 export const HALAMAN = 200;
 
-/** Yang dipilih: baris tabel ke-`indeks`, atau petak "Lainnya". */
-type Pilih = { indeks: number } | "lainnya";
+/**
+ * Yang dipilih: petak "Lainnya", atau baris tabel. `nama` adalah identitasnya (tetap melewati urut, halaman, dan muat
+ * ulang); `indeks` hanya posisinya sekarang. `nama` null = posisi itu dipilih sebelum barisnya dimuat.
+ */
+type Pilih = { indeks: number; nama: string | null } | "lainnya";
+
+const AWAL_PILIH: Pilih = { indeks: 0, nama: null };
+
+interface Permintaan {
+  node: number | null;
+  /** Versi pohon yang memberikan `node`: id dari pohon lain ditolak backend. */
+  versi: number;
+  sort: SortKey;
+  desc: boolean;
+}
 
 interface PetaState {
   root: string | null;
   /** Versi hasil pindaian root itu menurut daftar pindaian. */
   versi: number;
-  /** Folder yang diminta; null = akar pindaian. `data` bisa masih milik folder sebelumnya selagi memuat. */
+  /** Folder, versi pohon, dan urutan milik `data` yang sedang tampil; hanya berubah bersama datanya. */
   node: number | null;
-  /** Versi pohon yang memberikan `node`: id dari pohon lain ditolak backend. */
   nodeVersi: number;
   sort: SortKey;
   desc: boolean;
+  /** Folder atau urutan yang sedang diminta dan belum datang. */
+  minta: Permintaan | null;
   data: ChildrenView | null;
   /** Halaman tabel yang sudah dimuat untuk `data`. */
   hal: Record<number, Child[]>;
@@ -54,7 +68,18 @@ interface PetaState {
 }
 
 let urutanMinta = 0;
+/** Halaman tabel: paling banyak dua permintaan jalan; antrean hanya berisi halaman yang masih terlihat. */
+const MAKS_JALAN = 2;
+let generasi = 0;
+let jalan = 0;
+let antre: number[] = [];
 const diminta = new Set<number>();
+function buangHalaman() {
+  generasi++;
+  jalan = 0;
+  antre = [];
+  diminta.clear();
+}
 /** Pengguna baru saja berpindah folder: fokus harus tetap di tampilan. */
 let pindahFokus: "peta" | "tabel" | null = null;
 
@@ -62,48 +87,85 @@ function baris(s: Pick<PetaState, "data" | "hal">, i: number): Child | undefined
   return s.hal[Math.floor(i / HALAMAN)]?.[i % HALAMAN] ?? s.data?.peta.find((c) => c.indeks === i);
 }
 
-/** Nama baris terpilih, untuk mencarinya lagi setelah diurutkan atau dimuat ulang (menurut nama, bukan id). */
+/** Nama item terpilih, untuk mencarinya lagi setelah diurutkan atau dimuat ulang (menurut nama, bukan id). */
 function namaPilihan(): string | undefined {
   const s = usePeta.getState();
-  return s.pilih === "lainnya" ? undefined : baris(s, s.pilih.indeks)?.name;
+  return s.pilih === "lainnya" ? undefined : (s.pilih.nama ?? baris(s, s.pilih.indeks)?.name);
 }
 
-const permintaan = () => {
-  const { root, node, nodeVersi, sort, desc } = usePeta.getState();
-  return { root: root!, node, ...(node === null ? {} : { versi: nodeVersi }), sort, desc, limit: HALAMAN };
+/** Permintaan yang sedang menunggu, atau tampilan yang sekarang. */
+const diinginkan = (): Permintaan => {
+  const s = usePeta.getState();
+  return s.minta ?? { node: s.node, versi: s.nodeVersi, sort: s.sort, desc: s.desc };
 };
+
+const argumen = (root: string, { node, versi, sort, desc }: Permintaan) => ({ root, node, ...(node === null ? {} : { versi }), sort, desc, limit: HALAMAN });
 
 async function muat(cari?: string) {
   const nomor = ++urutanMinta;
-  diminta.clear();
-  if (usePeta.getState().root === null) return;
-  usePeta.setState({ memuat: true });
+  const { root } = usePeta.getState();
+  if (root === null) return;
+  const q = diinginkan();
+  usePeta.setState({ memuat: true, minta: q });
   try {
-    const q = permintaan();
-    const data = await api.viewChildren({ ...q, ...(cari === undefined ? {} : { pilih: cari }) });
+    const data = await api.viewChildren({ ...argumen(root, q), ...(cari === undefined ? {} : { pilih: cari }) });
     // Hanya jawaban permintaan terakhir yang dipakai.
     if (nomor !== urutanMinta) return;
+    buangHalaman();
     usePeta.setState((s) => ({
       data,
       hal: { [data.offset / HALAMAN]: data.items },
-      pilih: data.pilih !== null ? { indeks: data.pilih } : s.pilih === "lainnya" ? s.pilih : { indeks: 0 },
+      pilih: data.pilih !== null ? { indeks: data.pilih, nama: cari ?? null } : s.pilih === "lainnya" ? s.pilih : AWAL_PILIH,
+      node: q.node,
+      sort: q.sort,
+      desc: q.desc,
       nodeVersi: data.versi,
+      minta: null,
       galat: null,
       memuat: false,
     }));
   } catch (e) {
     if (nomor !== urutanMinta) return;
     const diganti = isErrorKode(e, "pohon_berganti");
-    if (usePeta.getState().node !== null && (diganti || isErrorKode(e, "node_tidak_ada"))) {
-      usePeta.setState({ node: null, pilih: { indeks: 0 }, ...(diganti ? { data: null, hal: {} } : {}) });
+    if (q.node !== null && (diganti || isErrorKode(e, "node_tidak_ada"))) {
+      if (diganti) buangHalaman();
+      usePeta.setState({ node: null, minta: null, pilih: AWAL_PILIH, ...(diganti ? { data: null, hal: {} } : {}) });
       return muat();
     }
-    usePeta.setState({ galat: toAppError(e), memuat: false });
+    usePeta.setState({ galat: toAppError(e), minta: null, memuat: false });
     if (isErrorKode(e, "tidak_ada_pindaian")) void usePindai.getState().muat();
   }
 }
 
-const AWAL = { root: null, versi: 0, node: null, nodeVersi: 0, sort: "size" as SortKey, desc: true, data: null, hal: {}, pilih: { indeks: 0 } as Pilih, galat: null, memuat: false };
+function pompa() {
+  const { data, root, node, nodeVersi, sort, desc } = usePeta.getState();
+  if (!data || root === null) return;
+  const milik = generasi;
+  while (jalan < MAKS_JALAN && antre.length > 0) {
+    const p = antre.shift()!;
+    if (diminta.has(p) || usePeta.getState().hal[p]) continue;
+    diminta.add(p);
+    jalan++;
+    api.viewChildren({ ...argumen(root, { node, versi: nodeVersi, sort, desc }), offset: p * HALAMAN }).then(
+      (r) => {
+        if (milik !== generasi) return;
+        jalan--;
+        if (r.versi !== data.versi) return void muat(namaPilihan());
+        usePeta.setState((s) => ({ hal: { ...s.hal, [p]: r.items } }));
+        pompa();
+      },
+      (e) => {
+        if (milik !== generasi) return;
+        jalan--;
+        diminta.delete(p);
+        usePeta.setState({ galat: toAppError(e) });
+        pompa();
+      },
+    );
+  }
+}
+
+const AWAL = { root: null, versi: 0, node: null, nodeVersi: 0, sort: "size" as SortKey, desc: true, minta: null, data: null, hal: {}, pilih: AWAL_PILIH, galat: null, memuat: false };
 
 const usePeta = create<PetaState>((set, get) => ({
   ...AWAL,
@@ -111,64 +173,49 @@ const usePeta = create<PetaState>((set, get) => ({
     const s = get();
     // Root lain atau pohon yang diganti: petak dan id lama tidak boleh dipakai lagi.
     if (s.root !== root || s.versi !== versi) {
-      set({ root, versi, node: null, pilih: { indeks: 0 }, data: null, hal: {}, galat: null });
+      buangHalaman();
+      set({ root, versi, node: null, minta: null, pilih: AWAL_PILIH, data: null, hal: {}, galat: null });
       void muat();
     } else void muat(namaPilihan());
   },
   buka: (node, nama) => {
-    const s = get();
-    set({ node, nodeVersi: s.data?.versi ?? 0, pilih: { indeks: 0 } });
+    const q = diinginkan();
+    set({ minta: { ...q, node, versi: get().data?.versi ?? 0 } });
     void muat(nama);
   },
   urut: (sort) => {
-    const s = get();
-    const nama = namaPilihan();
-    set({ sort, desc: s.sort === sort ? !s.desc : sort !== "name", pilih: { indeks: 0 } });
-    void muat(nama);
+    const q = diinginkan();
+    set({ minta: { ...q, sort, desc: q.sort === sort ? !q.desc : sort !== "name" } });
+    void muat(namaPilihan());
   },
   setPilih: (pilih) => set({ pilih }),
   // Anak di bawah 0,5% berurutan tepat setelah yang punya petak sendiri bila diurutkan menurut ukuran.
   keKecil: () => {
     const s = get();
     if (!s.data) return;
-    const indeks = s.data.peta.filter((c) => c.id !== null).length;
+    const pilih: Pilih = { indeks: s.data.peta.filter((c) => c.id !== null).length, nama: null };
     pindahFokus = "tabel";
-    if (s.sort === "size" && s.desc) return set({ pilih: { indeks } });
-    set({ sort: "size", desc: true, pilih: { indeks: 0 } });
-    void muat().then(() => set({ pilih: { indeks } }));
+    if (s.sort === "size" && s.desc) return set({ pilih });
+    set({ minta: { ...diinginkan(), sort: "size", desc: true } });
+    void muat().then(() => {
+      if (get().sort === "size" && get().desc && !get().minta) set({ pilih });
+    });
   },
   ambil: (indeks) => {
-    const { data, hal } = get();
-    if (!data || get().memuat) return;
-    const nomor = urutanMinta;
-    for (const p of new Set(indeks.map((i) => Math.floor(i / HALAMAN)))) {
-      if (hal[p] || diminta.has(p)) continue;
-      diminta.add(p);
-      api.viewChildren({ ...permintaan(), offset: p * HALAMAN }).then(
-        (r) => {
-          if (nomor !== urutanMinta) return;
-          if (r.versi !== data.versi) return void muat();
-          set((s) => ({ hal: { ...s.hal, [p]: r.items } }));
-        },
-        (e) => {
-          if (nomor !== urutanMinta) return;
-          diminta.delete(p);
-          set({ galat: toAppError(e) });
-        },
-      );
-    }
+    const { hal } = get();
+    antre = [...new Set(indeks.map((i) => Math.floor(i / HALAMAN)))].filter((p) => !hal[p] && !diminta.has(p));
+    pompa();
   },
 }));
 
 /** Hanya untuk test. */
 export function resetPeta(): void {
   urutanMinta++;
-  diminta.clear();
+  buangHalaman();
   pindahFokus = null;
   usePeta.setState(AWAL);
 }
 
-const kunciIndeks = (i: number) => i;
 // Porsi yang pertama mengalah di jendela sempit, supaya nama dan penandanya tetap terbaca.
 const KOLOM = "minmax(160px,1fr) 88px minmax(0,128px) 96px 96px";
 const JUDUL_KOLOM: { kunci: SortKey; nama: string; kanan?: boolean }[] = [
@@ -258,6 +305,8 @@ function DaftarTidakTerbaca({ root, node, versi, onClose }: { root: string; node
 function Baris({ c, now }: { c: Child; now: number }) {
   const Ikon = c.link ? Link2 : c.is_dir ? Folder : File;
   const takTerbaca = c.unreadable;
+  // Sebagian terbaca dan hasilnya 0: ukuran dan jumlah filenya tidak diketahui, bukan nol.
+  const takDiketahui = takTerbaca || (c.tidak_lengkap && c.size === 0);
   const nama = c.name;
   return (
     <>
@@ -272,10 +321,10 @@ function Baris({ c, now }: { c: Child; now: number }) {
         {c.tidak_lengkap ? <span className="shrink-0 text-meta text-sec">tidak lengkap</span> : null}
       </GridCell>
       <GridCell className="justify-end">
-        {takTerbaca ? <span className="text-meta whitespace-nowrap text-sec">{NA}</span> : <Num className="whitespace-nowrap">{ukuranTeks(c)}</Num>}
+        {takDiketahui ? <span className="text-meta whitespace-nowrap text-sec">{NA}</span> : <Num className="whitespace-nowrap">{ukuranTeks(c)}</Num>}
       </GridCell>
       <GridCell className="gap-2 px-3">
-        {takTerbaca ? null : (
+        {takDiketahui ? null : (
           <>
             <Meter label={`Porsi ${nama}`} value={c.share} tone="ink" />
             <Num className="w-10 shrink-0 text-right text-meta text-sec">{formatPct(c.share)}</Num>
@@ -283,7 +332,7 @@ function Baris({ c, now }: { c: Child; now: number }) {
         )}
       </GridCell>
       <GridCell className="justify-end pr-3">
-        {takTerbaca ? <span className="text-meta whitespace-nowrap text-sec">{NA}</span> : <Num>{countOrNA(c.files)}</Num>}
+        {takDiketahui ? <span className="text-meta whitespace-nowrap text-sec">{NA}</span> : <Num>{countOrNA(c.files)}</Num>}
       </GridCell>
       <GridCell className="text-small text-sec">
         <span className="truncate text-small">{relTimeOrNA(c.mtime, now)}</span>
@@ -303,13 +352,22 @@ function Isi({ data }: { data: ChildrenView }) {
   const tabel = useRef<HTMLDivElement>(null);
 
   const jumlah = data.items_total;
-  const ambilBaris = (i: number) => baris({ data, hal }, i);
+  const petaIndeks = useMemo(() => new Map(data.peta.filter((c) => c.indeks !== null).map((c) => [c.indeks!, c])), [data]);
+  const ambilBaris = useCallback((i: number) => hal[Math.floor(i / HALAMAN)]?.[i % HALAMAN] ?? petaIndeks.get(i), [hal, petaIndeks]);
   const lainnya = data.peta.find((c) => c.id === null) ?? null;
   const indeks = pilih === "lainnya" ? 0 : Math.min(pilih.indeks, Math.max(jumlah - 1, 0));
-  const terpilih = pilih === "lainnya" ? lainnya : (ambilBaris(indeks) ?? null);
+  const diBaris = pilih === "lainnya" ? undefined : ambilBaris(indeks);
+  // Aksi hanya boleh mengenai item yang barisnya diketahui dan masih item yang sama.
+  const terpilih = pilih === "lainnya" ? lainnya : diBaris && (pilih.nama === null || pilih.nama === diBaris.name) ? diBaris : null;
   // Petak yang menyala: milik item itu, atau "Lainnya" bila itemnya digabung.
   const petakPilih = !terpilih ? null : terpilih.id !== null && data.peta.some((c) => c.id === terpilih.id) ? String(terpilih.id) : terpilih.size > 0 ? "lainnya" : null;
   const folder = data.crumbs.reduce((p, [, nama], i) => (i === 0 ? nama : gabungPath(p, nama)), "");
+  // Kunci baris: path lengkap item; null selama barisnya belum dimuat.
+  const kunciBaris = useCallback((i: number) => {
+    const c = ambilBaris(i);
+    return c ? gabungPath(folder, c.name) : null;
+  }, [ambilBaris, folder]);
+  const takTerbaca = data.node_unreadable || (data.total === 0 && data.unreadable > 0);
   const induk = data.crumbs.length > 1 ? data.crumbs[data.crumbs.length - 2][0] : null;
 
   /** Ingat di mana fokus berada supaya sesudah berpindah folder ia tidak hilang. */
@@ -321,11 +379,11 @@ function Isi({ data }: { data: ChildrenView }) {
   const masuk = (c: Child) => bisaDimasuki(c) && c.id !== null && pindah(c.id);
   useShortcut("Backspace", naik, { enabled: induk !== null });
 
-  const pilihIndeks = useCallback((i: number) => setPilih({ indeks: i }), [setPilih]);
+  const pilihIndeks = (i: number) => setPilih({ indeks: i, nama: ambilBaris(i)?.name ?? null });
   const pilihPetak = (kunci: string) => {
     if (kunci === "lainnya") return setPilih("lainnya");
     const c = data.peta.find((x) => kunciAnak(x) === kunci);
-    if (c && c.indeks !== null) pilihIndeks(c.indeks);
+    if (c && c.indeks !== null) setPilih({ indeks: c.indeks, nama: c.name });
   };
   const muatHalaman = useCallback((i: number[]) => ambil(i), [ambil, data]);
 
@@ -363,7 +421,7 @@ function Isi({ data }: { data: ChildrenView }) {
       ) : null}
       {hilang ? <p role="status" className="shrink-0 rounded-card border border-line bg-raised px-4 py-2 text-small text-text">Drive {hilang} tidak terhubung. Angka di bawah berasal dari pindaian sebelumnya.</p> : null}
       <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
-        <nav aria-label="Lokasi folder" className="flex min-w-0 flex-1 items-center gap-1">
+        <nav aria-label="Lokasi folder" className="flex min-w-60 flex-1 items-center gap-1">
           {remah.map((r, i) =>
             r === null ? (
               <span key="lompat" className="flex items-center gap-1 text-body text-sec"><ChevronRight aria-hidden="true" size={14} />…</span>
@@ -389,7 +447,7 @@ function Isi({ data }: { data: ChildrenView }) {
           </select>
         ) : null}
         <p className="text-small text-sec">
-          <Num className="text-text">{ukuranTeks({ size: data.total, unreadable: data.node_unreadable, tidak_lengkap: data.unreadable > 0 })}</Num> di folder ini
+          <Num className="text-text">{ukuranTeks({ size: data.total, unreadable: takTerbaca, tidak_lengkap: data.unreadable > 0 })}</Num> di folder ini
           {info ? `, dipindai ${formatLalu(info.waktu, now)}` : null}
         </p>
         {data.unreadable > 0 ? (
@@ -411,7 +469,11 @@ function Isi({ data }: { data: ChildrenView }) {
             {adaPeta ? (
               <Treemap items={data.peta} selected={pilih === "lainnya" ? "lainnya" : petakPilih} onSelect={pilihPetak} onOpen={masuk} onLainnya={keKecil} />
             ) : (
-              <p className="flex h-full items-center justify-center rounded-card border border-line bg-card px-4 text-center text-body text-sec">Semua item di folder ini berukuran 0 B, jadi tidak ada petak yang bisa digambar.</p>
+              <p className="flex h-full items-center justify-center rounded-card border border-line bg-card px-4 text-center text-body text-sec">
+                {data.unreadable > 0
+                  ? `Ukuran tidak tersedia: ${formatCount(data.unreadable)} item di folder ini tidak bisa dibaca${data.sebab_tak_terbaca ? ` (${data.sebab_tak_terbaca})` : ""}. Tidak ada petak yang bisa digambar.`
+                  : "Semua item di folder ini berukuran 0 B, jadi tidak ada petak yang bisa digambar."}
+              </p>
             )}
           </div>
           <ul aria-label="Arti warna" className="flex shrink-0 flex-wrap gap-x-4 gap-y-1">
@@ -429,9 +491,11 @@ function Isi({ data }: { data: ChildrenView }) {
               tandaiTepi
               columns={KOLOM}
               count={jumlah}
-              getKey={kunciIndeks}
-              activeKey={indeks}
-              onActiveKeyChange={(k) => pilihIndeks(Number(k))}
+              getKey={kunciBaris}
+              activeKey={diBaris ? gabungPath(folder, diBaris.name) : undefined}
+              activeIndex={indeks}
+              onActiveKeyChange={(_, i) => pilihIndeks(i)}
+              onActivePending={pilihIndeks}
               onActivate={(i) => {
                 const c = ambilBaris(i);
                 if (c) masuk(c);
@@ -457,7 +521,9 @@ function Isi({ data }: { data: ChildrenView }) {
         </>
       )}
 
-      {terpilih ? (
+      {!terpilih && pilih !== "lainnya" && jumlah > 0 ? (
+        <BilahPilihan nama={null} ukuran="" path={null} terlindungi={false} />
+      ) : terpilih ? (
         <BilahPilihan
           nama={terpilih.name}
           ukuran={`${ukuranTeks(terpilih)}${terpilih.tidak_lengkap ? " (tidak lengkap)" : ""}`}

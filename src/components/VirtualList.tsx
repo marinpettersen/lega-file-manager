@@ -21,7 +21,15 @@ export interface VirtualListProps {
    * jadi tetap menunjuk item yang sama setelah daftar diurutkan atau disaring. Bungkus dengan `useCallback` terhadap
    * datanya: identitasnya berubah tepat saat daftar berubah, dan pemangkasan pilihan hanya berjalan saat itu.
    */
-  getKey: (index: number) => Kunci;
+  getKey: (index: number) => Kunci | null;
+  /**
+   * `getKey` mengembalikan `null` untuk baris yang belum dimuat (placeholder). Baris itu tidak bisa dipilih atau
+   * diaktifkan lewat Enter/klik dua kali; posisinya tetap bisa dituju (`onActivePending`), dan begitu dimuat
+   * `onActiveKeyChange` melaporkannya. Ctrl+A atau rentang Shift yang melewatinya ditolak dengan pemberitahuan.
+   */
+  onActivePending?: (index: number) => void;
+  /** Posisi baris aktif bila `activeKey` belum ada karena barisnya belum dimuat. */
+  activeIndex?: number;
   /** Nama daftar untuk pembaca layar. */
   label: string;
   /**
@@ -74,6 +82,8 @@ export function VirtualList({
   activeKey,
   onActiveKeyChange,
   onActivate,
+  onActivePending,
+  activeIndex,
   multiselectable,
   selected,
   onSelectedChange,
@@ -92,6 +102,11 @@ export function VirtualList({
   const [terpilihSendiri, setTerpilihSendiri] = useState<ReadonlySet<Kunci>>(new Set());
   const jangkar = useRef<Kunci | undefined>(undefined);
   const indeksTerakhir = useRef(0);
+  /** Posisi yang dituju tetapi barisnya belum dimuat. */
+  const tunggu = useRef<number | null>(null);
+  // Posisi tanpa kunci pun harus memicu render: baris aktifnya pindah.
+  const [, setPosisi] = useState(0);
+  const [pesan, setPesan] = useState<string | null>(null);
   const grid = role === "grid";
   const interaktif = role !== "list";
   const adaJudul = grid && header !== undefined;
@@ -106,7 +121,10 @@ export function VirtualList({
     return () => {
       if (!m) {
         m = new Map();
-        for (let i = 0; i < count; i++) m.set(getKey(i), i);
+        for (let i = 0; i < count; i++) {
+          const k = getKey(i);
+          if (k !== null) m.set(k, i);
+        }
       }
       return m;
     };
@@ -120,7 +138,7 @@ export function VirtualList({
 
   const adaIndeks = cariIndeks(kunciAktif);
   // Baris aktif yang hilang jatuh ke tetangga pada posisi lama; efek di bawah melaporkannya.
-  const aktif = adaIndeks >= 0 ? adaIndeks : Math.min(Math.max(indeksTerakhir.current, 0), Math.max(count - 1, 0));
+  const aktif = adaIndeks >= 0 ? adaIndeks : Math.min(Math.max(activeIndex ?? indeksTerakhir.current, 0), Math.max(count - 1, 0));
   indeksTerakhir.current = aktif;
 
   const v = useVirtualizer({
@@ -141,16 +159,33 @@ export function VirtualList({
     setTerpilihSendiri(baru);
     onSelectedChange?.(baru);
   }
-  function setAktifKunci(i: number) {
+  function setAktifKunci(i: number): Kunci | null {
     const k = getKey(i);
-    setAktifSendiri(k);
-    onActiveKeyChange?.(k, i);
+    indeksTerakhir.current = i;
+    tunggu.current = k === null ? i : null;
+    setAktifSendiri(k ?? undefined);
+    setPosisi(i);
+    if (k === null) onActivePending?.(i);
+    else onActiveKeyChange?.(k, i);
     return k;
   }
-  const kunciRentang = (a: number, b: number) => {
+  /** Kunci semua baris di rentang; `null` bila ada yang belum dimuat (pilihan tidak boleh mengaku memuatnya). */
+  function kunciRentang(a: number, b: number, penolakan: string): Set<Kunci> | null {
     const s = new Set<Kunci>();
-    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) s.add(getKey(i));
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) {
+      const k = getKey(i);
+      if (k === null) {
+        setPesan(penolakan);
+        return null;
+      }
+      s.add(k);
+    }
+    setPesan(null);
     return s;
+  }
+  const pilihRentang = (a: number, b: number) => {
+    const s = kunciRentang(a, b, "Rentang itu memuat baris yang belum dimuat, jadi tidak dipilih.");
+    if (s) ubahPilihan(s);
   };
   const indeksJangkar = () => {
     const i = cariIndeks(jangkar.current);
@@ -161,13 +196,19 @@ export function VirtualList({
   useEffect(() => {
     if (terpilih.size > 0) {
       const ada = new Set<Kunci>();
-      for (let i = 0; i < count; i++) ada.add(getKey(i));
+      for (let i = 0; i < count; i++) {
+        const k = getKey(i);
+        if (k !== null) ada.add(k);
+      }
       const baru = new Set<Kunci>();
       terpilih.forEach((k) => ada.has(k) && baru.add(k));
       if (baru.size !== terpilih.size) ubahPilihan(baru);
     }
     if (jangkar.current !== undefined && cariIndeks(jangkar.current) < 0) jangkar.current = undefined;
-    if (count > 0 && kunciAktif !== undefined && cariIndeks(kunciAktif) < 0) setAktifKunci(aktif);
+    const t = tunggu.current;
+    if (t !== null) {
+      if (t < count && getKey(t) !== null) setAktifKunci(t);
+    } else if (count > 0 && kunciAktif !== undefined && cariIndeks(kunciAktif) < 0) setAktifKunci(aktif);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [count, getKey]);
 
@@ -175,9 +216,11 @@ export function VirtualList({
     if (count === 0) return;
     const baru = Math.min(Math.max(i, 0), count - 1);
     const k = setAktifKunci(baru);
-    indeksTerakhir.current = baru;
-    if (multiselectable && opsi.perluas) ubahPilihan(kunciRentang(indeksJangkar(), baru));
-    else jangkar.current = k;
+    if (multiselectable && opsi.perluas) pilihRentang(indeksJangkar(), baru);
+    else if (k !== null) {
+      jangkar.current = k;
+      setPesan(null);
+    }
     gulirKeBaris(baru);
   }
 
@@ -210,9 +253,8 @@ export function VirtualList({
     if (e.ctrlKey) {
       if (e.key.toLowerCase() === "a" && multiselectable && !dalamKontrol) {
         e.preventDefault();
-        const semua = new Set<Kunci>();
-        for (let i = 0; i < count; i++) semua.add(getKey(i));
-        ubahPilihan(semua);
+        const semua = kunciRentang(0, count - 1, "Sebagian baris belum dimuat, jadi Ctrl+A tidak memilih apa pun.");
+        if (semua && count > 0) ubahPilihan(semua);
       }
       return;
     }
@@ -230,6 +272,7 @@ export function VirtualList({
     if (e.key === " " && multiselectable && count > 0) {
       e.preventDefault();
       const k = getKey(aktif);
+      if (k === null) return;
       const s = new Set(terpilih);
       if (s.has(k)) s.delete(k);
       else s.add(k);
@@ -237,7 +280,8 @@ export function VirtualList({
       ubahPilihan(s);
     } else if (e.key === "Enter" && count > 0 && onActivate) {
       e.preventDefault();
-      onActivate(aktif, getKey(aktif));
+      const k = getKey(aktif);
+      if (k !== null) onActivate(aktif, k);
     }
   }
 
@@ -245,10 +289,10 @@ export function VirtualList({
     if (!interaktif) return;
     const dariKontrol = (e.target as HTMLElement).closest(KONTROL) !== null;
     const k = setAktifKunci(i);
-    indeksTerakhir.current = i;
-    if (dariKontrol) return; // kotak centang dan tombol mengurus dirinya sendiri; pilihan baris tidak berubah
+    if (k === null || dariKontrol) return; // kotak centang dan tombol mengurus dirinya sendiri; pilihan baris tidak berubah
     if (!multiselectable) return;
-    if (e.shiftKey) ubahPilihan(kunciRentang(indeksJangkar(), i));
+    setPesan(null);
+    if (e.shiftKey) pilihRentang(indeksJangkar(), i);
     else if (e.ctrlKey || e.metaKey) {
       const s = new Set(terpilih);
       if (s.has(k)) s.delete(k);
@@ -275,9 +319,10 @@ export function VirtualList({
       aria-activedescendant={interaktif && count > 0 ? idBaris(aktif) : undefined}
       tabIndex={interaktif ? 0 : undefined}
       onKeyDown={onKeyDown}
-      className={cx("group flex h-full flex-col overflow-hidden rounded-card outline-none focus-visible:outline-2 focus-visible:outline-accent", className)}
+      className={cx("group flex h-full flex-col overflow-hidden rounded-card focus-visible:outline-2 focus-visible:outline-accent", className)}
     >
-      <div ref={induk} data-gulir role={grid ? "rowgroup" : undefined} className="relative min-h-0 flex-1 overflow-auto">
+      {/* Di daftar interaktif fokus ada di wadah; tanpa -1 browser menambah perhentian Tab pada wadah gulir. */}
+      <div ref={induk} data-gulir tabIndex={interaktif ? -1 : undefined} role={grid ? "rowgroup" : undefined} className="relative min-h-0 flex-1 overflow-auto">
         {adaJudul ? (
           // Di dalam wadah gulir dan lengket: lebarnya otomatis sama dengan baris, termasuk saat ada bilah gulir.
           <div role="row" aria-rowindex={1} style={{ ...gayaKolom }} className="sticky top-0 z-10 h-10 items-center border-b border-line bg-card px-4 text-small text-sec">
@@ -285,7 +330,10 @@ export function VirtualList({
           </div>
         ) : null}
         <div style={{ height: v.getTotalSize(), position: "relative" }}>
-          {v.getVirtualItems().map((item) => (
+          {v.getVirtualItems().map((item) => {
+            const kunci = getKey(item.index);
+            const dipilih = multiselectable ? kunci !== null && terpilih.has(kunci) : item.index === aktif;
+            return (
             <div
               key={item.key}
               id={idBaris(item.index)}
@@ -293,22 +341,26 @@ export function VirtualList({
               aria-posinset={grid ? undefined : item.index + 1}
               aria-setsize={grid ? undefined : count}
               aria-rowindex={grid ? item.index + barisPertama : undefined}
-              aria-selected={interaktif ? (multiselectable ? terpilih.has(getKey(item.index)) : item.index === aktif) : undefined}
+              aria-selected={interaktif ? dipilih : undefined}
               onClick={interaktif ? (e) => onKlikBaris(e, item.index) : undefined}
-              onDoubleClick={interaktif && onActivate ? () => onActivate(item.index, getKey(item.index)) : undefined}
+              onDoubleClick={interaktif && onActivate && kunci !== null ? () => onActivate(item.index, kunci) : undefined}
               style={{ ...gayaKolom, position: "absolute", top: 0, left: 0, width: "100%", height: rowHeight, transform: `translateY(${item.start - margin}px)` }}
               className={cx(
                 interaktif && "items-center px-4",
-                interaktif && (multiselectable ? terpilih.has(getKey(item.index)) : item.index === aktif) && "bg-raised",
-                tandaiTepi && item.index === aktif && "outline-2 -outline-offset-2 outline-text",
-                interaktif && item.index === aktif && "group-focus-visible:ring-2 group-focus-visible:ring-inset group-focus-visible:ring-accent",
+                interaktif && dipilih && "bg-raised",
+                // Pilihan memakai border, fokus memakai garis putus di dalamnya: keduanya terlihat sekaligus.
+                tandaiTepi && "border-2",
+                tandaiTepi && (item.index === aktif ? "border-text" : "border-transparent"),
+                interaktif && item.index === aktif && "group-focus-visible:outline-2 group-focus-visible:-outline-offset-6 group-focus-visible:outline-text group-focus-visible:outline-dashed",
               )}
             >
               {renderRow(item.index)}
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
+      {pesan ? <p role="status" className="shrink-0 border-t border-line bg-card px-4 py-1 text-meta text-text">{pesan}</p> : null}
     </div>
   );
 }
@@ -319,14 +371,14 @@ export function VirtualList({
  * sebarkan hasilnya ke `VirtualList`, dan pakai `selected` untuk hitungan serta aksi. `count` adalah jumlah baris yang
  * sudah dimuat, bukan total di server.
  */
-export function usePilihan(count: number, getKey: (index: number) => Kunci) {
+export function usePilihan(count: number, getKey: (index: number) => Kunci | null) {
   const [mentah, setMentah] = useState<ReadonlySet<Kunci>>(new Set());
   const selected = useMemo(() => {
     if (mentah.size === 0) return mentah;
     const ada = new Set<Kunci>();
     for (let i = 0; i < count; i++) {
       const k = getKey(i);
-      if (mentah.has(k)) ada.add(k);
+      if (k !== null && mentah.has(k)) ada.add(k);
     }
     return ada.size === mentah.size ? mentah : ada;
   }, [mentah, count, getKey]);

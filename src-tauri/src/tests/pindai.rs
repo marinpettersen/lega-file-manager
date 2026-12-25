@@ -220,3 +220,70 @@ fn r4_r2_folder_tidak_terbaca_dan_tautan_tetap_terlihat_dengan_penandanya() {
     let id = item("tautan").id;
     assert_eq!(lihat(&env.st, "R:\\data", id, "size", true).unwrap_err().kode, "node_tidak_ada");
 }
+
+#[test]
+fn ru7_urutan_folder_dihitung_sekali_per_versi_folder_dan_kolom() {
+    let env = Lingkungan::baru();
+    let nama: Vec<String> = (0..500).map(|i| format!("f{i:03}")).collect();
+    let daftar: Vec<(&str, u64)> = nama.iter().map(|n| (n.as_str(), 5u64)).collect();
+    env.st.pasang_pohon(pohon_sintetis("Q:\\data", &daftar));
+    let hal = |sort: &str, offset| c::view_children(&env.st, "Q:\\data", None, None, sort, false, offset, None, None).unwrap();
+    hal("name", 0);
+    hal("name", 200);
+    hal("name", 400);
+    assert_eq!(env.st.urutan.dihitung(), 1, "halaman berikutnya tidak mengurutkan ulang");
+    for s in ["size", "files", "mtime", "name"] {
+        hal(s, 0);
+    }
+    assert_eq!(env.st.urutan.dihitung(), 4);
+    for d in [false, true] {
+        for s in ["size", "files", "mtime", "name"] {
+            c::view_children(&env.st, "Q:\\data", None, None, s, d, 0, None, None).unwrap();
+        }
+    }
+    assert!(env.st.urutan.jumlah() <= 4, "cache dibatasi");
+    // Pohon diganti: urutan lama ikut dibuang.
+    env.st.pasang_pohon(pohon_sintetis("Q:\\data", &[("baru", 1)]));
+    assert_eq!(env.st.urutan.jumlah(), 0);
+    assert_eq!(hal("name", 0).items[0].name, "baru");
+}
+
+#[test]
+fn ru7_urutan_tersimpan_tidak_dipakai_sesudah_isi_pohon_berubah() {
+    let env = Lingkungan::baru();
+    env.st.pasang_pohon(pohon_sintetis("Q:\\data", &[("a.txt", 5), ("b.txt", 6)]));
+    let lihat_semua = || lihat(&env.st, "Q:\\data", None, "name", false).unwrap();
+    assert_eq!(lihat_semua().items.len(), 2);
+    c::delete_items(&env.st, &["Q:\\data\\a.txt".to_string()]).unwrap();
+    let v = lihat_semua();
+    assert_eq!((v.items.len(), v.items[0].name.as_str(), v.peta.len()), (1, "b.txt", 1));
+}
+
+#[test]
+fn r4_view_children_menyertakan_sebab_bila_ada_yang_tidak_terbaca() {
+    let env = Lingkungan::baru();
+    let mut t = pohon_sintetis("R:\\data", &[("x.txt", 0)]);
+    assert!(t.unreadable.is_empty());
+    env.st.pasang_pohon(t.clone());
+    assert_eq!(lihat(&env.st, "R:\\data", None, "size", true).unwrap().sebab_tak_terbaca, None);
+    t.unreadable = vec![Unreadable { path: "R:\\data\\kunci".into(), reason: "Sedang dipakai".into() }];
+    env.st.pasang_pohon(t);
+    assert_eq!(lihat(&env.st, "R:\\data", None, "size", true).unwrap().sebab_tak_terbaca.as_deref(), Some("Sedang dipakai"));
+}
+
+/// Pengukuran, bukan pemeriksaan: `cargo test -p lega ukur_100 -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn ru7_ukur_100_ribu_anak() {
+    let env = Lingkungan::baru();
+    let nama: Vec<String> = (0..100_000).map(|i| format!("berkas-{:06}.tmp", (i * 7919) % 100_000)).collect();
+    let daftar: Vec<(&str, u64)> = nama.iter().enumerate().map(|(i, n)| (n.as_str(), (i % 977) as u64 + 1)).collect();
+    env.st.pasang_pohon(pohon_sintetis("Q:\\besar", &daftar));
+    for sort in ["size", "name"] {
+        for offset in [0usize, 200, 99_800] {
+            let t = std::time::Instant::now();
+            let v = c::view_children(&env.st, "Q:\\besar", None, None, sort, false, offset, None, None).unwrap();
+            println!("{sort} offset {offset}: {:?} ({} baris)", t.elapsed(), v.items.len());
+        }
+    }
+}

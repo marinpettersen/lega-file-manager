@@ -31,6 +31,7 @@ export type Child = {
 export type SortKey = "size" | "name" | "files" | "mtime";
 export type ChildrenView = {
   root: string; crumbs: [number, string][]; node: number; total: number; unreadable: number; node_unreadable: boolean;
+  sebab_tak_terbaca: string | null;
   /** `node` hanya berlaku bersama versi ini. */
   versi: number;
   /** Petak treemap: anak >= 0,5% menurut ukuran, lalu "Lainnya". */

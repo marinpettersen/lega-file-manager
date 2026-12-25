@@ -13,7 +13,7 @@ export const bisaDimasuki = (c: Child): boolean => c.is_dir && c.id !== null && 
 
 /** Ukuran untuk ditampilkan (R-4): tidak diketahui bukan 0 B, dan yang terbaca sebagian ditandai "≥". */
 export const ukuranTeks = (c: Pick<Child, "size" | "unreadable" | "tidak_lengkap">): string =>
-  c.unreadable ? NA : `${c.tidak_lengkap ? "≥ " : ""}${formatBytes(c.size)}`;
+  c.unreadable || (c.tidak_lengkap && c.size === 0) ? NA : `${c.tidak_lengkap ? "≥ " : ""}${formatBytes(c.size)}`;
 
 /** Mengapa sebuah item tidak bisa dibuka, atau apa yang dilakukan "Lainnya". null bila tidak perlu penjelasan. */
 export function penjelasan(c: Child): string | null {

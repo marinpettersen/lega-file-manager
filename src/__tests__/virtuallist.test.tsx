@@ -383,3 +383,66 @@ describe("usePilihan", () => {
     expect(aksi.at(-1)).toEqual([]);
   });
 });
+
+describe("VirtualList: baris yang belum dimuat", () => {
+  function Sebagian({ muat = 3, onPilih, onAktif, onTunggu, onBuka }: { muat?: number; onPilih?: (s: ReadonlySet<Kunci>) => void; onAktif?: (k: Kunci) => void; onTunggu?: (i: number) => void; onBuka?: () => void }) {
+    const getKey = useCallback((i: number) => (i < muat ? `k${i}` : null), [muat]);
+    const [pilih, setPilih] = useState<ReadonlySet<Kunci>>(new Set());
+    return (
+      <VirtualList
+        label="Sebagian"
+        count={10}
+        getKey={getKey}
+        multiselectable
+        selected={pilih}
+        onSelectedChange={(s) => (setPilih(s), onPilih?.(s))}
+        onActiveKeyChange={onAktif}
+        onActivePending={onTunggu}
+        onActivate={onBuka}
+        renderRow={(i) => <span>{i < muat ? `Baris ${i}` : "Memuat"}</span>}
+      />
+    );
+  }
+
+  it("ru7_placeholder_tidak_bisa_dipilih_atau_diaktifkan", () => {
+    const [onPilih, onAktif, onTunggu, onBuka] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+    const r = render(<Sebagian {...{ onPilih, onAktif, onTunggu, onBuka }} />);
+    const lb = screen.getByRole("listbox");
+    fireEvent.keyDown(lb, { key: "End" });
+    expect(onTunggu).toHaveBeenLastCalledWith(9);
+    expect(onAktif).not.toHaveBeenCalled();
+    fireEvent.keyDown(lb, { key: " " });
+    fireEvent.keyDown(lb, { key: "Enter" });
+    fireEvent.click(screen.getAllByRole("option")[5]);
+    fireEvent.doubleClick(screen.getAllByRole("option")[5]);
+    expect(onPilih).not.toHaveBeenCalled();
+    expect(onBuka).not.toHaveBeenCalled();
+    for (const o of screen.getAllByRole("option").slice(3)) expect(o).toHaveAttribute("aria-selected", "false");
+    // Sesudah barisnya dimuat, posisi yang ditunggu dilaporkan.
+    fireEvent.keyDown(lb, { key: "End" });
+    r.rerender(<Sebagian {...{ onPilih, onAktif, onTunggu, onBuka }} muat={10} />);
+    expect(onAktif).toHaveBeenLastCalledWith("k9", 9);
+  });
+
+  it("ru7_ctrl_a_dan_rentang_yang_memuat_placeholder_ditolak_terang_terangan", () => {
+    const onPilih = vi.fn();
+    render(<Sebagian onPilih={onPilih} />);
+    const lb = screen.getByRole("listbox");
+    fireEvent.keyDown(lb, { key: "a", ctrlKey: true });
+    expect(onPilih).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("belum dimuat");
+    fireEvent.keyDown(lb, { key: "End", shiftKey: true });
+    expect(onPilih).not.toHaveBeenCalled();
+    fireEvent.keyDown(lb, { key: "Home" });
+    fireEvent.keyDown(lb, { key: "ArrowDown", shiftKey: true });
+    expect([...onPilih.mock.lastCall![0]]).toEqual(["k0", "k1"]);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("ru4_baris_fokus_bergaris_putus_dan_daftar_tidak_mematikan_outline", () => {
+    render(<Sebagian />);
+    const lb = screen.getByRole("listbox");
+    expect(lb).not.toHaveClass("outline-none");
+    expect(screen.getAllByRole("option")[0]).toHaveClass("group-focus-visible:outline-dashed", "group-focus-visible:outline-2", "group-focus-visible:outline-text");
+  });
+});

@@ -140,7 +140,7 @@ function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dism
           aria-describedby={describedBy}
           tabIndex={-1}
           onKeyDown={onKeyDown}
-          className={cx("max-h-full w-full max-w-[480px] overflow-auto rounded-dialog border border-line bg-card p-6 shadow-pop outline-none", className)}
+          className={cx("max-h-full w-full max-w-[480px] overflow-auto rounded-dialog border border-line bg-card p-6 shadow-pop", className)}
         >
           {children}
         </div>

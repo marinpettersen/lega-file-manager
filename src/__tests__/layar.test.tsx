@@ -11,7 +11,7 @@ import { formatLalu } from "../lib/format";
 import { useApp } from "../lib/store";
 import { auditKontras, rasio, tokenHex } from "../test/contrast";
 import { susunTampilan, type Permintaan } from "../dev/tampilan";
-import { bigFilesSample } from "../dev/data";
+import { bigFilesSample, FOLDER } from "../dev/data";
 import type { BigFile, Child, ChildrenView, DriveDto, OpReport, ScanInfo } from "../lib/types";
 import { DRIVE_MATI, DRIVE_MEMERIKSA, DRIVE_SIAP, DRIVE_TANPA_RECYCLE } from "../test/fixtures";
 
@@ -43,7 +43,7 @@ function tampilan(root: string, node: number | null | undefined, items?: Child[]
   const crumbs: [number, string][] = [];
   for (let n: number | undefined = id; n !== undefined; n = INDUK[n]) crumbs.unshift([n, n === 1 ? root : NAMA[n]]);
   const isi = items ?? ISI[id] ?? [];
-  return { root, versi, crumbs, node: id, unreadable: id === 1 ? 3 : 0, node_unreadable: false, ...susunTampilan(isi, { sort: "size", desc: true, ...q }) };
+  return { root, versi, crumbs, node: id, unreadable: id === 1 ? 3 : 0, node_unreadable: false, sebab_tak_terbaca: id === 1 ? "Akses ditolak" : null, ...susunTampilan(isi, { sort: "size", desc: true, ...q }) };
 }
 const jawab = (a: Record<string, unknown>, items?: Child[], versi = 1) => tampilan(String(a.root), a.node as number | null, items, a as unknown as Permintaan, versi);
 
@@ -151,8 +151,8 @@ describe("Peta Disk", () => {
   it("r8_petak_dan_baris_terpilih_bergaris_tepi_tebal", async () => {
     await buka();
     expect(petak(/^Proyek Aurora,/)).toHaveClass("border-2", "border-text");
-    expect(baris("Proyek Aurora")).toHaveClass("outline-2", "outline-text");
-    expect(baris("Sistem Contoh")).not.toHaveClass("outline-2");
+    expect(baris("Proyek Aurora")).toHaveClass("border-2", "border-text", "group-focus-visible:outline-dashed", "group-focus-visible:outline-text", "group-focus-visible:-outline-offset-6");
+    expect(baris("Sistem Contoh")).not.toHaveClass("border-text", "group-focus-visible:outline-dashed");
   });
 
   it("r8_keyboard_panah_memilih_petak_enter_masuk_dan_fokus_ikut", async () => {
@@ -243,7 +243,7 @@ describe("Peta Disk", () => {
     fireEvent.click(petak(/^Foto 📷 Zéta,/));
     expect(await screen.findByText("Folder ini kosong.")).toBeInTheDocument();
     expect(screen.queryByRole("grid")).toBeNull();
-    timpa.view_children = () => tampilan("C:\\", 1, [anak({ id: 30, name: "kosong-a", size: 0, share: 0 }), anak({ id: 31, name: "kosong-b", size: 0, share: 0 })]);
+    timpa.view_children = () => ({ ...tampilan("C:\\", 1, [anak({ id: 30, name: "kosong-a", size: 0, share: 0 }), anak({ id: 31, name: "kosong-b", size: 0, share: 0 })]), unreadable: 0 });
     fireEvent.click(within(remah()).getByRole("button", { name: "C:\\" }));
     expect(await screen.findByText(/berukuran 0 B/)).toBeInTheDocument();
     expect(baris("kosong-a")).toBeInTheDocument();
@@ -454,6 +454,113 @@ describe("Peta Disk", () => {
     expect(appCss).toMatch(/@layer base \{\s*:focus-visible/);
   });
 
+  it("r4_ru5_folder_berisi_hanya_yang_tak_terbaca_tidak_disebut_0_b", async () => {
+    await buka();
+    const isi = [anak({ id: 50, name: "tertutup", size: 0, files: 0, unreadable: true, alasan: "Akses ditolak" }), anak({ id: 51, name: "separuh", size: 0, files: 0, tidak_lengkap: true })];
+    timpa.view_children = () => ({ ...tampilan("C:\\", 3, isi), unreadable: 2, sebab_tak_terbaca: "Akses ditolak" });
+    fireEvent.click(petak(/^Proyek Aurora,/));
+    expect(await screen.findByText(/Ukuran tidak tersedia/)).toHaveTextContent("2 item di folder ini tidak bisa dibaca (Akses ditolak)");
+    expect(screen.queryByText(/berukuran 0 B/)).toBeNull();
+    const main = () => screen.getByRole("main");
+    expect(main().textContent).not.toMatch(/(^|[^\d,])0 B/);
+    const sel = within(baris("separuh")).getAllByRole("gridcell");
+    for (const i of [1, 3]) expect(sel[i]).toHaveTextContent("Tidak tersedia");
+    // Teks biasa, bukan Plex Mono (R-U2): mono membuatnya meluber ke kolom sebelah.
+    expect(main().querySelector(".font-mono")?.textContent ?? "").not.toContain("Tidak tersedia");
+    for (const m of main().querySelectorAll(".font-mono")) expect(m.textContent).not.toContain("Tidak tersedia");
+    expect(screen.getByText(/di folder ini,/)).toHaveTextContent("Tidak tersedia");
+  });
+
+  const DATAR = Array.from({ length: 1000 }, (_, i) => anak({ id: 1000 + i, name: `f${String(i).padStart(4, "0")}`, is_dir: false, size: (1000 - i) * 1024, files: 1 }));
+  const kepala = (n: string) => within(tabel()).getByRole("button", { name: n });
+  const diurut = (n: string) => within(tabel()).getByRole("columnheader", { name: n }).getAttribute("aria-sort");
+
+  it("r10_urutan_yang_gagal_tidak_mengubah_kepala_tabel_dan_halaman_tetap_dari_urutan_lama", async () => {
+    timpa.view_children = (a) => {
+      if (a.sort === "name") throw { kode: "gagal", pesan: "Tidak bisa diurutkan." };
+      return jawab(a, DATAR);
+    };
+    await buka();
+    fireEvent.click(kepala("Nama"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Tidak bisa diurutkan.");
+    expect(diurut("Ukuran")).toBe("descending");
+    expect(diurut("Nama")).toBeNull();
+    fireEvent.keyDown(tabel(), { key: "End" });
+    await waitFor(() => expect(baris("f0999")).toBeDefined());
+    expect(dipanggil("view_children").at(-1)).toMatchObject({ sort: "size", desc: true, offset: 800 });
+  });
+
+  it("r8_folder_yang_gagal_dibuka_tidak_memindahkan_halaman_tabel", async () => {
+    await buka();
+    timpa.view_children = (a) => {
+      if (a.node === 2) throw { kode: "gagal", pesan: "Tidak bisa dibuka." };
+      return jawab(a);
+    };
+    fireEvent.click(petak(/^Proyek Aurora,/));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Tidak bisa dibuka.");
+    fireEvent.click(kepala("Nama"));
+    await waitFor(() => expect(diurut("Nama")).toBe("ascending"));
+    expect(dipanggil("view_children").at(-1)).toMatchObject({ node: null, sort: "name" });
+  });
+
+  it("r10_dua_kali_urut_cepat_dan_baris_yang_halamannya_belum_dimuat_tetap_terpilih", async () => {
+    timpa.view_children = (a) => jawab(a, DATAR);
+    await buka();
+    fireEvent.click(baris("f0003"));
+    const tunggu: { a: Record<string, unknown>; t: ReturnType<typeof tunda<ChildrenView>> }[] = [];
+    timpa.view_children = (a) => {
+      const t = tunda<ChildrenView>();
+      tunggu.push({ a, t });
+      return t.janji;
+    };
+    fireEvent.click(kepala("Nama"));
+    fireEvent.click(kepala("Nama"));
+    expect(tunggu.map((x) => [x.a.sort, x.a.desc, x.a.pilih])).toEqual([["name", false, "f0003"], ["name", true, "f0003"]]);
+    timpa.view_children = (a) => jawab(a, DATAR);
+    await act(async () => tunggu[1].t.selesai(jawab(tunggu[1].a, DATAR)));
+    expect(diurut("Nama")).toBe("descending");
+    expect(baris("f0003")).toHaveAttribute("aria-selected", "true");
+    expect(bawah()).toHaveTextContent("f0003 dipilih");
+  });
+
+  it("ru7_baris_yang_belum_dimuat_tidak_bisa_jadi_sasaran_aksi", async () => {
+    timpa.view_children = (a) => jawab(a, DATAR);
+    await buka();
+    const halaman = tunda<ChildrenView>();
+    let permintaan!: Record<string, unknown>;
+    timpa.view_children = (a) => ((permintaan = a), halaman.janji);
+    fireEvent.keyDown(tabel(), { key: "End" });
+    expect(bawah()).toHaveTextContent("Memuat baris");
+    expect(bawah()).not.toHaveTextContent("f0000");
+    expect(within(bawah()).getByRole("button", { name: /Buka di Explorer/ })).toBeDisabled();
+    fireEvent.keyDown(tabel(), { key: "Enter" });
+    await act(async () => halaman.selesai(jawab(permintaan, DATAR)));
+    expect(bawah()).toHaveTextContent("f0999 dipilih");
+  });
+
+  it("ru7_permintaan_halaman_paling_banyak_dua_sekaligus_dan_yang_tak_terlihat_dilewati", async () => {
+    const banyak = Array.from({ length: 100_000 }, (_, i) => anak({ id: 1000 + i, name: `f${String(i).padStart(6, "0")}`, is_dir: false, size: 4096, files: 1 }));
+    timpa.view_children = (a) => jawab(a, banyak);
+    await buka();
+    const tunggu: { a: Record<string, unknown>; t: ReturnType<typeof tunda<ChildrenView>> }[] = [];
+    timpa.view_children = (a) => {
+      const t = tunda<ChildrenView>();
+      tunggu.push({ a, t });
+      return t.janji;
+    };
+    const gulir = tabel().querySelector<HTMLElement>("[data-gulir]")!;
+    for (const i of [1000, 2000, 3000, 4000, 5000]) {
+      gulir.scrollTop = i * 40;
+      fireEvent.scroll(gulir);
+    }
+    expect(tunggu.length).toBeLessThanOrEqual(2);
+    for (let i = 0; i < tunggu.length && i < 8; i++) await act(async () => tunggu[i].t.selesai(jawab(tunggu[i].a, banyak)));
+    const diminta = tunggu.map((x) => x.a.offset as number);
+    expect(diminta.length).toBeLessThanOrEqual(4);
+    expect(diminta).toContain(5000);
+    expect(diminta).not.toContain(3000);
+  });
+
   it("ru1_ac22_peta_disk_terbaca_di_dua_tema", async () => {
     await buka();
     expect(document.querySelector(".bg-cat-app")).not.toBeNull();
@@ -652,6 +759,23 @@ describe("File Besar", () => {
     expect(screen.queryByText("rekaman.mp4")).toBeNull();
   });
 
+  it("r11_coba_lagi_menghapus_galat_lama_dan_menunjukkan_sedang_memuat", async () => {
+    await bukaBesar();
+    timpa.top_files = () => {
+      throw { kode: "gagal", pesan: "Tidak bisa menyaring." };
+    };
+    fireEvent.click(tombol("Video"));
+    await screen.findByRole("alert");
+    timpa.top_files = () => tunda<unknown>().janji;
+    fireEvent.click(tombol("Coba lagi"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Memuat…")).toBeInTheDocument();
+  });
+
+  it("r9_data_contoh_setiap_folder_yang_bisa_dibuka_punya_isi", () => {
+    for (const f of Object.values(FOLDER)) for (const c of f.anak) if (c.is_dir && !c.link && !c.unreadable) expect(FOLDER[c.id!], c.name).toBeDefined();
+  });
+
   it("r11_data_contoh_jenisnya_sesuai_ekstensi", () => {
     const jenis: Record<string, string> = { mp4: "video", zip: "arsip", iso: "imagedisk", exe: "installer", jpg: "gambar", docx: "dokumen", xlsx: "dokumen", txt: "teks", mp3: "audio", bin: "lainnya" };
     for (const f of bigFilesSample(200)) expect(f.kind).toBe(jenis[f.path.split(".").at(-1)!]);
@@ -678,6 +802,16 @@ describe("sisi kiri", () => {
       if (tinggi) Object.defineProperty(HTMLElement.prototype, "scrollHeight", tinggi);
       else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
     }
+  });
+
+  it("r1_angka_ruang_kosong_dan_recycle_bin_tidak_dipotong_atau_dipecah", async () => {
+    await buka();
+    const kartu = screen.getByRole("group", { name: /C:/ });
+    expect(within(kartu).getByText(/kosong dari/).closest(".whitespace-nowrap")).not.toBeNull();
+    const rb = within(kartu).getByText(/Recycle Bin|Bin/, { selector: "p" });
+    expect(rb.textContent).toMatch(/^Recycle Bin 2,3 GB/);
+    expect(rb.className).not.toMatch(/truncate|sr-only/);
+    expect(rb.parentElement!.className).toContain("pendek:flex-wrap");
   });
 });
 

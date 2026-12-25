@@ -89,6 +89,8 @@ pub struct ChildrenViewDto {
     /// Jumlah path tidak terbaca di bawah folder ini (R-4).
     pub unreadable: u32,
     pub node_unreadable: bool,
+    /// Sebab salah satu yang tidak terbaca di folder ini atau di bawahnya, mis. "Akses ditolak".
+    pub sebab_tak_terbaca: Option<String>,
     /// Petak treemap: anak >= 0,5% menurut ukuran, lalu "Lainnya"; item 0 B tidak disertakan (R-7).
     pub peta: Vec<ChildDto>,
     /// Satu halaman tabel berisi semua anak (R-10), mulai dari `offset`.

@@ -189,9 +189,13 @@ pub fn view_children(st: &St, root: &str, node: Option<u32>, versi: Option<u64>,
     }
     crumbs.reverse();
     let kunci_node = jalur::kunci(&tree.path_of(id));
-    let tidak_terbaca = tree.unreadable.iter().filter(|u| di_bawah_atau_sama(&jalur::kunci(&u.path), &kunci_node)).count() as u32;
+    let mut di_sini = tree.unreadable.iter().filter(|u| di_bawah_atau_sama(&jalur::kunci(&u.path), &kunci_node));
+    let pertama = di_sini.next();
+    let sebab_tak_terbaca = pertama.map(|u| u.reason.clone());
+    let tidak_terbaca = pertama.map_or(0, |_| 1 + di_sini.count() as u32);
 
-    let urut = tree.anak_terurut(id, kunci_urut, desc);
+    let tersimpan = st.urutan.ambil(&tree, id, kunci_urut, desc);
+    let urut = &tersimpan.anak;
     let items_total = urut.len();
     let limit = limit.unwrap_or(HALAMAN_ANAK).clamp(1, MAKS_ITEM_TAMPILAN);
     let pilih = pilih.and_then(|n| urut.iter().position(|&c| &*tree.node(c).name == n));
@@ -227,13 +231,12 @@ pub fn view_children(st: &St, root: &str, node: Option<u32>, versi: Option<u64>,
 
     let items = urut.iter().enumerate().skip(offset).take(limit).map(|(i, &c)| baris(c, i)).collect();
     // Treemap selalu menurut ukuran; jumlah petaknya terbatas (tiap anak yang tidak digabung >= 0,5%).
-    let posisi: std::collections::HashMap<lega_core::NodeId, usize> = urut.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-    let peta = tree
-        .view_children(id, SortKey::Size, true)
-        .into_iter()
-        .filter(|v| v.size > 0)
-        .map(|v| match v.id {
-            Some(c) => ChildDto { other_count: v.other_count, ..baris(c, posisi[&c]) },
+    let peta = tersimpan
+        .peta
+        .iter()
+        .cloned()
+        .map(|(v, posisi)| match v.id {
+            Some(c) => ChildDto { other_count: v.other_count, ..baris(c, posisi.expect("petak beranak punya posisi")) },
             None => ChildDto {
                 id: None,
                 name: v.name,
@@ -262,6 +265,7 @@ pub fn view_children(st: &St, root: &str, node: Option<u32>, versi: Option<u64>,
         total,
         unreadable: tidak_terbaca,
         node_unreadable: tidak_terbaca_sama_sekali(&tree, id),
+        sebab_tak_terbaca,
         peta,
         items,
         offset,

@@ -73,11 +73,11 @@ export function FileBesar() {
     if (!ada) return;
     let lepas = false; // jawaban saringan lama dibuang
     setMemuat(true);
+    setGalat(null);
     api.topFiles({ min_size: min, kind: jenis, limit: 500 }).then(
       (r) => {
         if (lepas) return;
         setHasil(r);
-        setGalat(null);
         setMemuat(false);
       },
       (e) => {

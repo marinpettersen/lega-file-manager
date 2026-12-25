@@ -51,7 +51,7 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
         {siap ? (
           <>
             <Meter label={`Ruang terpakai ${judul}`} value={used} tone={hampirPenuh ? "strong" : "ink"} className="mt-2 pendek:hidden" />
-            <span className="mt-1 flex items-baseline gap-1 text-meta text-sec pendek:mt-0 pendek:pl-7">
+            <span className="mt-1 flex items-baseline gap-1 text-meta whitespace-nowrap text-sec pendek:mt-0 pendek:pl-7">
               <Num>{bebas.free}</Num>
               <span>kosong dari</span>
               <Num>{bebas.total}</Num>
@@ -65,13 +65,13 @@ function KartuDrive({ drive, dipilih, onPilih, onKosongkan }: { drive: DriveDto;
         )}
       </button>
       {recycle ? (
-        <div className="px-3 pb-2 text-meta text-sec pendek:flex pendek:items-center pendek:justify-between pendek:gap-2 pendek:pb-0 pendek:pl-10">
+        <div className="px-3 pb-2 text-meta text-sec pendek:flex pendek:flex-wrap pendek:items-center pendek:justify-between pendek:gap-x-2 pendek:pb-0 pendek:pl-10">
           {recycle.jenis === "ada" && !recycle.kosong ? (
-            <p className="pendek:truncate">
-              <span className="pendek:sr-only">Recycle </span>Bin <Num>{recycle.ukuran}</Num><span className="pendek:hidden"> · <Num>{formatCount(recycle.items)}</Num> item</span>
+            <p>
+              Recycle Bin <Num>{recycle.ukuran}</Num><span className="pendek:hidden"> · <Num>{formatCount(recycle.items)}</Num> item</span>
             </p>
           ) : (
-            <p className="pendek:truncate" title={recycle.jenis === "mati" ? "Windows diatur menghapus langsung, jadi Lega tidak menghapus ke drive ini." : undefined}>{recycleText(drive)}</p>
+            <p title={recycle.jenis === "mati" ? "Windows diatur menghapus langsung, jadi Lega tidak menghapus ke drive ini." : undefined}>{recycleText(drive)}</p>
           )}
           {recycle.jenis === "ada" && !recycle.kosong ? (
             // Aksi hapus: teks netral (merah gagal AA di kartu terpilih) dengan ikon sampah merah; tidak pernah merah penuh.

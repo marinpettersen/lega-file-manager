@@ -199,7 +199,9 @@ export function installMock(): void {
   const layar = params.get("layar");
   if (layar === "besar" || layar === "duplikat") useApp.getState().setScreen(layar);
   const cara = params.get("duplikat");
-  if (cara) {
+  // Seperti halaman yang dimuat ulang: pekerjaan sudah ada di backend, layar menyambungnya sendiri.
+  if (cara === "muatulang") duplikat.mulai();
+  else if (cara) {
     // Sesudah daftar pindaian ada, seperti pengguna menekan "Cari duplikat".
     const lepas = usePindai.subscribe((p) => {
       if (!p.scans?.length) return;

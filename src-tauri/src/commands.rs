@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use lega_core::archive::TGZ_LIMIT_BAWAAN;
 use lega_core::dupes::MIN_SIZE_BAWAAN;
@@ -431,6 +431,8 @@ fn jalankan_dupes(st: &St, id: u64, pohon: &[(String, Arc<Tree>)], min: u64, ctl
     let refs: Vec<&Tree> = pohon.iter().map(|(_, t)| &**t).collect();
     let gerbang = GerbangProgres::standar();
     let em = st.em.clone();
+    // Progres terakhir sering tertahan gerbang, jadi jumlah yang dilewati dicatat di sini dan ikut di `done`.
+    let dilewati = AtomicU64::new(0);
     let hasil = catch_unwind(AssertUnwindSafe(|| {
         find_duplicates(
             &refs,
@@ -438,6 +440,7 @@ fn jalankan_dupes(st: &St, id: u64, pohon: &[(String, Arc<Tree>)], min: u64, ctl
             &st.protect,
             ctl,
             &|p| {
+                dilewati.store(p.skipped, Ordering::Relaxed);
                 if gerbang.boleh() {
                     let mut v = serde_json::to_value(p).unwrap_or_else(|_| json!({}));
                     v["id"] = json!(id);
@@ -492,7 +495,8 @@ fn jalankan_dupes(st: &St, id: u64, pohon: &[(String, Arc<Tree>)], min: u64, ctl
         }
         r
     };
-    em.emit(DUPES_DONE, json!({ "id": id, "ok": ok, "dibatalkan": dibatalkan, "basi": basi, "groups": jumlah, "pesan": pesan }));
+    let skipped = ok.then(|| dilewati.load(Ordering::Relaxed));
+    em.emit(DUPES_DONE, json!({ "id": id, "ok": ok, "dibatalkan": dibatalkan, "basi": basi, "groups": jumlah, "skipped": skipped, "pesan": pesan }));
 }
 
 pub fn pause_dupes(st: &St, paused: bool) -> bool {
@@ -518,17 +522,19 @@ pub fn cancel_dupes(st: &St) -> bool {
 /// Halaman grup duplikat, terurut penghematan terbesar (R-16). Selagi pencarian berjalan, yang tampil hanya grup
 /// yang sudah pasti (R-15) dan urutannya bisa berubah.
 pub fn dup_groups(st: &St, offset: usize, limit: usize) -> DupPageDto {
-    let (mut grup, berjalan) = {
+    let (mut grup, pekerjaan) = {
         let g = st.kunci();
-        let berjalan = g.dup.job.is_some();
-        (if berjalan { g.dup.mengalir.clone() } else { g.dup.akhir.clone() }, berjalan)
+        let pekerjaan = g.dup.job.as_ref().map(|j| (j.id, j.ctl.paused.load(Ordering::SeqCst)));
+        (if pekerjaan.is_some() { g.dup.mengalir.clone() } else { g.dup.akhir.clone() }, pekerjaan)
     };
     grup.sort_by(|a, b| b.savings.cmp(&a.savings).then(b.size.cmp(&a.size)).then_with(|| a.files.first().map(|f| &f.path).cmp(&b.files.first().map(|f| &f.path))));
     let limit = limit.clamp(1, GRUP_MAKS);
     DupPageDto {
         total: grup.len(),
         total_savings: grup.iter().map(|g| g.savings).sum(),
-        berjalan,
+        berjalan: pekerjaan.is_some(),
+        id: pekerjaan.map(|(id, _)| id),
+        dijeda: pekerjaan.is_some_and(|(_, d)| d),
         groups: grup.iter().skip(offset).take(limit).map(|g| dto_grup(st, g)).collect(),
     }
 }

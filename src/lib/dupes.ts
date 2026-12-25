@@ -45,6 +45,10 @@ export interface DupState {
   tandai: ReadonlySet<string>;
   /** Salinan yang dipilih pengguna untuk disimpan; tanpa entri berarti saran Terlama. */
   simpan: ReadonlyMap<string, string>;
+  /** Aturan yang dipilih lewat chip; dilepas begitu salinan dipilih sendiri. */
+  aturan: ReadonlyMap<string, AturanSimpan>;
+  /** File yang dilewati menurut `done`; `null` = tidak diketahui. */
+  dilewati: number | null;
   pesan: string | null;
   /** Daftar grup sedang dibaca ulang dari backend: belum boleh menjadi dasar penghapusan. */
   menyelaraskan: boolean;
@@ -61,6 +65,8 @@ export interface DupState {
   lewati: () => void;
   tahanUrutan: (ya: boolean) => void;
   selaraskan: () => Promise<void>;
+  /** Mengikuti lagi pencarian yang masih berjalan di backend (halaman dimuat ulang). */
+  sambung: () => void;
 }
 
 /** Salinan yang akan disimpan di grup ini: pilihan pengguna, atau saran Terlama. */
@@ -81,6 +87,8 @@ const KOSONG = {
   buka: null,
   tandai: new Set<string>(),
   simpan: new Map<string, string>(),
+  aturan: new Map<string, AturanSimpan>(),
+  dilewati: null,
   pesan: null,
   menyelaraskan: false,
   galatSelaras: null,
@@ -94,7 +102,7 @@ let nomorSelaras = 0;
 /** Perintah mulai, jeda, dan batal dijalankan berurutan, sehingga batal tidak pernah mendahului mulai yang dibatalkannya. */
 let antre: Promise<unknown> = Promise.resolve();
 /** Hasil pindaian yang dipakai pencarian: root ke versinya. Berubah berarti hasil duplikat usang. */
-let jejak = new Map<string, number>();
+let jejak: Map<string, number> | null = null;
 /** Grup yang sudah dinyatakan hilang oleh backend; event lamanya tidak boleh menghidupkannya lagi. */
 let dibuang = new Set<string>();
 let tertunda: DupGroup[] = [];
@@ -165,7 +173,7 @@ const pelacak = createJobTracker<Kejadian>((e) => {
     pewaktu ??= setTimeout(tanamTertunda, JEDA_GABUNG_MS);
   } else if (e.ok) {
     tanamTertunda();
-    useDup.setState({ fasa: "selesai", jeda: false });
+    useDup.setState({ fasa: "selesai", jeda: false, dilewati: e.skipped ?? null });
     void useDup.getState().selaraskan();
   } else {
     akhiri(e.basi ? "basi" : e.dibatalkan ? "dibatalkan" : "gagal", e.pesan);
@@ -195,6 +203,7 @@ function terapkan(groups: DupGroup[], dikenal: ReadonlySet<string>) {
     const grup = new Map(groups.map((g) => [g.id, g]));
     const tandai = new Set(s.tandai);
     const simpan = new Map(s.simpan);
+    const aturan = new Map(s.aturan);
     let dilepas = 0;
     for (const [id, lama] of s.grup) {
       const baru = grup.get(id);
@@ -206,8 +215,12 @@ function terapkan(groups: DupGroup[], dikenal: ReadonlySet<string>) {
         dibuang.add(id);
         tandai.delete(id);
         simpan.delete(id);
+        aturan.delete(id);
         continue;
       }
+      const dipilih = aturan.get(id);
+      // Aturan yang kini menunjuk salinan lain tidak boleh tetap menyala.
+      if (dipilih && baru.keep[dipilih] !== simpan.get(id)) aturan.delete(id);
       const pilih = simpan.get(id);
       if (pilih !== undefined && !masihAda(pilih, lama, baru)) {
         simpan.delete(id);
@@ -222,6 +235,7 @@ function terapkan(groups: DupGroup[], dikenal: ReadonlySet<string>) {
       baru: s.ditahan ? s.baru + tambahan.length : 0,
       tandai,
       simpan,
+      aturan,
       buka: s.buka !== null && grup.has(s.buka) ? s.buka : null,
       dilepas: s.dilepas + dilepas,
       menyelaraskan: false,
@@ -238,7 +252,7 @@ export const useDup = create<DupState>((set, get) => ({
     const tiket = ++generasi;
     buangTertunda();
     dibuang = new Set();
-    jejak = new Map((usePindai.getState().scans ?? []).map((s) => [s.root, s.versi]));
+    jejak = potret(usePindai.getState().scans);
     set({ ...KOSONG, fasa: "berjalan" });
     pelacak.begin(antrekan(() => mulaiDiBackend(tiket))).catch((e) => {
       if (tiket === generasi) akhiri("gagal", toAppError(e).pesan);
@@ -281,13 +295,19 @@ export const useDup = create<DupState>((set, get) => ({
 
   pilihSalinan: (id, path) => {
     if (!get().grup.has(id)) return;
-    set((s) => ({ simpan: new Map(s.simpan).set(id, path) }));
+    set((s) => {
+      const aturan = new Map(s.aturan);
+      aturan.delete(id);
+      return { simpan: new Map(s.simpan).set(id, path), aturan };
+    });
     get().setTanda(id, true);
   },
 
   pilihAturan: (id, aturan) => {
     const g = get().grup.get(id);
-    if (g) get().pilihSalinan(id, g.keep[aturan]);
+    if (!g) return;
+    get().pilihSalinan(id, g.keep[aturan]);
+    set((s) => ({ aturan: new Map(s.aturan).set(id, aturan) }));
   },
 
   lewati: () => {
@@ -327,18 +347,58 @@ export const useDup = create<DupState>((set, get) => ({
     }
     terapkan(groups, dikenal);
   },
+
+  sambung: () => {
+    if (get().fasa !== "awal") return;
+    const tiket = generasi;
+    const pertama = api.dupGroups({ offset: 0, limit: 200 });
+    // `begin` dipanggil sebelum jawaban datang: event yang tiba lebih dulu ditahan, bukan hilang.
+    pelacak
+      .begin(
+        pertama.then((hal) => {
+          if (tiket !== generasi || !hal.berjalan || hal.id == null) throw new Error("tidak ada");
+          jejak = potret(usePindai.getState().scans);
+          set({ ...KOSONG, fasa: "berjalan", jeda: hal.dijeda });
+          tertunda.push(...hal.groups);
+          tanamTertunda();
+          return { id: hal.id };
+        }),
+      )
+      .then(async () => {
+        let offset = (await pertama).groups.length;
+        for (let total = (await pertama).total; offset < total; ) {
+          const hal = await api.dupGroups({ offset, limit: 200 });
+          if (tiket !== generasi || get().fasa !== "berjalan" || hal.groups.length === 0) return;
+          tertunda.push(...hal.groups);
+          tanamTertunda();
+          offset += hal.groups.length;
+          total = hal.total;
+        }
+      })
+      // Tidak ada yang berjalan, atau status tidak terbaca: layar tetap menawarkan pencarian baru.
+      .catch(() => {});
+  },
 }));
 
+const potret = (scans: ScanInfo[] | null) => (scans ? new Map(scans.map((s) => [s.root, s.versi])) : null);
+
 /** Pindaian baru atau pindai ulang membuang hasil duplikat di backend. Yang hilang saja cukup dibaca ulang. */
-const berubah = (scans: ScanInfo[]) => scans.some((s) => jejak.get(s.root) !== s.versi);
+const berubah = (scans: ScanInfo[]) => {
+  // Disambung sebelum daftar pindaian terbaca: daftar pertama menjadi acuan.
+  if (jejak === null) {
+    jejak = potret(scans);
+    return false;
+  }
+  return scans.some((s) => jejak!.get(s.root) !== s.versi);
+};
 
 /** Nilai untuk `delete_duplicates` (Tugas 18), tepat pada setiap saat. `null` = tidak ada yang boleh dihapus sekarang. */
 export function pilihanHapus(
   d: DupState = useDup.getState(),
-  p: { scans: ScanInfo[] | null; memuatDaftar: boolean } = usePindai.getState(),
+  p: { scans: ScanInfo[] | null; memuatDaftar: boolean; galatDaftar?: unknown } = usePindai.getState(),
 ): PilihanHapus | null {
   if (!masihMencari(d) || d.menyelaraskan || d.galatSelaras !== null || d.tandai.size === 0) return null;
-  if (p.memuatDaftar || !p.scans || p.scans.some((s) => s.perlu_pindai_ulang)) return null;
+  if (p.memuatDaftar || p.galatDaftar || !p.scans || p.scans.some((s) => s.perlu_pindai_ulang)) return null;
   const hasil: PilihanHapus = { pilihan: [], berkas: 0, bytes: 0, paths: [] };
   for (const id of d.tandai) {
     const g = d.grup.get(id);
@@ -356,7 +416,8 @@ export function usePilihanHapus(): PilihanHapus | null {
   const d = useDup();
   const scans = usePindai((s) => s.scans);
   const memuatDaftar = usePindai((s) => s.memuatDaftar);
-  return useMemo(() => pilihanHapus(d, { scans, memuatDaftar }), [d.fasa, d.menyelaraskan, d.galatSelaras, d.tandai, d.grup, d.simpan, scans, memuatDaftar]);
+  const galatDaftar = usePindai((s) => s.galatDaftar);
+  return useMemo(() => pilihanHapus(d, { scans, memuatDaftar, galatDaftar }), [d.fasa, d.menyelaraskan, d.galatSelaras, d.tandai, d.grup, d.simpan, scans, memuatDaftar, galatDaftar]);
 }
 
 /** Mengikuti event pencarian dan perubahan hasil pindaian. Mengembalikan pelepas. */
@@ -377,6 +438,7 @@ export function startDupSync(): () => void {
       }
     }),
   ];
+  useDup.getState().sambung();
   return () => lepas.forEach((f) => f());
 }
 
@@ -387,7 +449,7 @@ export function resetDup(): void {
   pelacak.reset();
   buangTertunda();
   antre = Promise.resolve();
-  jejak = new Map();
+  jejak = null;
   dibuang = new Set();
   useDup.setState({ ...KOSONG, fasa: "awal" });
 }

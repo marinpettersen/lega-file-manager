@@ -185,22 +185,22 @@ describe("keadaan pencarian", () => {
     expect(screen.getByRole("alert").textContent).toContain("tidak bisa dimulai");
   });
 
-  it("r15_file_dilewati_ditampilkan_dan_tidak_pernah_ditulis_nol_bila_tak_diketahui", async () => {
+  it("r15_ru5_file_dilewati_memakai_angka_dari_done_dan_tidak_pernah_menebak_nol", async () => {
     await tampil();
     const id = await mulaiDengan(A);
-    await progres(id, { skipped: 0, fraction: 0.4 });
-    tb.berjalan = false;
-    await selesai(id);
-    // Progres terakhir tidak pernah datang (dibatasi 100 ms): jumlahnya tidak diketahui, bukan 0.
-    expect(screen.getByTestId("dilewati").textContent).toBe("File yang tidak bisa dibaca: Tidak tersedia");
-    await klik(tombol("Cari lagi"));
-    await klik(screen.queryByRole("button", { name: "Buang dan cari lagi" }) ?? document.body);
-    await jeda(0);
-    await progres(tb.nomor, { skipped: 3, fraction: 0.5 });
+    await progres(id, { skipped: 3, fraction: 0.5 });
     expect(screen.getByTestId("dilewati").textContent).toContain("Sedikitnya 3 file");
-    await progres(tb.nomor, { skipped: 7, fraction: 1 });
-    await selesai(tb.nomor);
+    tb.berjalan = false;
+    await selesai(id, { skipped: 7 });
     expect(screen.getByTestId("dilewati").textContent).toBe("7 file tidak bisa dibaca dan dilewati");
+    await klik(tombol("Cari lagi"));
+    await jeda(0);
+    await selesai(tb.nomor, { skipped: 0 });
+    expect(screen.queryByTestId("dilewati")).toBeNull();
+    await klik(tombol("Cari lagi"));
+    await jeda(0);
+    await selesai(tb.nomor, { skipped: null });
+    expect(screen.getByTestId("dilewati").textContent).toBe("File yang tidak bisa dibaca: Tidak tersedia");
   });
 
   it("r13_pindaian_ulang_membuat_hasil_basi_dan_mengosongkan_tandaan", async () => {
@@ -447,6 +447,7 @@ describe("pilihan", () => {
     await klik(tombol("Cari duplikat"));
     await jeda(0);
     tb.server = banyak;
+    tb.panggilan = []; // pembacaan saat aplikasi dibuka tidak dihitung
     await selesai(tb.nomor); // tidak ada event grup yang sampai: ambil dari backend
     expect(tb.dipanggil("dup_groups").map((a) => a.offset)).toEqual([0, 200, 400]);
     expect(useDup.getState().urutan).toHaveLength(450);
@@ -499,7 +500,7 @@ describe("pilihan", () => {
     expect(centang("alfa.txt")).toBeChecked();
     for (const c of within(daftar()).getAllByRole("checkbox")) expect(c).toHaveAttribute("tabindex", "-1");
     radio(A.files[0].path).focus();
-    await act(async () => void fireEvent.keyDown(radio(A.files[0].path), { key: "ArrowDown" }));
+    await act(async () => void fireEvent.keyDown(radio(A.files[0].path), { key: "ArrowRight" }));
     expect(radio(A.files[1].path)).toBeChecked();
     expect(document.activeElement).toBe(radio(A.files[1].path));
     expect(pilihanHapus()?.pilihan).toEqual([{ group: "alfa", keep: A.files[1].path }]);
@@ -624,6 +625,260 @@ describe("panel", () => {
     expect(auditKontras()).toEqual([]);
   });
 
+});
+
+describe("putaran perbaikan 1", () => {
+  const kepala = () => screen.getByTestId("kepala-hasil");
+  const kisi = () => screen.getByTestId("daftar-grup").parentElement!;
+  const sesudahKisi = (el: Element) => expect(kisi().compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  /** Satu-satunya yang di atas daftar adalah judul layar dan kepala berketinggian tetap. */
+  const tetap = () => {
+    expect(kepala()).toHaveClass("h-20", "shrink-0");
+    expect(kepala().nextElementSibling).toBe(kisi());
+  };
+
+  it("ru7_tinggi_di_atas_daftar_sama_di_semua_keadaan_dan_pemberitahuan_ada_di_bawahnya", async () => {
+    await tampil();
+    const id = await mulaiDengan(A, B);
+    tetap();
+    await klik(tombol("Jeda"));
+    tetap();
+    await klik(tombol("Lanjutkan"));
+    tb.berjalan = false;
+    await selesai(id, { skipped: 4 });
+    tetap();
+    expect(kepala().contains(screen.getByTestId("dilewati"))).toBe(true);
+    expect(kepala().contains(tombol("Cari lagi"))).toBe(true);
+
+    await klik(centang("alfa.txt"));
+    tb.server = [{ ...A, files: A.files.slice(1), files_total: 2, keep: { terlama: A.files[1].path, terbaru: A.files[2].path, path_terpendek: A.files[1].path } }, B];
+    await act(async () => usePindai.setState((x) => ({ revisi: x.revisi + 1 })));
+    await jeda();
+    tetap();
+    sesudahKisi(screen.getByText(/salinan yang dipilih untuk disimpan sudah tidak ada/i));
+
+    await act(async () => usePindai.setState({ scans: tb.scans.map((x) => ({ ...x, perlu_pindai_ulang: true })) }));
+    tetap();
+    sesudahKisi(screen.getByText(/mungkin usang/));
+
+    tb.timpa.dup_groups = () => {
+      throw { kode: "gagal", pesan: "Daftar grup tidak terbaca." };
+    };
+    await act(async () => usePindai.setState((x) => ({ revisi: x.revisi + 1 })));
+    await jeda(0);
+    tetap();
+    sesudahKisi(screen.getByText(/gagal dibaca ulang/));
+  });
+
+  it("r17_satu_daerah_gulir_di_panel_dan_tiap_salinan_punya_tombol_buka", async () => {
+    const foto = grup("wisuda", 4, 8 * MB, "jpg");
+    await tampil();
+    await selesaiDengan(foto);
+    await bukaGrup("wisuda.jpg");
+    const grupRadio = screen.getByRole("radiogroup");
+    expect(within(grupRadio).getAllByRole("radio")).toHaveLength(4);
+    expect(panel()).toHaveClass("overflow-auto");
+    for (let el = grupRadio.parentElement; el && el !== panel(); el = el.parentElement) expect(el.className).not.toContain("overflow-auto");
+    for (const f of foto.files) {
+      expect(tombol(`Buka ${f.path}`)).toHaveAttribute("title", "Buka");
+      expect(tombol(`Buka di Explorer: ${f.path}`)).toHaveAttribute("title", "Buka di Explorer");
+    }
+  });
+
+  it("r17_chip_menyala_hanya_yang_dipilih_dan_kesamaan_disebut_dengan_kata", async () => {
+    await tampil();
+    const g = grup("satu", 3, 10 * MB);
+    g.keep = { terlama: g.files[0].path, terbaru: g.files[2].path, path_terpendek: g.files[0].path };
+    await selesaiDengan(g);
+    await bukaGrup("satu.txt");
+    const nyala = () => ["Terlama", "Terbaru", "Path terpendek"].filter((n) => tombol(n).getAttribute("aria-pressed") === "true");
+    expect(nyala()).toEqual([]);
+    await klik(tombol("Path terpendek"));
+    expect(nyala()).toEqual(["Path terpendek"]);
+    expect(panel().textContent).toContain("Terlama juga menunjuk salinan ini.");
+    await klik(tombol("Terlama"));
+    expect(nyala()).toEqual(["Terlama"]);
+    await klik(radio(g.files[1].path));
+    expect(nyala()).toEqual([]);
+    expect(panel().textContent).not.toContain("juga menunjuk");
+  });
+
+  it("ru3_nama_dan_path_hanya_patah_sesudah_pemisah_dan_tidak_di_ekstensi", async () => {
+    const g = grup("IMG_2041", 2, 10 * MB, "jpg");
+    await tampil();
+    await selesaiDengan(g);
+    await bukaGrup("IMG_2041.jpg");
+    const judul = within(panel()).getByRole("heading", { level: 2 });
+    expect(judul.textContent).toBe("IMG_2041.jpg");
+    expect(judul.querySelector("wbr")).not.toBeNull();
+    expect(judul.querySelector(".whitespace-nowrap")?.textContent).toMatch(/\.jpg$/);
+    expect(judul.querySelector(".break-all")).toBeNull();
+    expect(judul.className).not.toContain("break-all");
+  });
+
+  it("ru1_ikon_daftar_mengikuti_jenis_file", async () => {
+    const jenis = { jpg: "gambar", mp4: "video", mp3: "audio", zip: "arsip", pdf: "dokumen", txt: "teks", xlsx: "lembar", psd: "lainnya" };
+    await tampil();
+    await selesaiDengan(...Object.keys(jenis).map((e, i) => grup(`f${e}`, 2, (20 - i) * MB, e)));
+    for (const [e, j] of Object.entries(jenis)) expect(barisNama(`f${e}.${e}`).querySelector("[data-jenis]")).toHaveAttribute("data-jenis", j);
+  });
+
+  it("r15_dialog_buang_tidak_muncul_lagi_sesudah_alasannya_hilang", async () => {
+    await tampil();
+    const id = await mulaiDengan(A);
+    await klik(centang("alfa.txt"));
+    await klik(tombol("Batalkan"));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    tb.berjalan = false;
+    await selesai(id);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await act(async () => useDup.getState().mulai());
+    await jeda(0);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("r18_bandingkan_besar_menandai_seperti_panel_dan_menyebut_keadaannya", async () => {
+    const foto = grup("wisuda", 3, 8 * MB, "jpg");
+    await tampil();
+    await selesaiDengan(foto);
+    await bukaGrup("wisuda.jpg");
+    await klik(tombol("Bandingkan besar"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("Grup ini belum ditandai, jadi tidak ada salinannya yang akan dihapus.");
+    expect(dialog.textContent).toContain("Disarankan disimpan");
+    await klik(within(dialog).getByRole("radio", { name: (n) => n.includes(foto.files[0].path) }));
+    expect(pilihanHapus()?.pilihan).toEqual([{ group: "wisuda", keep: foto.files[0].path }]);
+    expect(dialog.textContent).toContain("2 salinan selain yang disimpan akan ke Recycle Bin saat dihapus.");
+    expect(dialog.textContent).toContain("Ke Recycle Bin");
+  });
+
+  it("r15_muat_ulang_selagi_mencari_mengikuti_lagi_dan_bisa_dilanjutkan_atau_dibatalkan", async () => {
+    tb.nomor = 41;
+    tb.server = [A];
+    tb.berjalan = true;
+    tb.timpa.dup_groups = () => ({ total: 1, total_savings: A.savings, berjalan: true, id: 41, dijeda: true, groups: [A] });
+    await tampil();
+    await jeda();
+    expect(screen.getByText("Dijeda")).toBeInTheDocument();
+    expect(urutanNama()).toEqual(["alfa.txt"]);
+    await klik(tombol("Lanjutkan"));
+    expect(tb.dipanggil("pause_dupes")).toEqual([{ paused: false }]);
+    await kirimGrup(41, B);
+    expect(urutanNama()).toEqual(["alfa.txt", "beta.txt"]);
+    expect(useDup.getState().fasa).toBe("berjalan");
+    await klik(tombol("Batalkan"));
+    expect(tb.dipanggil("cancel_dupes")).toHaveLength(1);
+    expect(screen.getByText("Pencarian dibatalkan")).toBeInTheDocument();
+  });
+
+  it("r15_muat_ulang_tanpa_pencarian_berjalan_tetap_di_awal", async () => {
+    await tampil();
+    await jeda();
+    expect(useDup.getState().fasa).toBe("awal");
+    expect(tombol("Cari duplikat")).toBeInTheDocument();
+  });
+
+  it("ru6_panah_pada_salinan_di_luar_500_tidak_melompat_dua", async () => {
+    const besar = grup("banyak", 500, 2 * MB, "txt", { files_total: 1000, savings: 999 * 2 * MB });
+    const jauh = "D:\\Contoh\\Jauh\\banyak.txt";
+    besar.keep = { ...besar.keep, terbaru: jauh };
+    await tampil();
+    await selesaiDengan(besar);
+    await bukaGrup("banyak.txt");
+    await klik(tombol("Terbaru"));
+    const kini = radio(jauh);
+    await act(async () => kini.focus());
+    await act(async () => void fireEvent.keyDown(kini, { key: "ArrowDown" }));
+    // Dua kolom: satu baris ke bawah dari salinan pertama adalah salinan ketiga, yaitu berkas kedua yang dikirim.
+    const terpilih = pilihanHapus()!.pilihan[0].keep;
+    expect(terpilih).toBe(besar.files[1].path);
+    expect(document.activeElement).toBe(radio(terpilih));
+  });
+
+  it("ru7_urutan_ulang_sesudah_lewati_tidak_menggulir_daftar_lagi", async () => {
+    const banyak = Array.from({ length: 60 }, (_, i) => grup(`g${String(i).padStart(2, "0")}`, 2, (100 - i) * MB));
+    await tampil();
+    const id = await mulaiDengan(...banyak);
+    await bukaGrup("g00.txt");
+    await klik(tombol("Lewati grup"));
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    const gulir = daftar().querySelector<HTMLElement>("[data-gulir]")!;
+    gulir.scrollTop = 0;
+    const besar = Array.from({ length: 20 }, (_, i) => grup(`x${i}`, 2, (500 - i) * MB));
+    tb.server = [...banyak, ...besar];
+    await kirimGrup(id, ...besar);
+    expect(gulir.scrollTop).toBe(0);
+  });
+
+  const exif = { width: 4032, height: 3024, taken: "2026-03-14 19:12:00", camera: "Kamera Contoh" };
+  const gagalBaca = () => {
+    throw { kode: "gagal", pesan: "File tidak bisa dibaca." };
+  };
+
+  it("r18_ru5_exif_diambil_dari_salinan_lain_bila_yang_pertama_gagal", async () => {
+    const foto = grup("wisuda", 3, 8 * MB, "jpg");
+    tb.timpa.preview = (a) => (a.path === foto.files[0].path ? gagalBaca() : { preview: { kind: "Gambar", path: a.path, exif }, ukuran: 8 * MB, mtime: null, jenis: "gambar" });
+    await tampil();
+    await selesaiDengan(foto);
+    await bukaGrup("wisuda.jpg");
+    await jeda();
+    expect(panel().textContent).toContain("Kamera Contoh");
+  });
+
+  it("r18_ru5_exif_tidak_tersedia_bila_semua_salinan_gagal", async () => {
+    tb.timpa.preview = gagalBaca;
+    await tampil();
+    await selesaiDengan(grup("wisuda", 2, 8 * MB, "jpg"));
+    await bukaGrup("wisuda.jpg");
+    await jeda();
+    expect(panel().textContent).toMatch(/Resolusi\s*Tidak tersedia/);
+    expect(panel().textContent).toMatch(/Kamera\s*Tidak tersedia/);
+  });
+
+  it("r36_pratinjau_isi_mencoba_salinan_lain_sebelum_menyerah", async () => {
+    tb.timpa.preview = (a) => (a.path === A.files[0].path ? gagalBaca() : { preview: { kind: "Meta", note: "isi dari salinan lain" }, ukuran: 1, mtime: null, jenis: "teks" });
+    await tampil();
+    await selesaiDengan(A);
+    await bukaGrup("alfa.txt");
+    await jeda();
+    expect(panel().textContent).toContain("isi dari salinan lain");
+    expect(tb.dipanggil("preview").map((x) => x.path)).toEqual([A.files[0].path, A.files[1].path]);
+  });
+
+  it("r36_ru5_semua_salinan_gagal_ditulis_tidak_tersedia", async () => {
+    tb.timpa.preview = gagalBaca;
+    await tampil();
+    await selesaiDengan(A);
+    await bukaGrup("alfa.txt");
+    await jeda();
+    expect(panel().textContent).toContain("Pratinjau: Tidak tersedia");
+    expect(tb.dipanggil("preview")).toHaveLength(3);
+  });
+
+  it("r17_daftar_pindaian_gagal_dibaca_menahan_nilai_hapus_dan_bisa_dicoba_lagi", async () => {
+    await tampil();
+    await selesaiDengan(A);
+    await klik(centang("alfa.txt"));
+    expect(pilihanHapus()).not.toBeNull();
+    await act(async () => usePindai.setState({ galatDaftar: { kode: "gagal", pesan: "Daftar pindaian tidak terbaca." } }));
+    expect(pilihanHapus()).toBeNull();
+    expect(bilah().textContent).not.toContain("2 file ditandai");
+    await klik(within(screen.getByText(/Daftar pindaian tidak terbaca/).parentElement!).getByRole("button", { name: "Coba lagi" }));
+    await jeda(0);
+    expect(pilihanHapus()).not.toBeNull();
+  });
+
+  it("ru7_r18_seribu_foto_hanya_memuat_yang_terlihat", async () => {
+    const foto = grup("sampul", 500, 3 * MB, "jpg", { files_total: 1000, savings: 999 * 3 * MB });
+    await tampil();
+    await selesaiDengan(foto);
+    await bukaGrup("sampul.jpg");
+    await jeda();
+    const diminta = new Set(tb.dipanggil("preview").map((x) => x.path));
+    expect(diminta.size).toBeGreaterThan(1);
+    expect(diminta.size).toBeLessThan(20);
+    expect(panel().querySelectorAll("[data-salinan]").length).toBeLessThan(20);
+  });
 });
 
 describe("nilai untuk Tugas 18, langkah acak", () => {

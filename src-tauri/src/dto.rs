@@ -158,6 +158,10 @@ pub struct DupPageDto {
     pub total_savings: u64,
     /// Pencarian masih berjalan: daftar belum final dan urutannya bisa berubah.
     pub berjalan: bool,
+    /// Id pekerjaan yang berjalan, supaya layar yang dimuat ulang bisa mengikuti event-nya lagi.
+    pub id: Option<u64>,
+    /// Pekerjaan yang berjalan sedang dijeda.
+    pub dijeda: bool,
     pub groups: Vec<DupGroupDto>,
 }
 

@@ -77,7 +77,7 @@ export function pasang() {
         case "dup_groups": {
           const semua = [...tb.server].sort((x, y) => y.savings - x.savings || y.size - x.size);
           const offset = Number(a.offset ?? 0);
-          return { total: semua.length, total_savings: semua.reduce((s, g) => s + g.savings, 0), berjalan: tb.berjalan, groups: semua.slice(offset, offset + Math.min(Number(a.limit ?? 50), 200)) };
+          return { total: semua.length, total_savings: semua.reduce((s, g) => s + g.savings, 0), berjalan: tb.berjalan, id: tb.berjalan ? tb.nomor : null, dijeda: false, groups: semua.slice(offset, offset + Math.min(Number(a.limit ?? 50), 200)) };
         }
         case "preview": return meta();
         case "open_path":
@@ -106,6 +106,6 @@ export const kirimGrup = async (id: number, ...g: DupGroup[]) => {
 export const progres = (id: number, o: Record<string, number> = {}) =>
   kirim("dupes://progress", { id, done: 1, total: 2, skipped: 0, files_done: 1604, files_total: 3880, fraction: 0.41, ...o });
 export const selesai = async (id: number, o: Record<string, unknown> = {}) => {
-  await kirim("dupes://done", { id, ok: true, dibatalkan: false, basi: false, groups: tb.server.length, pesan: null, ...o });
+  await kirim("dupes://done", { id, ok: true, dibatalkan: false, basi: false, groups: tb.server.length, skipped: null, pesan: null, ...o });
   await jeda();
 };

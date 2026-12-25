@@ -51,7 +51,7 @@ export const countOrNA = (n: number | null | undefined): string => (n == null ? 
 let pemisah: { segment(s: string): Iterable<{ segment: string }> } | null | undefined;
 
 /** Satu karakter yang terlihat (grapheme): emoji gabungan, bendera, dan huruf + tanda aksen tidak terbelah. */
-function karakter(teks: string): string[] {
+export function karakter(teks: string): string[] {
   if (pemisah === undefined) {
     pemisah = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter("id", { granularity: "grapheme" }) : null;
   }

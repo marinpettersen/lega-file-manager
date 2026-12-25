@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { Columns2, Copy, ExternalLink, File, FolderOpen, HardDrive, Image, Pause, Play, Search } from "lucide-react";
+import { Columns2, Copy, ExternalLink, File, FileArchive, FileSpreadsheet, FileText, FileType, FolderOpen, HardDrive, Image, Music, Pause, Play, Search, Video } from "lucide-react";
 import { Button } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -8,9 +8,9 @@ import { Num } from "../components/Num";
 import { Preview } from "../components/Preview";
 import { BottomBar } from "../components/Shell";
 import { Spinner } from "../components/Spinner";
+import { TeksPath } from "../components/TeksPath";
 import { ColumnHeader, GridCell, VirtualList } from "../components/VirtualList";
 import { api, toAppError } from "../lib/api";
-import { bedaPath } from "../lib/bedaPath";
 import { cx } from "../lib/cx";
 import { simpanan, useDup, usePilihanHapus, AMBANG_BAWAAN, type AturanSimpan } from "../lib/dupes";
 import { formatBytes, formatCount, formatExif } from "../lib/format";
@@ -19,15 +19,27 @@ import { namaDanFolder } from "../lib/path";
 import { usePindai } from "../lib/scan";
 import { useApp, useSelectedDrive } from "../lib/store";
 import type { DupFile, DupGroup, Exif, PreviewResult } from "../lib/types";
-import { Bandingkan, DaftarSalinan, isFoto } from "./DupSalinan";
+import { Bandingkan, DaftarSalinan, isFoto, kalimatTanda } from "./DupSalinan";
 
-const KOLOM = "24px minmax(0,1fr) 72px";
+const KOLOM = "24px minmax(0,1fr) 64px";
 const ATURAN: { nilai: AturanSimpan; nama: string }[] = [
   { nilai: "terlama", nama: "Terlama" },
   { nilai: "terbaru", nama: "Terbaru" },
   { nilai: "path_terpendek", nama: "Path terpendek" },
 ];
 const namaGrup = (g: DupGroup) => namaDanFolder(g.files[0].path).nama;
+
+/** Ikon daftar menurut ekstensi. */
+const JENIS = [
+  { jenis: "gambar", ikon: Image, pola: /\.(jpe?g|png|webp|gif|bmp|heic|heif|tiff?)$/i },
+  { jenis: "video", ikon: Video, pola: /\.(mp4|mkv|avi|mov|webm|wmv)$/i },
+  { jenis: "audio", ikon: Music, pola: /\.(mp3|wav|flac|m4a|ogg|aac)$/i },
+  { jenis: "arsip", ikon: FileArchive, pola: /\.(zip|rar|7z|tar|gz|tgz)$/i },
+  { jenis: "dokumen", ikon: FileText, pola: /\.(pdf|docx?|odt|rtf|pptx?)$/i },
+  { jenis: "lembar", ikon: FileSpreadsheet, pola: /\.(xlsx?|ods|csv)$/i },
+  { jenis: "teks", ikon: FileType, pola: /\.(txt|md|log|json|xml|ya?ml)$/i },
+];
+const jenisFile = (nama: string) => JENIS.find((j) => j.pola.test(nama)) ?? { jenis: "lainnya", ikon: File };
 
 /** File yang bisa menjalankan kode ditanyakan dulu (R-38). */
 interface Tanya {
@@ -51,6 +63,12 @@ export function Duplikat() {
   const [buang, setBuang] = useState<"batal" | "ulang" | null>(null);
   const [gulir, setGulir] = useState(0);
   const daftar = useRef<HTMLDivElement>(null);
+  // Pertanyaan yang alasannya sudah hilang dilupakan, supaya tidak muncul lagi sendiri.
+  if (buang !== null && !(jumlahTandai > 0 && fasa === (buang === "batal" ? "berjalan" : "selesai"))) setBuang(null);
+  // Permintaan gulir berlaku sekali; urutan ulang sesudahnya tidak menarik daftar lagi.
+  useEffect(() => {
+    if (gulir) setGulir(0);
+  }, [gulir]);
 
   const ada = (scans?.length ?? 0) > 0;
   const usang = scans?.filter((s) => s.perlu_pindai_ulang) ?? [];
@@ -144,23 +162,29 @@ export function Duplikat() {
   } else {
     isi = (
       <>
-        {fasa === "berjalan" ? (
-          <Progres total={total} jumlah={grup.size} onBatal={() => (jumlahTandai > 0 ? setBuang("batal") : useDup.getState().batal())} />
-        ) : (
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3 text-small text-sec">
-            <p data-testid="ringkasan-grup">
-              <Num>{formatCount(grup.size)}</Num> grup · bisa dihemat <Num>{formatBytes(total)}</Num>
-            </p>
-            <Dilewati />
-          </div>
-        )}
-        <GalatSelaras />
-        <Dilepas />
+        {/* Tingginya tetap di semua keadaan: daftar tidak boleh bergeser di bawah penunjuk. Pemberitahuan ada di bawah daftar. */}
+        <div data-testid="kepala-hasil" className="flex h-20 shrink-0 flex-col justify-center gap-1 overflow-hidden rounded-card border border-line bg-card px-4 pendek:h-16">
+          {fasa === "berjalan" ? (
+            <Progres total={total} jumlah={grup.size} onBatal={() => (jumlahTandai > 0 ? setBuang("batal") : useDup.getState().batal())} />
+          ) : (
+            <>
+              <div className="flex items-center gap-3">
+                <p data-testid="ringkasan-grup" className="mr-auto min-w-0 truncate text-body text-text">
+                  <Num>{formatCount(grup.size)}</Num> grup · bisa dihemat <Num>{formatBytes(total)}</Num>
+                </p>
+                <Button size="sm" icon={Search} onClick={cariLagi}>Cari lagi</Button>
+              </div>
+              <Dilewati />
+            </>
+          )}
+        </div>
         {grup.size > 0 ? (
           <Hasil daftar={daftar} gulir={gulir} />
         ) : (
           <p className="text-body text-sec">Grup yang isinya sudah pasti sama akan muncul di sini selagi pencarian berjalan.</p>
         )}
+        <GalatSelaras />
+        <Dilepas />
       </>
     );
   }
@@ -172,10 +196,15 @@ export function Duplikat() {
           <h1 id="judul-layar" className="text-panel font-semibold text-text">Duplikat</h1>
           <p className="text-small text-sec pendek:hidden">Isi identik menurut hash blake3. Tandai grup, lalu pilih satu salinan yang disimpan.</p>
         </div>
-        {fasa === "selesai" && grup.size > 0 ? <Button icon={Search} onClick={cariLagi}>Cari lagi</Button> : null}
       </div>
-      {daftarAda ? pindaiUlang : null}
       {isi}
+      {daftarAda ? pindaiUlang : null}
+      {daftarAda && galatDaftar ? (
+        <p className="shrink-0 text-small text-text">
+          <span role="alert">Daftar hasil pindaian gagal dibaca, jadi belum ada yang bisa dihapus. {galatDaftar.pesan} </span>
+          <Button size="sm" onClick={() => void usePindai.getState().muat()}>Coba lagi</Button>
+        </p>
+      ) : null}
       <Bilah
         onLewati={() => {
           setGulir((n) => n + 1);
@@ -213,38 +242,39 @@ function Tengah({ judul, ikon: Ikon, children }: { judul: string; ikon?: typeof 
 function Dilewati() {
   const fasa = useDup((s) => s.fasa);
   const progres = useDup((s) => s.progres);
-  const pasti = progres !== null && progres.fraction >= 1;
-  const n = progres?.skipped ?? 0;
+  const akhir = useDup((s) => s.dilewati);
+  const pasti = akhir !== null || (progres !== null && progres.fraction >= 1);
+  const n = akhir ?? progres?.skipped ?? 0;
   let teks: string | null = null;
   if (pasti) teks = n > 0 ? `${formatCount(n)} file tidak bisa dibaca dan dilewati` : null;
   else if (n > 0) teks = `Sedikitnya ${formatCount(n)} file tidak bisa dibaca dan dilewati`;
   else if (fasa === "selesai") teks = "File yang tidak bisa dibaca: Tidak tersedia";
-  return teks ? <p data-testid="dilewati" className="text-small text-sec">{teks}</p> : null;
+  return teks ? <p data-testid="dilewati" title={teks} className="min-w-0 truncate text-small text-sec">{teks}</p> : null;
 }
 
 function Progres({ total, jumlah, onBatal }: { total: number; jumlah: number; onBatal: () => void }) {
   const jeda = useDup((s) => s.jeda);
   const p = useDup((s) => s.progres);
   return (
-    <div className="shrink-0 rounded-card border border-line bg-card px-4 py-3">
-      <div className="flex flex-wrap items-center gap-3">
-        {jeda ? <Pause aria-hidden="true" size={16} className="text-sec" /> : <Spinner />}
-        <p role="status" className="mr-auto text-body font-medium text-text">{jeda ? "Dijeda" : p ? "Membandingkan isi file" : "Menyiapkan daftar kandidat"}</p>
+    <>
+      <div className="flex items-center gap-3">
+        {jeda ? <Pause aria-hidden="true" size={16} className="shrink-0 text-sec" /> : <Spinner />}
+        <p role="status" className="mr-auto min-w-0 truncate text-body font-medium text-text">{jeda ? "Dijeda" : p || jumlah > 0 ? "Membandingkan isi file" : "Menyiapkan daftar kandidat"}</p>
         {p ? <Num className="text-small text-sec">{`${formatCount(p.files_done)} / ${formatCount(p.files_total)}`}</Num> : null}
         <Button size="sm" icon={jeda ? Play : Pause} onClick={() => useDup.getState().jedaLanjut(!jeda)}>{jeda ? "Lanjutkan" : "Jeda"}</Button>
         <Button size="sm" onClick={onBatal}>Batalkan</Button>
       </div>
-      <div className="mt-2 flex items-center gap-3">
-        <Meter value={p ? p.fraction : null} label="Progres pencarian duplikat" />
+      <div className="flex items-center gap-3">
+        <div className="min-w-24 flex-1">
+          <Meter value={p ? p.fraction : null} label="Progres pencarian duplikat" />
+        </div>
         <Num className="w-10 shrink-0 text-right text-small text-sec">{p ? `${Math.floor(p.fraction * 100 + 1e-6)}%` : ""}</Num>
-      </div>
-      <div className="mt-1 flex flex-wrap gap-x-3 text-small text-sec">
-        <p data-testid="ringkasan-grup">
+        <p data-testid="ringkasan-grup" className="shrink-0 text-small text-sec">
           <Num>{formatCount(jumlah)}</Num> grup · bisa dihemat <Num>{formatBytes(total)}</Num>
         </p>
         <Dilewati />
       </div>
-    </div>
+    </>
   );
 }
 
@@ -339,7 +369,7 @@ function Hasil({ daftar, gulir }: { daftar: RefObject<HTMLDivElement | null>; gu
   }
 
   return (
-    <div className="grid min-h-60 flex-1 grid-cols-[minmax(264px,2fr)_minmax(0,3fr)] grid-rows-[minmax(0,1fr)] gap-3">
+    <div className="grid min-h-60 flex-1 grid-cols-[224px_minmax(0,1fr)] lg:grid-cols-[minmax(264px,2fr)_minmax(0,3fr)] grid-rows-[minmax(0,1fr)] gap-3">
       <div
         ref={daftar}
         data-testid="daftar-grup"
@@ -385,14 +415,16 @@ function Hasil({ daftar, gulir }: { daftar: RefObject<HTMLDivElement | null>; gu
               const g = grup.get(urutan[i]);
               if (!g) return null;
               const nama = namaGrup(g);
-              const Ikon = isFoto(g) ? Image : File;
+              const { jenis, ikon: Ikon } = jenisFile(nama);
               return (
                 <>
                   <GridCell>
                     <Checkbox tabIndex={-1} checked={tandai.has(g.id)} ariaLabel={`Tandai grup ${nama}`} onChange={(v) => useDup.getState().setTanda(g.id, v)} />
                   </GridCell>
                   <GridCell className="gap-2 pr-2">
-                    <Ikon aria-hidden="true" size={16} className="shrink-0 text-sec max-lg:hidden" />
+                    <span data-jenis={jenis} className="flex shrink-0 text-sec max-lg:hidden">
+                      <Ikon aria-hidden="true" size={16} />
+                    </span>
                     <span className="min-w-0">
                       <span data-nama className="block truncate" title={nama}>{nama}</span>
                       <Num className="block truncate text-meta text-sec">{`${formatCount(g.files_total)} × ${formatBytes(g.size)}`}</Num>
@@ -425,15 +457,22 @@ function Panel({ g }: { g: DupGroup }) {
   const tandai = useDup((s) => s.tandai.has(g.id));
   const keep = useDup((s) => simpanan(s, g));
   const [exif, setExif] = useState<Exif | null | undefined>(undefined);
+  const aturan = useDup((s) => s.aturan.get(g.id));
+  const [panel, setPanel] = useState<HTMLElement | null>(null);
+  /** Salinan ke berapa yang dipakai untuk pratinjau isi; isinya sama, jadi boleh diganti bila gagal. */
+  const [coba, setCoba] = useState(0);
+  const [habis, setHabis] = useState(false);
   const [banding, setBanding] = useState(false);
   const [tanya, setTanya] = useState<Tanya | null>(null);
   const nama = namaGrup(g);
   const foto = isFoto(g);
-  const beda = useMemo(() => bedaPath(g.files.map((f) => f.path)), [g]);
-  // Salinan yang disimpan bisa di luar 500 yang dikirim (saran dihitung dari semua salinan): tetap ditampilkan.
+  // Saran dihitung dari semua salinan, jadi bisa menunjuk yang di luar 500 yang dikirim. Semuanya ikut ditampilkan,
+  // dan daftarnya tidak berubah saat pilihan berpindah (panah tidak melompat).
+  const luar = [...new Set([g.keep.terlama, g.keep.terbaru, g.keep.path_terpendek, keep])].filter((p) => !g.files.some((f) => f.path === p));
+  const kunciLuar = luar.join("\n");
   const salinan = useMemo<DupFile[]>(
-    () => (g.files.some((f) => f.path === keep) ? g.files : [{ path: keep, size: g.size, mtime: null, created: null, protected: false }, ...g.files]),
-    [g, keep],
+    () => [...(kunciLuar ? kunciLuar.split("\n") : []).map((path) => ({ path, size: g.size, mtime: null, created: null, protected: false })), ...g.files],
+    [g, kunciLuar],
   );
   const terpotong = g.files_total > g.files.length;
 
@@ -447,20 +486,28 @@ function Panel({ g }: { g: DupGroup }) {
     }
   }
   const aksi = (path: string) => (
-    <div className="flex flex-wrap gap-1">
-      <Button size="sm" icon={ExternalLink} aria-label={`Buka ${path}`} onClick={() => void buka(path)}>Buka</Button>
-      <Button size="sm" icon={FolderOpen} aria-label={`Buka di Explorer: ${path}`} onClick={() => api.revealPath({ path }).catch(toastGalat)}>Buka di Explorer</Button>
+    <div className="flex shrink-0">
+      <Button size="sm" kind="ghost" icon={ExternalLink} title="Buka" aria-label={`Buka ${path}`} onClick={() => void buka(path)} className="px-1!" />
+      <Button size="sm" kind="ghost" icon={FolderOpen} title="Buka di Explorer" aria-label={`Buka di Explorer: ${path}`} onClick={() => api.revealPath({ path }).catch(toastGalat)} className="px-1!" />
     </div>
   );
+  // Salinan mana pun yang terbaca memberi EXIF; kegagalan tidak pernah menimpa yang sudah didapat.
   const catatExif = (r: PreviewResult) => {
     const p = r.preview;
-    setExif(p.kind === "Gambar" || p.kind === "Inline" ? p.exif : null);
+    const baru = p.kind === "Gambar" || p.kind === "Inline" ? p.exif : null;
+    setExif((lama) => baru ?? lama ?? null);
   };
+  const gagalExif = () => setExif((lama) => lama ?? null);
+  const ke = Math.min(coba, g.files.length - 1);
+  const terakhir = ke >= Math.min(g.files.length, 3) - 1;
+  const samaDengan = aturan ? ATURAN.filter((a) => a.nilai !== aturan && g.keep[a.nilai] === keep).map((a) => a.nama) : [];
 
   return (
-    <section aria-label={`Grup ${nama}`} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-auto rounded-card border border-line bg-card p-4 pendek:gap-2 pendek:p-3">
+    <section ref={setPanel} aria-label={`Grup ${nama}`} className="relative flex min-h-0 min-w-0 flex-col gap-2 overflow-auto rounded-card border border-line bg-card p-3">
       <div className="flex shrink-0 items-center gap-2">
-        <h2 className="mr-auto min-w-0 break-all text-panel font-semibold text-text" title={nama}>{nama}</h2>
+        <h2 className="mr-auto min-w-0 text-panel font-semibold text-text" title={nama}>
+          <TeksPath teks={nama} />
+        </h2>
         <p className="shrink-0 text-small text-sec"><Num>{formatCount(g.files_total)}</Num> salinan identik</p>
         {foto ? (
           <Button
@@ -477,13 +524,9 @@ function Panel({ g }: { g: DupGroup }) {
       </div>
       <div className="flex flex-col gap-1">
         <Checkbox checked={tandai} onChange={(v) => useDup.getState().setTanda(g.id, v)} label="Tandai grup ini" />
-        <p className="text-small text-sec">
-          {tandai
-            ? `Grup ini ditandai: ${formatCount(g.files_total - 1)} salinan selain yang disimpan akan ke Recycle Bin saat dihapus.`
-            : "Grup ini belum ditandai, jadi tidak ada salinannya yang akan dihapus."}
-        </p>
+        <p className="text-small text-sec pendek:text-meta">{kalimatTanda(tandai, g.files_total)}</p>
         {terpotong ? (
-          <p className="text-small text-text">
+          <p className="text-small text-text pendek:text-meta">
             Menampilkan <Num>{formatCount(g.files.length)}</Num> dari <Num>{formatCount(g.files_total)}</Num> salinan. Semua selain yang disimpan, termasuk yang tidak tampil, ikut dihitung.
           </p>
         ) : null}
@@ -491,7 +534,7 @@ function Panel({ g }: { g: DupGroup }) {
       <div role="group" aria-label="Pilih otomatis yang disimpan" className="flex flex-wrap items-center gap-2">
         <span className="text-small text-sec pendek:sr-only">Pilih otomatis yang disimpan</span>
         {ATURAN.map((a) => {
-          const aktif = g.keep[a.nilai] === keep;
+          const aktif = aturan === a.nilai;
           return (
             <button
               key={a.nilai}
@@ -504,8 +547,9 @@ function Panel({ g }: { g: DupGroup }) {
             </button>
           );
         })}
+        {samaDengan.length > 0 ? <p className="text-meta text-sec">{samaDengan.join(" dan ")} juga menunjuk salinan ini.</p> : null}
       </div>
-      <DaftarSalinan g={g} salinan={salinan} keep={keep} tandai={tandai} beda={beda} aksi={aksi} onHasil={catatExif} />
+      <DaftarSalinan g={g} salinan={salinan} keep={keep} tandai={tandai} gulir={panel} aksi={aksi} onHasil={catatExif} onGalat={gagalExif} />
       {foto ? (
         exif === undefined ? null : (
           <dl className="flex shrink-0 flex-wrap gap-x-4 gap-y-1 text-small">
@@ -524,10 +568,11 @@ function Panel({ g }: { g: DupGroup }) {
       ) : (
         <div className="flex shrink-0 flex-col gap-1">
           <h3 className="text-small font-semibold text-text">Isi, sama di semua salinan</h3>
-          <Preview path={g.files[0].path} className="h-64 rounded-control border border-line" />
+          <Preview key={ke} path={g.files[ke].path} onGalat={() => (terakhir ? setHabis(true) : setCoba(ke + 1))} className="h-64 rounded-control border border-line" />
+          {habis ? <p className="text-small text-sec">Pratinjau: Tidak tersedia</p> : null}
         </div>
       )}
-      {banding && foto ? <Bandingkan g={g} salinan={salinan} keep={keep} beda={beda} onClose={() => setBanding(false)} /> : null}
+      {banding && foto ? <Bandingkan g={g} salinan={salinan} keep={keep} tandai={tandai} onClose={() => setBanding(false)} /> : null}
       <ConfirmDialog
         open={tanya !== null}
         onClose={() => setTanya(null)}

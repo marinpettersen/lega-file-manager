@@ -2,6 +2,20 @@
 
 Entri terbaru di atas.
 
+## 2026-12-25 — Tugas 17: putaran perbaikan 1 (path, tata letak, keadaan)
+- **Apa dan kenapa** (R-15, R-17, R-18, R-U3, R-U5, R-U6, R-U7, AC-21): pengguna memilih salinan yang disimpan dari teks path dan posisi di layar, jadi keduanya tidak boleh menyesatkan.
+  - **Path:** `pendekkan()` menggantikan `bedaPath`/`potongBeda`. Folder ke-k dibandingkan dengan folder ke-k dan nama dengan nama, bagian yang berbeda selalu tampil, dan bila dua hasil masih sama, keduanya ditulis utuh. `TeksPath` hanya mematahkan baris sesudah pemisah, tidak di ekstensi.
+  - **Daftar tidak melompat:** kepala hasil bertinggi tetap (progres atau ringkasan, "Cari lagi", jumlah dilewati). Semua pemberitahuan pindah ke bawah daftar.
+  - **Kartu ringkas** (gambar kecil di kiri, "Buka" dan "Buka di Explorer" sebagai tombol ikon bernama), digulir oleh panel saja. Panah atas/bawah berpindah sebanyak jumlah kolom, kiri/kanan satu salinan.
+  - **Chip aturan:** hanya yang dipilih pengguna yang menyala; aturan lain yang menunjuk salinan sama disebut dengan kalimat.
+  - Ikon daftar menurut jenis file; dialog buang tandaan tidak muncul lagi sendiri; "Bandingkan besar" menandai seperti panel dan menyebut keadaan grup; "Lewati grup" menggulir sekali saja; salinan lain dicoba bila pratinjau atau EXIF gagal, lalu "Tidak tersedia"; nilai hapus null selagi daftar pindaian tidak terbaca.
+  - **Muat ulang halaman** menyambung pencarian yang masih berjalan atau dijeda.
+  - **Kontrak (tambahan):** `dupes://done.skipped` (null bila tidak berhasil), `DupPage.id` dan `DupPage.dijeda`.
+- **Verifikasi:** `npm test` (310), `npm run build`, `cargo test -p lega-core` (319, 4 diabaikan), `cargo test -p lega` (127, 1 diabaikan), clippy `-D warnings`. Test acak penandaan lulus dengan 6 benih lain. Di Edge headless dengan mock, dua tema, 1200x800 dan 960x600: posisi daftar sama (228 px dan 192 px) saat berjalan, dijeda, selesai, ada file dilewati, pindaian usang, dan sesudah muat ulang; 4 salinan foto utuh di 1200x800, 2 di 960x600; satu grup 1.000 salinan (8 sampai 10 kartu di DOM, tombol paling lambat 278 ms). Aplikasi Tauri nyata tidak dijalankan.
+- **Batas yang diketahui:** di 960x600, grup lebih dari 500 salinan memotong bagian bawah baris kartu pertama (ada catatan tambahan di atasnya), kolom daftar 224 px lebih sering memotong nama, dan ikon jenis tetap disembunyikan di bawah 1024 px.
+- **Bukti gagal:** 21 test gagal pada 1a2ea5e (5 path, 16 layar); 3 test Rust tidak terkompilasi sebelum bidangnya ada. Dua penjaga (1.000 foto, muat ulang tanpa pencarian) sudah lulus, jadi dibuktikan lewat mutasi: semua baris dirender, dan sambung tanpa memeriksa `berjalan`.
+- **Checklist UI (R-U8):** *unslop* (mode polish): tanpa amber, gradien, warna literal, atau unsur hias; bobot paling tinggi 600. *NN/g:* status terlihat (ditandai atau belum, juga di dialog), pencegahan kesalahan (path tidak pernah kembar, daftar tidak bergeser), pengenalan (ikon jenis, keempat salinan sekaligus), pemulihan (sambung sesudah muat ulang, "Coba lagi"). *Laws of UX:* Fitts (sasaran tidak bergerak), Miller dan Kedekatan (kartu ringkas), Von Restorff (hanya satu chip menyala). *ui-ux-pro-max:* data pencarian tidak tersedia, diperiksa manual.
+
 ## 2026-12-25 — Tugas 17: layar Duplikat dengan pratinjau
 - **Apa** (R-13 sampai R-18, R-36 sampai R-38, AC-8 sampai AC-10, AC-20 sampai AC-22, R-U1 sampai R-U7): layar Duplikat (daftar grup bervirtualisasi, panel salinan, chip aturan simpan, "Bandingkan besar" untuk foto, "Lewati grup", "Buka" dan "Buka di Explorer"), komponen `Preview` untuk semua jenis pratinjau, dan store `useDup`. Tombol hapus dan Del menunggu Tugas 18, yang mengambil nilainya dari `usePilihanHapus()`.
 - **Keputusan:**

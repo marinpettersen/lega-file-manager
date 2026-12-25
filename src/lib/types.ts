@@ -51,7 +51,8 @@ export type DupGroup = {
   id: string; size: number; savings: number; files_total: number; files: DupFile[];
   keep: { terlama: string; terbaru: string; path_terpendek: string };
 };
-export type DupPage = { total: number; total_savings: number; berjalan: boolean; groups: DupGroup[] };
+/** `id` dan `dijeda` menyebut pekerjaan yang berjalan, untuk mengikutinya lagi sesudah halaman dimuat ulang. */
+export type DupPage = { total: number; total_savings: number; berjalan: boolean; id: number | null; dijeda: boolean; groups: DupGroup[] };
 export type SearchOpts = { fuzzy: boolean; archives: boolean; drives: string[] | null; kind: "semua" | "file" | "folder" };
 export type Hit = {
   root: string; id: number; path: string; is_dir: boolean; size: number; group: "nama" | "mirip" | "arsip";
@@ -105,7 +106,7 @@ export type Events = {
   "scan://done": { id: number; ok: boolean; dibatalkan: boolean; pesan: string | null; root: string; files: number | null; bytes: number | null };
   "dupes://progress": { id: number; done: number; total: number; skipped: number; files_done: number; files_total: number; fraction: number };
   "dupes://group": { id: number; group: DupGroup };
-  "dupes://done": { id: number; ok: boolean; dibatalkan: boolean; basi: boolean; groups: number; pesan: string | null };
+  "dupes://done": { id: number; ok: boolean; dibatalkan: boolean; basi: boolean; groups: number; skipped: number | null; pesan: string | null };
   "archive://progress": { id: number; selesai: number; total: number };
   "archive://hit": { id: number; hits: Hit[] };
   "archive://done": { id: number; ok: boolean; dibatalkan: boolean; tidak_lengkap: boolean; total: number; pesan: string | null };

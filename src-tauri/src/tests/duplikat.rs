@@ -493,3 +493,52 @@ fn r17_salinan_terakhir_di_dalam_folder_yang_ikut_dipilih_tetap_ditolak() {
     let lain = target_palsu("Q:\\lain.bin", 5000);
     assert!(periksa_semua_salinan(&g, &[folder_palsu("Q:\\foto", 15000), lain], pembaca_rinci(vec![]), lama).is_ok());
 }
+
+#[test]
+fn r15_ru5_done_menyebut_jumlah_file_dilewati_walau_progres_dibatasi() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let env = Lingkungan::baru();
+    let (a, _b, _cc) = siapkan_tiga_salinan(&env);
+    // Dibuka tanpa berbagi: pencari tidak bisa membacanya, jadi dihitung dilewati.
+    let _kunci = std::fs::OpenOptions::new().read(true).share_mode(0).open(&a).unwrap();
+    c::start_dupes(&env.st, Some(1)).unwrap();
+    let d = env.em.tunggu("dupes://done");
+    assert_eq!(d["ok"], true, "{d}");
+    assert_eq!(d["skipped"], 1, "{d}");
+}
+
+#[test]
+fn r15_done_tanpa_hasil_tidak_mengaku_tahu_jumlah_dilewati() {
+    let env = Lingkungan::baru();
+    siapkan_tiga_salinan(&env);
+    let st = env.st.clone();
+    env.em.pada("dupes://group", move |_| {
+        c::cancel_dupes(&st);
+    });
+    c::start_dupes(&env.st, Some(1)).unwrap();
+    let d = env.em.tunggu("dupes://done");
+    assert_eq!(d["ok"], false);
+    assert!(d["skipped"].is_null() && d.as_object().unwrap().contains_key("skipped"), "{d}");
+}
+
+#[test]
+fn r15_dup_groups_menyebut_pekerjaan_dan_jeda_agar_bisa_diikuti_sesudah_dimuat_ulang() {
+    let env = Lingkungan::baru();
+    siapkan_tiga_salinan(&env);
+    let kosong = c::dup_groups(&env.st, 0, 10);
+    assert_eq!((kosong.berjalan, kosong.id, kosong.dijeda), (false, None, false));
+    let g = Gerbang::baru();
+    let g2 = g.clone();
+    env.em.pada("dupes://progress", move |_| g2.tahan());
+    let id = c::start_dupes(&env.st, Some(1)).unwrap().id;
+    g.tunggu_sampai();
+    let jalan = c::dup_groups(&env.st, 0, 10);
+    assert_eq!((jalan.berjalan, jalan.id, jalan.dijeda), (true, Some(id), false));
+    c::pause_dupes(&env.st, true);
+    assert!(c::dup_groups(&env.st, 0, 10).dijeda);
+    c::pause_dupes(&env.st, false);
+    g.buka();
+    env.em.tunggu("dupes://done");
+    let selesai = c::dup_groups(&env.st, 0, 10);
+    assert_eq!((selesai.berjalan, selesai.id, selesai.dijeda), (false, None, false));
+}

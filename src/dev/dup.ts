@@ -4,7 +4,8 @@
  *
  * `?duplikat=` memulai pencarian sendiri dan membawanya ke satu keadaan:
  *   jalan (berhenti di 41%) · jeda · batal · selesai · kosong · gagal · basi · dilewati · banyak (10.000 grup) ·
- *   seribu (satu grup berisi 1.000 salinan)
+ *   seribu (satu grup berisi 1.000 salinan) · muatulang (pencarian sudah berjalan saat halaman dibuka) ·
+ *   mirip (path yang hanya beda di tengah)
  */
 import { emit } from "@tauri-apps/api/event";
 import type { DupGroup, Preview, PreviewResult } from "../lib/types";
@@ -47,6 +48,8 @@ const CONTOH: DupGroup[] = [
 function isiGrup(cara: string | null): DupGroup[] {
   if (cara === "kosong") return [];
   if (cara === "banyak") return Array.from({ length: 10_000 }, (_, i) => grup(`g${i}`, `berkas_${i}.txt`, (20_000 - i) * 1024, 2));
+  // Path yang hanya berbeda di tengah: tahunnya harus tetap terbaca di tiap kartu.
+  if (cara === "mirip") return [grup("g-mirip", "IMG_0001.jpg", 4 * MB, 3, (k) => `D:\\Contoh\\Dokumentasi kegiatan ${2023 + k} semester pertama gelombang akhir`)];
   if (cara === "seribu") return [grup("g-seribu", "sampul.jpg", 3 * MB, 1000, (k) => `C:\\Contoh\\Ekspor\\Folder ${String(k + 1).padStart(4, "0")}`), ...CONTOH];
   return CONTOH;
 }
@@ -79,7 +82,7 @@ export function mockDuplikat(cara: string | null) {
       }
       void emit("dupes://progress", progres(i + 1));
       // "jalan" dan "jeda" berhenti di tengah: menunggu sampai dibatalkan.
-      if ((cara === "jalan" || cara === "jeda" || cara === "batal") && i === 4) {
+      if (((cara === "jalan" || cara === "muatulang") || cara === "jeda" || cara === "batal") && i === 4) {
         void emit("dupes://progress", { ...progres(i + 1), files_done: 1604, fraction: 0.41 });
         while (!j.batal) await tidur(200);
       }
@@ -94,6 +97,7 @@ export function mockDuplikat(cara: string | null) {
       dibatalkan: j.batal,
       basi: !j.batal && cara === "basi",
       groups: beres ? semua.length : 0,
+      skipped: beres ? (cara === "dilewati" ? 7 : 0) : null,
       pesan: j.batal ? "Pencarian duplikat dibatalkan" : cara === "basi" ? "Hasil pindaian berubah selama pencarian. Cari duplikat lagi." : cara === "gagal" ? "Pencarian duplikat berhenti tak terduga" : null,
     });
   }
@@ -117,7 +121,7 @@ export function mockDuplikat(cara: string | null) {
     },
     halaman(offset: number, limit: number) {
       const semua = [...(job ? mengalir : akhir)].sort(banding);
-      return { total: semua.length, total_savings: semua.reduce((n, g) => n + g.savings, 0), berjalan: job !== null, groups: semua.slice(offset, offset + Math.min(limit, 200)) };
+      return { total: semua.length, total_savings: semua.reduce((n, g) => n + g.savings, 0), berjalan: job !== null, id: job?.id ?? null, dijeda: job?.jeda ?? false, groups: semua.slice(offset, offset + Math.min(limit, 200)) };
     },
   };
 }
@@ -203,6 +207,8 @@ export function alamatContoh(path: string): string {
 }
 
 export function pratinjauContoh(path: string, entry?: string): PreviewResult {
+  // Satu salinan di contoh "mirip" tidak terbaca, untuk melihat keadaan gagal di kartu.
+  if (path.includes("Dokumentasi kegiatan 2024")) throw galat("tidak_ada", "File tidak ditemukan.");
   const ext = (entry ?? path).split(".").pop()?.toLowerCase() ?? "";
   const jenis = /^(jpe?g|png)$/.test(ext) ? "gambar" : /^(mp4|webm)$/.test(ext) ? "video" : /^(mp3|wav|m4a)$/.test(ext) ? "audio" : /^(zip|7z)$/.test(ext) ? "arsip" : ext === "txt" ? "teks" : /^(pdf|docx|xlsx)$/.test(ext) ? "dokumen" : "lainnya";
   const r = (preview: Preview): PreviewResult => ({ preview, ukuran: Math.round(3.4 * MB), mtime: 1_790_000_000, jenis });

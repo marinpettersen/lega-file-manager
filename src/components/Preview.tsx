@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { File, Folder } from "lucide-react";
+import { File, Folder, RotateCw } from "lucide-react";
 import { api, fileSrc, inlineToBlobUrl, toAppError } from "../lib/api";
 import { cx } from "../lib/cx";
 import { formatBytes, formatCount, formatWaktu, midTruncate } from "../lib/format";
@@ -82,6 +82,8 @@ export interface PreviewProps {
   mode?: ModePratinjau;
   /** Jawaban yang diterima, mis. untuk menampilkan EXIF di luar pratinjau. */
   onHasil?: (r: PreviewResult) => void;
+  /** Permintaan pratinjau gagal, mis. untuk mencoba salinan lain yang isinya sama. */
+  onGalat?: () => void;
   /** Bila diisi, entri file di daftar arsip bisa dipilih. */
   onPilihEntri?: (entry: string) => void;
   className?: string;
@@ -89,12 +91,14 @@ export interface PreviewProps {
 
 type Status = { kunci: string; hasil?: PreviewResult; galat?: string; lambat?: boolean };
 
-export function Preview({ path, kw, entry, mode = "penuh", onHasil, onPilihEntri, className }: PreviewProps) {
+export function Preview({ path, kw, entry, mode = "penuh", onHasil, onGalat, onPilihEntri, className }: PreviewProps) {
   const [ulang, setUlang] = useState(0);
   const kunci = JSON.stringify([path, entry ?? null, kw ?? null, ulang]);
   const [status, setStatus] = useState<Status>({ kunci });
   const terima = useRef(onHasil);
   terima.current = onHasil;
+  const tolak = useRef(onGalat);
+  tolak.current = onGalat;
 
   useEffect(() => {
     let hidup = true;
@@ -115,7 +119,11 @@ export function Preview({ path, kw, entry, mode = "penuh", onHasil, onPilihEntri
             setStatus({ kunci, hasil });
             terima.current?.(hasil);
           },
-          (e) => hidup && setStatus({ kunci, galat: toAppError(e).pesan }),
+          (e) => {
+            if (!hidup) return;
+            setStatus({ kunci, galat: toAppError(e).pesan });
+            tolak.current?.();
+          },
         )
         .finally(() => {
           clearTimeout(pewaktu);
@@ -135,7 +143,14 @@ export function Preview({ path, kw, entry, mode = "penuh", onHasil, onPilihEntri
   let isi: ReactNode;
   if (kini.hasil) isi = <IsiPratinjau key={kunci} r={kini.hasil} path={path} entry={entry} mode={mode} onPilihEntri={onPilihEntri} />;
   else if (kini.galat) {
-    isi = (
+    isi = mode === "kartu" ? (
+      <div className="flex h-full flex-col items-center justify-center" title={kini.galat}>
+        <span role="alert" className="sr-only">{kini.galat}</span>
+        <button type="button" aria-label="Coba lagi" title={`Coba lagi. ${kini.galat}`} onClick={() => setUlang((n) => n + 1)} className="rounded-control p-2 text-sec hover:text-text">
+          <RotateCw aria-hidden="true" size={16} />
+        </button>
+      </div>
+    ) : (
       <Catatan>
         <span role="alert">{kini.galat}</span>
         <Button size="sm" onClick={() => setUlang((n) => n + 1)}>Coba lagi</Button>
@@ -271,7 +286,7 @@ function Foto({ src, nama, mode }: { src: string; nama: string; mode: ModePratin
 
   if (keadaan === "gagal") return <Catatan>Gambar tidak bisa dimuat. File mungkin rusak, terlalu besar, atau sedang dipakai.</Catatan>;
   return (
-    <div className="relative flex h-full min-h-20 w-full items-center justify-center">
+    <div className={cx("relative flex h-full w-full items-center justify-center", mode !== "kartu" && "min-h-20")}>
       <canvas ref={kanvas} role="img" aria-label={`Foto ${nama}`} className={keadaan === "kanvas" ? "h-full w-full object-contain" : "hidden"} />
       {giliran && keadaan !== "kanvas" ? (
         <img

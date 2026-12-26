@@ -1055,3 +1055,45 @@ describe("sisa tinjauan sebelum Rapikan", () => {
     expect(ekor.textContent!.length).toBeLessThanOrEqual(12);
   });
 });
+
+describe("hapus dari Duplikat", () => {
+  const tekanDel = async () => {
+    await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
+    await jeda(0);
+  };
+  const lapor = (paths: string[]) => ({ op_id: 7, done: paths.map((from) => ({ from, to: null, size: 1, ok: true, error: null, dipulihkan: null })), skipped: [], bytes: 1, renamed: [], journal_error: null, dibatalkan: false, perlu_pindai_ulang: [], pohon_dibuang: [] });
+
+  it("r17_r28_ac9_del_mengirim_persis_pilihan_yang_disetujui_lewat_delete_duplicates_saja", async () => {
+    tb.timpa.delete_duplicates = () => lapor([A.files[1].path, A.files[2].path]);
+    await tampil();
+    await selesaiDengan(A, B);
+    await tekanDel();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await bukaGrup("alfa.txt");
+    await klik(centang("alfa.txt"));
+    await klik(radio(A.files[2].path));
+    const disetujui = pilihanHapus()!;
+    await tekanDel();
+    const d = screen.getByRole("alertdialog");
+    expect(d.textContent).toContain("Hapus 2 file ke Recycle Bin?");
+    expect(d.textContent).toContain("Satu salinan di setiap grup tetap disimpan");
+    expect(d.textContent).not.toContain(A.files[2].path);
+    await jeda(420);
+    await act(async () => void fireEvent.click(within(d).getByRole("button", { name: "Hapus ke Recycle Bin" }), { detail: 1 }));
+    await jeda(40);
+    expect(tb.dipanggil("delete_duplicates")).toEqual([{ selections: disetujui.pilihan }]);
+    expect(tb.dipanggil("delete_items")).toEqual([]);
+  });
+
+  it("r17_r28_pilihan_yang_berubah_selagi_dialog_terbuka_mematikan_konfirmasi", async () => {
+    await tampil();
+    await selesaiDengan(A, B);
+    await bukaGrup("alfa.txt");
+    await klik(centang("alfa.txt"));
+    await tekanDel();
+    await act(async () => useDup.setState({ simpan: new Map([["alfa", A.files[1].path]]) }));
+    const tombolHapus = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Hapus ke Recycle Bin" });
+    expect(tombolHapus).toBeDisabled();
+    expect(tb.dipanggil("delete_duplicates")).toEqual([]);
+  });
+});

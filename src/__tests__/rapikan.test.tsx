@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import App from "../App";
@@ -78,11 +78,15 @@ describe("keadaan", () => {
   it("r19_debounce_200ms_hanya_kata_terakhir_dicari_dan_isian_tetap", async () => {
     await tampil();
     isian().focus();
+    // Jam dipegang test: dengan jam sungguhan, mesin yang sibuk bisa melewati 200 ms sebelum pemeriksaan pertama.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await ketik("z", 0);
     await ketik("ze", 0);
-    await ketik("zet", 100);
+    await ketik("zet", 0);
+    await act(async () => void vi.advanceTimersByTime(199));
     expect(tb.dipanggil("search")).toHaveLength(0);
-    await jeda(160);
+    await act(async () => void vi.advanceTimersByTime(61));
+    vi.useRealTimers();
     expect(tb.dipanggil("search").map((a) => a.kw)).toEqual(["zet"]);
     expect(isian()).toHaveValue("zet");
     expect(document.activeElement).toBe(isian());
@@ -953,4 +957,33 @@ describe("model relevansi", () => {
     expect(ulang).toBe(true);
     lepas();
   }, 120_000);
+});
+
+describe("hapus dari Rapikan", () => {
+  it("r28_r22_del_menghapus_persis_yang_tercentang_dan_menyebut_yang_dicentang_otomatis", async () => {
+    tb.timpa.delete_items = (a) => laporan(a.paths as string[]);
+    await cari([A, B, M]);
+    await act(async () => (document.activeElement as HTMLElement | null)?.blur());
+    await klik(kotak(B.path));
+    const disetujui = [...terpilih()];
+    expect(disetujui).toEqual([A.path]);
+    await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
+    const d = screen.getByRole("alertdialog");
+    expect(d.textContent).toContain("Hapus 1 item ke Recycle Bin?");
+    expect(d.textContent).toContain("dicentang otomatis");
+    expect(d.textContent).not.toContain("Zeta.xlsx");
+    await jeda(420);
+    await act(async () => void fireEvent.click(within(d).getByRole("button", { name: "Hapus ke Recycle Bin" }), { detail: 1 }));
+    await jeda(40);
+    expect(tb.dipanggil("delete_items")).toEqual([{ paths: disetujui }]);
+  });
+
+  it("r28_daftar_yang_berubah_selagi_dialog_terbuka_mematikan_konfirmasi", async () => {
+    await cari([A, B]);
+    await act(async () => (document.activeElement as HTMLElement | null)?.blur());
+    await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
+    await act(async () => useRapikan.setState({ usang: true }));
+    expect(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Hapus ke Recycle Bin" })).toBeDisabled();
+    expect(tb.dipanggil("delete_items")).toEqual([]);
+  });
 });

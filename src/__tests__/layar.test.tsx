@@ -111,11 +111,18 @@ afterEach(() => {
   clearMocks();
 });
 
-const petaEl = () => screen.getByRole("group", { name: "Peta folder" });
-const petak = (nama: RegExp) => within(petaEl()).getByRole("button", { name: nama });
-const tabel = () => screen.getByRole("grid");
-const baris = (nama: string) => within(tabel()).getAllByRole("row").find((r) => r.textContent?.includes(nama))!;
-const remah = () => screen.getByRole("navigation", { name: "Lokasi folder" });
+// Pencari dipakai berulang di dalam `waitFor`. `getByRole` memindai seluruh dokumen dan menghitung gaya tiap elemen, dan di
+// bawah beban seluruh suite itu melewati batas 5 detik. Di sini dicari lewat role dan aria-label yang sama, tetap harus tepat satu.
+const satu = (el: HTMLElement[], apa: string) => {
+  if (el.length !== 1) throw new Error(`${apa}: ada ${el.length}`);
+  return el[0];
+};
+const cari = (pilih: string, dari: ParentNode = document) => [...dari.querySelectorAll<HTMLElement>(pilih)];
+const petaEl = () => satu(cari('[role="group"][aria-label="Peta folder"]'), "peta");
+const petak = (nama: RegExp) => satu(cari("button", petaEl()).filter((e) => nama.test(e.getAttribute("aria-label") ?? "")), String(nama));
+const tabel = () => satu(cari('[role="grid"]'), "tabel");
+const baris = (nama: string) => cari('[role="row"]', tabel()).find((r) => r.textContent?.includes(nama))!;
+const remah = () => satu(cari('nav[aria-label="Lokasi folder"]'), "remah");
 const bawah = () => screen.getByRole("contentinfo");
 const tekan = (key: string, target: Element = document.body) => fireEvent.keyDown(target, { key });
 async function buka() {

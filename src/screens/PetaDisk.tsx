@@ -18,9 +18,11 @@ import { cx } from "../lib/cx";
 import { gabungPath } from "../lib/path";
 import { usePindai } from "../lib/scan";
 import { useShortcut } from "../lib/shortcuts";
+import { mintaHapus } from "../lib/actions";
+import { peringatanSalinan } from "../lib/salinan";
 import { useApp, useSelectedDrive } from "../lib/store";
 import type { AppError, Child, ChildrenView, SortKey } from "../lib/types";
-import { bisaDimasuki, kunciAnak, penjelasan, Treemap, ukuranTeks } from "../treemap/Treemap";
+import { bisaDimasuki, kunciAnak, penjelasan, Treemap, ukuranTeks, TERLINDUNGI } from "../treemap/Treemap";
 import { BilahPilihan, Gembok, useDriveHilang, useSekarang } from "./umum";
 
 /** Jumlah baris tabel per permintaan. */
@@ -129,6 +131,30 @@ export interface Sasaran {
 export function sasaranPilihan(): Sasaran | null {
   const s = usePeta.getState();
   return s.memuat || s.usang || usePindai.getState().memuatDaftar ? null : itemPilihan(s);
+}
+
+/** Hapus item terpilih: hanya sasaran yang sah, dan hanya lewat dialog konfirmasi (R-28, R-12). */
+function hapusPilihan(): void {
+  const s = sasaranPilihan();
+  if (!s || s.item.protected) return;
+  const { item, path } = s;
+  const revisi = usePindai.getState().revisi;
+  const takPasti = item.unreadable || (item.tidak_lengkap && item.size === 0);
+  mintaHapus({
+    perintah: { jenis: "item", paths: [path] },
+    jumlah: 1,
+    satuan: "item",
+    berkas: takPasti || item.tidak_lengkap ? null : item.files,
+    bytes: takPasti ? null : item.size,
+    tidakLengkap: item.tidak_lengkap,
+    paths: [path],
+    peringatan: peringatanSalinan([path]),
+    masihSama: () => {
+      const kini = sasaranPilihan();
+      return kini !== null && kini.path === path && kini.item.size === item.size && usePindai.getState().revisi === revisi;
+    },
+    ikuti: (cek) => usePeta.subscribe(cek),
+  });
 }
 
 /** Item terpilih untuk DITAMPILKAN (sorot dan bilah bawah), juga selagi dimuat ulang. Bukan sasaran aksi. */
@@ -554,6 +580,7 @@ function Isi({ data }: { data: ChildrenView }) {
   const naik = () => induk !== null && pindah(induk, data.crumbs[data.crumbs.length - 1][1]);
   const masuk = (c: Child) => bisaDimasuki(c) && c.id !== null && pindah(c.id);
   useShortcut("Backspace", naik, { enabled: induk !== null });
+  useShortcut("Delete", hapusPilihan);
 
   const pilihIndeks = (i: number) => {
     const c = ambilBaris(i);
@@ -715,9 +742,19 @@ function Isi({ data }: { data: ChildrenView }) {
           menunggu={memuat || memuatDaftar}
           usang={usang}
           keterangan={usang && !memuat ? "Daftar ini belum diperbarui. Tekan Coba lagi di atas." : penjelasan(terpilih)}
+          hapus={{
+            alasan: lainnya
+              ? "Pilih satu item untuk dihapus"
+              : terpilih.protected
+                ? TERLINDUNGI
+                : !sasaran || memuat || memuatDaftar || usang
+                  ? "Tunggu daftar selesai diperbarui"
+                  : null,
+            onHapus: hapusPilihan,
+          }}
         />
       ) : jumlah > 0 ? (
-        <BilahPilihan nama={null} kosong={!memuatPilihan} ukuran="" path={null} terlindungi={false} />
+        <BilahPilihan nama={null} kosong={!memuatPilihan} ukuran="" path={null} terlindungi={false} hapus={{ alasan: "Pilih item dulu", onHapus: hapusPilihan }} />
       ) : null}
       {daftar ? <DaftarTidakTerbaca root={data.root} node={data.node} versi={data.versi} onClose={() => setDaftar(false)} /> : null}
     </section>

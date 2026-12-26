@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Copy, Eraser, File, FolderInput, HardDrive, History, LayoutGrid, Trash2, TriangleAlert, Unplug, Usb, type LucideIcon } from "lucide-react";
-import { api, toAppError } from "../lib/api";
+import { mintaKosongkanBin } from "../lib/actions";
 import { driveFree, driveLetter, driveTitle, isLowSpace, recycleText, recycleView, usedFraction } from "../lib/drive";
 import { formatCount, NA } from "../lib/format";
 import { cx } from "../lib/cx";
 import { MENU_ROW } from "../lib/layout";
-import { notify, useApp, useSelectedDrive, type Screen } from "../lib/store";
+import { useApp, useSelectedDrive, type Screen } from "../lib/store";
 import type { DriveDto } from "../lib/types";
 import { Button } from "./Button";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { Meter } from "./Meter";
 import { Num } from "./Num";
 import { Spinner } from "./Spinner";
@@ -119,7 +118,6 @@ export function Sidebar() {
   const { root: terpilih } = useSelectedDrive();
   const historyCount = useApp((s) => s.historyCount);
   const riwayatMati = useApp((s) => s.status?.riwayat_tersedia === false);
-  const [kosongkan, setKosongkan] = useState<DriveDto | null>(null);
 
   const daftarDrive = useRef<HTMLDivElement>(null);
   const [adaSisa, setAdaSisa] = useState(false);
@@ -135,21 +133,6 @@ export function Sidebar() {
     amati.observe(el);
     return () => amati.disconnect();
   }, [drives]);
-
-  async function jalankanKosongkan(d: DriveDto) {
-    try {
-      const r = await api.emptyRecycleBin({ drive: d.root });
-      const s = useApp.getState();
-      notify.dibebaskan({ freed: r.freed, detail: r.peringatan ?? `Recycle Bin drive ${driveLetter(d)} dikosongkan` });
-      void s.refreshDrives();
-      void s.loadHistoryCount();
-    } catch (e) {
-      useApp.getState().pushToast({ tone: "error", message: `Recycle Bin drive ${driveLetter(d)} gagal dikosongkan. ${toAppError(e).pesan}` });
-      throw e; // dialog menampilkannya juga dan membiarkan pengguna mencoba lagi
-    }
-  }
-
-  const rb = kosongkan ? recycleView(kosongkan) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -173,7 +156,7 @@ export function Sidebar() {
             )
           ) : (
             drives.map((d) => (
-              <KartuDrive key={d.root} drive={d} dipilih={d.root === terpilih} onPilih={() => selectDrive(d.root)} onKosongkan={() => setKosongkan(d)} />
+              <KartuDrive key={d.root} drive={d} dipilih={d.root === terpilih} onPilih={() => selectDrive(d.root)} onKosongkan={() => mintaKosongkanBin(d.root)} />
             ))
           )}
         </div>
@@ -219,18 +202,6 @@ export function Sidebar() {
         />
       </ul>
 
-      <ConfirmDialog
-        open={kosongkan !== null && rb?.jenis === "ada"}
-        onClose={() => setKosongkan(null)}
-        onConfirm={() => (kosongkan ? jalankanKosongkan(kosongkan) : undefined)}
-        title={kosongkan ? `Kosongkan Recycle Bin drive ${driveLetter(kosongkan)}?` : ""}
-        permanent={
-          rb?.jenis === "ada" && kosongkan
-            ? { scope: `Recycle Bin drive ${driveLetter(kosongkan)}`, size: rb.bytes, count: rb.items, extra: "Item yang dihapus di luar Lega ikut terhapus." }
-            : undefined
-        }
-        confirmLabel="Kosongkan Recycle Bin"
-      />
     </div>
   );
 }

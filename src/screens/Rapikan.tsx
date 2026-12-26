@@ -9,7 +9,10 @@ import { Num } from "../components/Num";
 import { Preview } from "../components/Preview";
 import { Radio } from "../components/Radio";
 import { BottomBar } from "../components/Shell";
-import { useAksi } from "../lib/actions";
+import { mintaHapus, useAksi } from "../lib/actions";
+import { peringatanSalinan } from "../lib/salinan";
+import { useShortcut } from "../lib/shortcuts";
+import { TombolHapus } from "../components/TombolHapus";
 import { Switch } from "../components/Switch";
 import { TeksPath } from "../components/TeksPath";
 import { Sorot } from "../components/TextContent";
@@ -397,8 +400,44 @@ export function useAlasanPindah(jumlah: number): string | null {
 
 export const ukuranPilihan = (p: Pilihan): string => ukuranTeks({ size: p.bytes, unreadable: false, tidak_lengkap: p.tidakLengkap });
 
+/** Hapus item yang ditandai relevan, persis daftar yang akan dipindahkan, lewat dialog konfirmasi (R-28). */
+function hapusRelevan(): void {
+  const s = useRapikan.getState();
+  const p = pilihanRapikan();
+  if (s.pindah || s.usang || s.fasa !== "siap" || s.arsip.status === "jalan" || s.kw.trim() !== s.kwHasil || p.paths.length === 0) return;
+  const scan = usePindai.getState();
+  if (scan.berjalan !== null || scan.memuatDaftar) return;
+  const paths = [...p.paths];
+  const sidik = JSON.stringify(paths);
+  const kw = s.kwHasil;
+  const revisi = scan.revisi;
+  const hit = new Map(p.hits.map((h) => [h.path, h]));
+  const adaFolder = paths.some((x) => hit.get(x)?.is_dir);
+  const otomatis = paths.filter((x) => !s.pilihan.has(x)).length;
+  const bukan = p.ikut.size > 0 ? p.hits.reduce((n, h) => n + (p.ikut.has(h.path) && !relevan(h, s.pilihan) ? 1 : 0), 0) : 0;
+  mintaHapus({
+    perintah: { jenis: "item", paths },
+    jumlah: paths.length,
+    satuan: "item",
+    berkas: adaFolder ? null : paths.length,
+    bytes: p.tidakLengkap && p.bytes === 0 ? null : p.bytes,
+    tidakLengkap: p.tidakLengkap,
+    paths,
+    peringatan: [
+      ...(bukan > 0 ? [`Ikut terhapus di dalam folder: ${formatCount(bukan)} hasil yang Anda tandai Bukan.`] : []),
+      ...(otomatis > 0 ? [`${formatCount(otomatis)} item dicentang otomatis karena namanya cocok. Periksa daftarnya sebelum menghapus.`] : []),
+      ...peringatanSalinan(paths),
+    ],
+    masihSama: () => {
+      const k = useRapikan.getState();
+      return !k.usang && k.kwHasil === kw && k.kw.trim() === kw && usePindai.getState().revisi === revisi && JSON.stringify(pilihanRapikan().paths) === sidik;
+    },
+  });
+}
+
 function BilahPindah({ p }: { p: Pilihan }) {
   const alasan = useAlasanPindah(p.paths.length);
+  useShortcut("Delete", hapusRelevan);
   const tujuan = useRapikan((s) => s.tujuan);
   const kw = useRapikan((s) => s.kwHasil);
   const n = formatCount(p.paths.length);
@@ -416,12 +455,13 @@ function BilahPindah({ p }: { p: Pilihan }) {
       }
       right={
         <>
-          <Button disabled={alasan !== null} title={label ?? undefined} onClick={() => useRapikan.getState().bukaDialog()} className="max-w-72">
+          <Button disabled={alasan !== null} title={label ?? undefined} onClick={() => useRapikan.getState().bukaDialog()} className="max-w-56">
             <span className="truncate">Pindahkan ke: {label ? midTruncate(label, 24) : "pilih tujuan"}</span>
           </Button>
           <Button kind="primary" icon={FolderInput} disabled={alasan !== null} onClick={() => useRapikan.getState().bukaDialog()}>
             Pindahkan {n} item
           </Button>
+          <TombolHapus alasan={alasan} onHapus={hapusRelevan} />
         </>
       }
     />

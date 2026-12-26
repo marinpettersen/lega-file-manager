@@ -148,12 +148,12 @@ export const notify = {
       duration: a.duration ?? 10_000,
     });
   },
-  dibebaskan(a: { freed: number | null; detail?: string; duration?: number }): string {
+  dibebaskan(a: { freed: number | null; tempat?: string; detail?: string; duration?: number }): string {
     const id = `toast-${++nomorToast}`;
     const dasar = { id, tone: "success" as const, duration: a.duration ?? 10_000 };
     const item: ToastItem =
       a.freed == null
-        ? { ...dasar, message: "Recycle Bin dikosongkan. Ruang yang dibebaskan Tidak tersedia.", detail: a.detail }
+        ? { ...dasar, message: `${a.tempat ?? "Recycle Bin"} dikosongkan. Ruang yang dibebaskan Tidak tersedia.`, detail: a.detail }
         : { ...dasar, figure: bytesOrNA(a.freed), message: "dibebaskan", detail: a.detail };
     useApp.setState({ toasts: [...useApp.getState().toasts, item] });
     return id;

@@ -9,7 +9,7 @@
  * - Satu path satu baris. Item di dalam folder yang relevan ikut bersama foldernya dan tidak dihitung lagi.
  */
 import { create } from "zustand";
-import { mulai, PESAN_SIBUK, saatUrungkan, selesai, urungkan } from "./actions";
+import { DITOLAK_DI_AWAL, mulai, PESAN_SIBUK, saatUrungkan, selesai, urungkan } from "./actions";
 import { api, createJobTracker, on, toAppError } from "./api";
 import { usePindai } from "./scan";
 import { useApp } from "./store";
@@ -18,8 +18,6 @@ import type { AppError, Dest, Events, Hit, OpReport, SearchOpts } from "./types"
 export const JEDA_KETIK_MS = 200;
 /** Batas hasil yang dimuat; yang melebihinya dinyatakan di layar dan tidak ikut dipindahkan. */
 export const MAKS_HASIL = 20_000;
-/** Galat pindah yang terjadi sebelum satu file pun disentuh. */
-const DITOLAK_DI_AWAL = new Set(["terlindungi", "operasi_berjalan", "riwayat_tidak_tersedia", "riwayat_tidak_bisa_ditulis", "path_tidak_valid", "path_tidak_dipindai", "path_ambigu", "akar_pindaian", "tidak_berlaku"]);
 const PER_HALAMAN = 2000;
 
 export type Grup = "nama" | "mirip" | "arsip" | "belum" | "tertutup";

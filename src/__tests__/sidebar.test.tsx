@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { Sidebar } from "../components/Sidebar";
+import { DialogOperasi } from "../components/DialogOperasi";
 import { StatusNotice } from "../components/StatusNotice";
 import { AppToolbar } from "../components/AppToolbar";
 import { driveFree, recycleText } from "../lib/drive";
@@ -72,7 +73,7 @@ describe("Sidebar", () => {
       return null;
     });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    render(<Sidebar />);
+    render(<><Sidebar /><DialogOperasi /></>);
     fireEvent.click(within(kartu("C:\\")).getByRole("button", { name: /Kosongkan Recycle Bin/ }));
     const d = screen.getByRole("alertdialog");
     expect(d).toHaveTextContent("permanen");

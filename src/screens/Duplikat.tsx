@@ -12,12 +12,15 @@ import { TeksPath } from "../components/TeksPath";
 import { ColumnHeader, GridCell, VirtualList } from "../components/VirtualList";
 import { api, toAppError } from "../lib/api";
 import { cx } from "../lib/cx";
-import { simpanan, useDup, usePilihanHapus, AMBANG_BAWAAN, type AturanSimpan } from "../lib/dupes";
+import { simpanan, useDup, usePilihanHapus, AMBANG_BAWAAN, type AturanSimpan, pilihanHapus } from "../lib/dupes";
 import { formatBytes, formatCount, formatExif } from "../lib/format";
 import { ROW_TWO_LINES } from "../lib/layout";
 import { namaDanFolder } from "../lib/path";
 import { usePindai } from "../lib/scan";
 import { useApp, useSelectedDrive } from "../lib/store";
+import { mintaHapus } from "../lib/actions";
+import { useShortcut } from "../lib/shortcuts";
+import { TombolHapus } from "../components/TombolHapus";
 import type { DupFile, DupGroup, Exif, PreviewResult } from "../lib/types";
 import { Bandingkan, DaftarSalinan, isFoto, kalimatTanda } from "./DupSalinan";
 import { NamaTengah } from "./umum";
@@ -298,8 +301,30 @@ function Dilepas() {
   ) : null;
 }
 
+/** Hapus salinan yang ditandai: hanya lewat `pilihanHapus`, dibekukan saat dialog dibuka (R-17, R-28). */
+function hapusDuplikat(): void {
+  const v = pilihanHapus();
+  if (!v) return;
+  const sidik = JSON.stringify(v);
+  const revisi = usePindai.getState().revisi;
+  const terlindungi = new Set(v.pilihan.flatMap((p) => useDup.getState().grup.get(p.group)?.files.filter((f) => f.protected && f.path !== p.keep).map((f) => f.path) ?? []));
+  mintaHapus({
+    perintah: { jenis: "duplikat", pilihan: v.pilihan },
+    jumlah: v.berkas,
+    satuan: "file",
+    berkas: v.berkas,
+    bytes: v.bytes,
+    tidakLengkap: false,
+    paths: v.paths,
+    peringatan: terlindungi.size > 0 ? [`${formatCount(terlindungi.size)} file ada di area terlindungi dan akan dilewati.`] : [],
+    catatan: "Satu salinan di setiap grup tetap disimpan.",
+    masihSama: () => usePindai.getState().revisi === revisi && JSON.stringify(pilihanHapus()) === sidik,
+  });
+}
+
 function Bilah({ onLewati }: { onLewati: () => void }) {
   const nilai = usePilihanHapus();
+  useShortcut("Delete", hapusDuplikat);
   const tandai = useDup((s) => s.tandai.size);
   const grup = useDup((s) => s.grup);
   const fasa = useDup((s) => s.fasa);
@@ -330,17 +355,23 @@ function Bilah({ onLewati }: { onLewati: () => void }) {
         </p>
       }
       right={
-        buka !== null ? (
-          <Button
-            onClick={() => {
-              setAkhir(urutan.indexOf(buka) === urutan.length - 1 ? buka : null);
-              useDup.getState().lewati();
-              onLewati();
-            }}
-          >
-            Lewati grup
-          </Button>
-        ) : null
+        <>
+          {buka !== null ? (
+            <Button
+              onClick={() => {
+                setAkhir(urutan.indexOf(buka) === urutan.length - 1 ? buka : null);
+                useDup.getState().lewati();
+                onLewati();
+              }}
+            >
+              Lewati grup
+            </Button>
+          ) : null}
+          <TombolHapus
+            alasan={nilai ? null : tandai === 0 ? "Tandai grup dulu" : "Tunggu sampai daftar pasti"}
+            onHapus={hapusDuplikat}
+          />
+        </>
       }
     />
   );

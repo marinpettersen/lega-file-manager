@@ -1,4 +1,5 @@
 /** Potongan bersama untuk dialog hasil operasi: daftar item yang gagal, galat riwayat, dan tawaran pindai ulang. */
+import { cx } from "../lib/cx";
 import { midTruncate, formatCount } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { OpReport } from "../lib/types";
@@ -36,13 +37,18 @@ export function Sesudah({ r, tutup }: { r: OpReport; tutup: () => void }) {
   );
 }
 
-export function DaftarItem({ label, items }: { label: string; items: { path: string; pesan?: string }[] }) {
+/** `ringkas`: tanpa gulir sendiri dan path dipotong di tengah, untuk dialog yang menggulir sebagai satu bidang. */
+export function DaftarItem({ label, items, ringkas }: { label: string; items: { path: string; pesan?: string }[]; ringkas?: boolean }) {
   if (items.length === 0) return null;
   return (
-    <ul aria-label={label} tabIndex={0} className="max-h-48 overflow-auto rounded-control border border-line p-2 text-small">
+    <ul
+      aria-label={label}
+      tabIndex={ringkas ? undefined : 0}
+      className={cx("shrink-0 rounded-control border border-line p-2 text-small", !ringkas && "max-h-48 overflow-auto")}
+    >
       {items.slice(0, MAKS_DAFTAR).map((g, i) => (
-        <li key={i} className="py-1">
-          <span className="text-text"><TeksPath teks={g.path} /></span>
+        <li key={i} className="py-1" title={ringkas ? g.path : undefined}>
+          <span className="text-text"><TeksPath teks={ringkas ? midTruncate(g.path, 58) : g.path} /></span>
           {g.pesan ? <span className="block text-sec">{g.pesan}</span> : null}
         </li>
       ))}

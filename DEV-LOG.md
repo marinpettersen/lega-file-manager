@@ -2,6 +2,28 @@
 
 Entri terbaru di atas.
 
+## 2026-12-26 — Tugas 19: alur hapus, Riwayat, Recycle Bin
+- **Apa** (R-12, R-17, R-28 sampai R-35, R-28a, R-U5 sampai R-U7, AC-7, AC-9, AC-16 sampai AC-19, AC-21, AC-22): tombol "Hapus" (garis merah) dan Del di Peta Disk, File Besar, Duplikat, dan Rapikan; dialog konfirmasi; tawaran karantina untuk item yang ditolak Recycle Bin; ringkasan hasil campuran; layar Riwayat (halaman, detail, urungkan, kosongkan karantina, Recycle Bin per drive); Ctrl+Z dengan konfirmasi yang menyebut operasinya.
+- **Keputusan, kenapa:**
+  - Semua operasi lewat `src/lib/actions.ts`: satu operasi pada satu waktu, pindah termasuk; laporan diterapkan ke hasil pindaian.
+  - Yang dikirim adalah daftar yang dibekukan saat dialog dibuka. Bila sumbernya berubah, tombol merah mati, dan diperiksa sekali lagi saat dikirim.
+  - **File Besar tidak lagi memilih baris pertama sendiri**: hanya yang dipilih pengguna yang bisa dihapus.
+  - Rapikan ikut mendapat hapus ("dari setiap layar"), dengan peringatan bila ada item yang dicentang otomatis karena namanya cocok (R-22).
+  - Peringatan "semua salinan" hanya muncul bila pencarian duplikat yang masih berlaku memang tahu seluruh salinan grupnya.
+  - Karantina adalah keputusan tersendiri: fokus awal di "Tutup", klik sisa dari tombol merah diabaikan.
+  - Toast hapus ditunda selagi ringkasan campuran terbuka, supaya tidak menutupi tombolnya.
+- **Ditemukan saat melihat tangkapan layar:** ringkasan campuran di 960x600 membuka di bagian bawah dan judulnya hilang (kini judul dan tombol menempel, satu bidang gulir); toast menutupi dialog; status "Tidak selesai" terpotong di baris Riwayat (status kini di depan).
+- **Kontrak:** tidak ada perubahan backend.
+- **Verifikasi:** `npm test`, `npm run build`, `cargo test -p lega-core`, `cargo test -p lega`, clippy `-D warnings` (angka di laporan tugas). Edge headless dengan mock, dua tema, 1200x800 dan 960x600; jalan Tab dengan tombol nyata (CDP): semua fokus bercincin, Esc mengembalikan fokus, Enter di "Batal" membatalkan, toast "Urungkan" tercapai. Aplikasi Tauri nyata tidak dijalankan; Recycle Bin sungguhan tidak disentuh.
+- **Bukti gagal:** uji mutasi (klik ganda tidak dijaga, dialog usang tidak dikunci, tanpa pemeriksaan saat kirim, File Besar memilih sendiri, urungkan tanpa `op_id`, path berubah saat dikirim, karantina tanpa jaga klik, fokus bukan di "Batal"): semuanya membuat test gagal. Uji acak `hapusAcak.test.tsx` (3 benih, model sendiri, jam dipegang test).
+- **Checklist UI (R-U8):** *unslop* (mode polish): tanpa amber, gradien, warna literal, emoji, atau huruf kapital paksa; merah penuh hanya di dialog. *NN/g:* pencegahan kesalahan (fokus di Batal, daftar beku, tombol mati dengan sebab), kendali (urungkan dari toast, Riwayat, Ctrl+Z), status (dialog "Menghapus…", status Riwayat), pemulihan (karantina, "Coba lagi", "Pindai ulang"). *Laws of UX:* Fitts (tombol di bilah bawah), Von Restorff (satu tombol merah per dialog), Hick (dua pilihan per keputusan). *ui-ux-pro-max:* data pencariannya tidak ada di folder skill, diperiksa manual.
+- **Cek manual bersama pemilik — BELUM dikerjakan** (langkah 2 tugas; pakai file contoh yang dibuat untuk ini saja):
+  - [ ] USB exFAT tanpa Recycle Bin: Hapus satu file contoh. Harus ditolak, "Tidak ada yang dihapus", lalu karantina ditawarkan.
+  - [ ] Karantina file itu, urungkan dari Riwayat, karantina lagi, lalu "Kosongkan". Hanya file contoh yang hilang.
+  - [ ] Drive D:: hapus file contoh, lihat di Recycle Bin Windows, urungkan dengan Ctrl+Z, cek isinya sama.
+  - [ ] Drive D:: perkecil kapasitas Recycle Bin, hapus file contoh yang lebih besar. Harus ditolak, bukan terhapus permanen. Kembalikan kapasitasnya.
+  - [ ] "Kosongkan Recycle Bin" hanya bila isi Recycle Bin drive itu memang boleh hilang; cek angka "dibebaskan".
+
 ## 2026-12-25 — Tugas 18: putaran perbaikan 1 (satuan progres, batas hasil, kecepatan cari, tata letak)
 - **Apa dan kenapa** (R-4, R-12, R-19, R-20, R-21, R-23, R-26, R-27, R-33, R-35, R-36, R-37, R-U2, R-U4 sampai R-U7):
   - **Progres pindah** menulis byte sebagai "1 item" dari jumlah byte. Kini "419 MB dari 840 MB · 49%" plus jumlah item (`move_items_berhitung`, `item_selesai`, `item_total`).

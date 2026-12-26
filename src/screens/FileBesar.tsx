@@ -12,6 +12,10 @@ import { ROW_TWO_LINES } from "../lib/layout";
 import { namaDanFolder } from "../lib/path";
 import { usePindai } from "../lib/scan";
 import { useApp, useSelectedDrive } from "../lib/store";
+import { mintaHapus } from "../lib/actions";
+import { peringatanSalinan } from "../lib/salinan";
+import { useShortcut } from "../lib/shortcuts";
+import { TERLINDUNGI } from "../treemap/Treemap";
 import type { BigFile, BigKind, TopFiles } from "../lib/types";
 import { BilahPilihan, Gembok, useSekarang } from "./umum";
 
@@ -95,7 +99,31 @@ export function FileBesar() {
 
   const items = useMemo(() => (ada ? (hasil?.items ?? []) : []), [ada, hasil]);
   const kunciBaris = useCallback((i: number) => kunciFile(items[i]), [items]);
-  const terpilih = items.find((f) => kunciFile(f) === pilih) ?? items[0] ?? null;
+  // Hanya yang dipilih pengguna: tidak ada baris yang terpilih sendiri, supaya tidak ada yang terhapus tanpa dipilih.
+  const posisi = useMemo(() => (pilih === null ? -1 : items.findIndex((f) => kunciFile(f) === pilih)), [items, pilih]);
+  const terpilih = posisi < 0 ? null : items[posisi];
+  const memuatDaftar = usePindai((s) => s.memuatDaftar);
+  const alasanHapus = !terpilih ? "Pilih file dulu" : terpilih.protected ? TERLINDUNGI : memuat || memuatDaftar ? "Tunggu daftar selesai diperbarui" : null;
+  function hapus() {
+    if (alasanHapus !== null || !terpilih) return;
+    const { path, size } = terpilih;
+    const revisiAwal = usePindai.getState().revisi;
+    mintaHapus({
+      perintah: { jenis: "item", paths: [path] },
+      jumlah: 1,
+      satuan: "item",
+      berkas: 1,
+      bytes: size,
+      tidakLengkap: false,
+      paths: [path],
+      peringatan: peringatanSalinan([path]),
+      masihSama: () => {
+        const p = usePindai.getState();
+        return p.revisi === revisiAwal && !p.memuatDaftar;
+      },
+    });
+  }
+  useShortcut("Delete", hapus);
   const usang = scans?.filter((s) => s.perlu_pindai_ulang) ?? [];
 
   if (scans === null && galatDaftar) {
@@ -164,7 +192,7 @@ export function FileBesar() {
             rowHeight={ROW_TWO_LINES}
             count={items.length}
             getKey={kunciBaris}
-            activeKey={terpilih ? kunciFile(terpilih) : undefined}
+            activeIndex={posisi < 0 ? null : posisi}
             onActiveKeyChange={(k) => setPilih(String(k))}
             header={
               <>
@@ -199,7 +227,16 @@ export function FileBesar() {
       ) : galat ? null : (
         <p className="text-body text-sec">Memuat…</p>
       )}
-      {terpilih ? <BilahPilihan nama={namaDanFolder(terpilih.path).nama} ukuran={formatBytes(terpilih.size)} path={terpilih.path} terlindungi={terpilih.protected} /> : null}
+      {items.length > 0 ? (
+        <BilahPilihan
+          nama={terpilih ? namaDanFolder(terpilih.path).nama : null}
+          kosong={!terpilih}
+          ukuran={terpilih ? formatBytes(terpilih.size) : ""}
+          path={terpilih?.path ?? null}
+          terlindungi={terpilih?.protected ?? false}
+          hapus={{ alasan: alasanHapus, onHapus: hapus }}
+        />
+      ) : null}
     </section>
   );
 }

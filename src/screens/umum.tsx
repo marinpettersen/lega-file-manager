@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, Lock } from "lucide-react";
 import { Button } from "../components/Button";
+import { TombolHapus } from "../components/TombolHapus";
 import { Num } from "../components/Num";
 import { BottomBar } from "../components/Shell";
 import { api, toAppError } from "../lib/api";
@@ -40,10 +41,9 @@ export function useDriveHilang(path: string | null): string | null {
 }
 
 /**
- * Bilah bawah: item terpilih dan "Buka di Explorer" (R-38). Tombol hapus belum ditampilkan sampai alur hapus dibuat;
- * yang membuatnya harus menolak item terlindungi (R-12).
+ * Bilah bawah: item terpilih, "Buka di Explorer" (R-38), dan Hapus. Item terlindungi tidak bisa dihapus (R-12).
  */
-export function BilahPilihan({ nama, kosong, ukuran, path, menunggu, usang, terlindungi, keterangan }: { /** null = tidak ada item yang bisa dikenai aksi: barisnya belum dimuat, atau (`kosong`) tidak ada yang dipilih. */ nama: string | null; kosong?: boolean; ukuran: string; path: string | null; /** Sedang dimuat ulang: aksi mati seketika, tetapi tampilan redupnya baru muncul bila lama. */ menunggu?: boolean; /** Barisnya mungkin sudah tidak benar: aksi mati. */ usang?: boolean; terlindungi: boolean; keterangan?: string | null }) {
+export function BilahPilihan({ nama, kosong, ukuran, path, menunggu, usang, terlindungi, keterangan, hapus }: { /** null = tidak ada item yang bisa dikenai aksi: barisnya belum dimuat, atau (`kosong`) tidak ada yang dipilih. */ nama: string | null; kosong?: boolean; ukuran: string; path: string | null; /** Sedang dimuat ulang: aksi mati seketika, tetapi tampilan redupnya baru muncul bila lama. */ menunggu?: boolean; /** Barisnya mungkin sudah tidak benar: aksi mati. */ usang?: boolean; terlindungi: boolean; keterangan?: string | null; hapus?: { alasan: string | null; onHapus: () => void } }) {
   return (
     <BottomBar
       left={
@@ -63,6 +63,7 @@ export function BilahPilihan({ nama, kosong, ukuran, path, menunggu, usang, terl
         </div>
       }
       right={
+        <>
         <Button
           icon={ExternalLink}
           disabled={path === null || menunggu || usang}
@@ -73,6 +74,8 @@ export function BilahPilihan({ nama, kosong, ukuran, path, menunggu, usang, terl
         >
           Buka di Explorer
         </Button>
+        {hapus ? <TombolHapus alasan={hapus.alasan} onHapus={hapus.onHapus} /> : null}
+        </>
       }
     />
   );

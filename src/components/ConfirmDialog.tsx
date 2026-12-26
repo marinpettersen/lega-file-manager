@@ -22,7 +22,11 @@ export interface ConfirmDialogProps {
   /** Kalimat ringkasan: jumlah, ukuran, dan apa yang terjadi. */
   summary?: ReactNode;
   /** Path yang terdampak; ditampilkan paling banyak 5. */
-  paths?: string[];
+  paths?: readonly string[];
+  /** Jumlah sebenarnya bila lebih besar dari `paths` (mis. grup duplikat dengan lebih dari 500 salinan). */
+  total?: number;
+  /** Ada bila tindakan tidak boleh dikonfirmasi (mis. daftarnya sudah berubah); ditulis di dialog. */
+  alasanMati?: string | null;
   /** Catatan bertanda centang di bawah daftar, mis. "Satu salinan di setiap grup tetap disimpan". */
   note?: ReactNode;
   /**
@@ -35,6 +39,8 @@ export interface ConfirmDialogProps {
   /** `danger` (bawaan): tombol merah penuh, satu-satunya di aplikasi (R-29). `primary` untuk konfirmasi biasa. */
   tone?: "danger" | "primary";
   icon?: LucideIcon;
+  /** Fokus awal di tombol batal, sehingga Enter membatalkan. Bawaan untuk tombol merah. */
+  fokusBatal?: boolean;
   children?: ReactNode;
 }
 
@@ -53,7 +59,7 @@ export function ringkasPermanen(p: { scope: string; size: number | null; count: 
   return `Langkah ini permanen dan tidak bisa diurungkan. Isi ${p.scope} akan dihapus selamanya: ukuran ${bytesOrNA(p.size)}, ${jumlah}.${p.extra ? ` ${p.extra}` : ""}`;
 }
 
-function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, permanent, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children }: ConfirmDialogProps) {
+function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, permanent, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children, total, alasanMati, fokusBatal = tone === "danger" }: ConfirmDialogProps) {
   const idJudul = useId();
   const idUraian = useId();
   const [sibuk, setSibuk] = useState(false);
@@ -62,6 +68,14 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
   const dibukaPada = useRef(Date.now());
   // Enter yang sudah ditahan saat dialog dibuka (mis. membuka dengan Enter lalu menahannya).
   const enterTertahan = useRef(isKeyHeld("Enter"));
+  const barisTombol = useRef<HTMLDivElement>(null);
+
+  // Sesudah Dialog memfokus panelnya (efek anak berjalan lebih dulu, jadi tunggu satu putaran).
+  useEffect(() => {
+    if (!fokusBatal) return;
+    const t = setTimeout(() => barisTombol.current?.querySelector("button")?.focus(), 0);
+    return () => clearTimeout(t);
+  }, [fokusBatal]);
 
   useEffect(() => {
     const lepas = (e: globalThis.KeyboardEvent) => {
@@ -78,8 +92,11 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
     enterTertahan.current = isKeyHeld("Enter");
   }
 
-  async function konfirmasi() {
-    if (terkirim.current) return;
+  async function konfirmasi(e?: { detail: number }) {
+    // Klik kedua sebuah klik ganda, atau klik yang datang tepat sesudah dialog muncul di bawah penunjuk, bukan
+    // persetujuan. `detail` 0 = dari keyboard, yang dijaga tersendiri di bawah.
+    if (e && (e.detail > 1 || (e.detail === 1 && Date.now() - dibukaPada.current < JEDA_ENTER_MS))) return;
+    if (terkirim.current || alasanMati) return;
     terkirim.current = true;
     setSibuk(true);
     setGalat(null);
@@ -108,7 +125,7 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
 
   const summary = permanent ? ringkasPermanen(permanent) : ringkasan;
   const tampil = paths?.slice(0, MAKS_PATH) ?? [];
-  const sisa = (paths?.length ?? 0) - tampil.length;
+  const sisa = (total ?? paths?.length ?? 0) - tampil.length;
 
   return (
     <Dialog open labelledBy={idJudul} describedBy={summary ? idUraian : undefined} role="alertdialog" dismissible={!sibuk} onClose={onClose} onPanelKeyDown={onPanelKeyDown} onRevealed={kembaliTeratas}>
@@ -148,9 +165,15 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
           {galat}
         </p>
       ) : null}
-      <div className="mt-6 flex justify-end gap-2">
+      {alasanMati ? (
+        <p role="alert" className="mt-4 flex items-center gap-2 text-small font-medium text-text">
+          <CircleAlert aria-hidden="true" size={16} className="shrink-0" />
+          {alasanMati}
+        </p>
+      ) : null}
+      <div ref={barisTombol} className="mt-6 flex justify-end gap-2">
         <Button kind="secondary" keycap="Esc" onClick={onClose} disabled={sibuk}>{cancelLabel}</Button>
-        <Button kind={tone === "danger" ? "danger" : "primary"} icon={tone === "danger" ? Trash2 : undefined} loading={sibuk} onClick={() => void konfirmasi()}>{confirmLabel}</Button>
+        <Button kind={tone === "danger" ? "danger" : "primary"} icon={tone === "danger" ? Trash2 : undefined} loading={sibuk} disabled={Boolean(alasanMati)} onClick={(e) => void konfirmasi(e)}>{confirmLabel}</Button>
       </div>
     </Dialog>
   );

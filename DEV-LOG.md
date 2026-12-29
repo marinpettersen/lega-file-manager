@@ -2,6 +2,14 @@
 
 Entri terbaru di atas.
 
+## 2026-12-29 — Tugas 19: karantina berisi folder read-only dan folder sangat dalam
+- **Apa dan kenapa** (R-31, AC-17), dari tinjauan ulang kedua:
+  - Folder read-only (Windows menandai begitu folder dengan ikon sendiri) tidak bisa dihapus dari karantina: isinya hilang, tetapi Lega melaporkan gagal dan entri Riwayat tetap menawarkan "Urungkan". Atributnya kini dibuka dulu, hanya pada folder nyata, dan dikembalikan bila foldernya tidak jadi terhapus.
+  - Penelusuran isi karantina rekursif dan menghabiskan tumpukan thread pada folder yang sangat dalam, sehingga aplikasi tertutup. Folder di bawah 200 tingkat kini disebut tidak terbaca dan tidak dihapus.
+- **Bukti gagal:** kedua test ditulis lebih dulu; yang pertama gagal dengan "Akses ditolak", yang kedua `STATUS_STACK_OVERFLOW`.
+- **Verifikasi:** `cargo test -p lega-core` dan `cargo test -p lega` lulus, clippy `-D warnings` bersih. Frontend tidak berubah.
+- **Ditunda:** penelusuran karantina untuk puluhan ribu file lambat dan belum punya progres; berkas daftar isi karantina belum dibersihkan sesudah dikosongkan.
+
 ## 2026-12-29 — Tugas 19: putaran perbaikan 2 (dua jalan kehilangan file)
 - **Apa dan kenapa** (R-28, R-31, R-31a, R-35, R-U5, R-U6):
   - **Enter pada panel dialog masih mengonfirmasi** (mis. sesudah mengklik teks penjelas, atau sesudah pengosongan gagal). Di dialog berbahaya kini hanya tombol merah yang difokus yang mengirim; sesudah galat atau usang fokus kembali ke "Batal". Dialog biasa (urungkan, buka file) tidak berubah.

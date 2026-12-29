@@ -883,3 +883,37 @@ fn r31_penelusuran_karantina_bisa_dibatalkan() {
     let (id, _) = folder_dikarantina(&u, &j);
     assert!(periksa_karantina(id, &j, &AtomicBool::new(true)).unwrap().is_none());
 }
+
+fn jadikan_baca_saja(p: &Path) {
+    let mut izin = fs::metadata(p).unwrap().permissions();
+    izin.set_readonly(true);
+    fs::set_permissions(p, izin).unwrap();
+}
+
+#[test]
+fn r31_ac17_folder_baca_saja_di_karantina_terkosongkan_utuh() {
+    let u = Uji::new();
+    let j = u.journal();
+    let (id, to) = folder_dikarantina(&u, &j);
+    let dalam = to.join("ikon");
+    fs::create_dir(&dalam).unwrap();
+    tulis(&dalam.join("desktop.ini"), 4);
+    jadikan_baca_saja(&dalam);
+    jadikan_baca_saja(&to);
+    let p = periksa_karantina(id, &j, &AtomicBool::new(false)).unwrap().unwrap();
+    kosongkan_terperiksa(&p, &ctx_bebas(), &j).unwrap();
+    assert!(!to.exists());
+    assert!(matches!(j.get(id).unwrap().unwrap().status, OpStatus::TidakBisaDiurungkan { .. }));
+}
+
+#[test]
+fn r31_folder_sangat_dalam_disebut_tak_terbaca_dan_tidak_menjatuhkan_aplikasi() {
+    let u = Uji::new();
+    let j = u.journal();
+    let (id, to) = folder_dikarantina(&u, &j);
+    let akar = PathBuf::from(format!(r"\\?\{}", to.display()));
+    let dalam: PathBuf = std::iter::repeat_n("d", 900).collect();
+    fs::create_dir_all(akar.join(&dalam)).unwrap();
+    let isi = isi(&j, id);
+    assert_eq!(isi.tak_terbaca.len(), 1);
+}

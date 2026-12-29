@@ -601,8 +601,16 @@ fn waktu_ubah(md: &fs::Metadata) -> u64 {
     md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)
 }
 
+/// Folder yang lebih dalam dari ini disebut tak terbaca (jadi tidak dihapus): penelusurannya rekursif, dan tumpukan
+/// thread latar hanya 2 MiB.
+const KEDALAMAN_MAKS: usize = 200;
+
 /// `Ok(None)` = tidak ada. `Err(())` = dibatalkan.
 fn telusur(p: &Path, batal: &AtomicBool, tak: &mut Vec<PathBuf>) -> Result<Option<Simpul>, ()> {
+    telusur_dalam(p, 0, batal, tak)
+}
+
+fn telusur_dalam(p: &Path, dalam: usize, batal: &AtomicBool, tak: &mut Vec<PathBuf>) -> Result<Option<Simpul>, ()> {
     if batal.load(Ordering::Relaxed) {
         return Err(());
     }
@@ -620,6 +628,10 @@ fn telusur(p: &Path, batal: &AtomicBool, tak: &mut Vec<PathBuf>) -> Result<Optio
     if !md.is_dir() {
         return Ok(Some(Simpul::Berkas { bytes: md.len(), diubah: waktu_ubah(&md) }));
     }
+    if dalam >= KEDALAMAN_MAKS {
+        tak.push(p.to_path_buf());
+        return Ok(Some(Simpul::TakTerbaca));
+    }
     let mut anak = BTreeMap::new();
     let mut utuh = true;
     match fs::read_dir(p) {
@@ -629,7 +641,7 @@ fn telusur(p: &Path, batal: &AtomicBool, tak: &mut Vec<PathBuf>) -> Result<Optio
                     utuh = false;
                     continue;
                 };
-                if let Some(s) = telusur(&e.path(), batal, tak)? {
+                if let Some(s) = telusur_dalam(&e.path(), dalam + 1, batal, tak)? {
                     anak.insert(e.file_name(), s);
                 }
             }
@@ -804,7 +816,7 @@ fn hapus_terperiksa(p: &Path, s: &Simpul, bytes: &mut u64) -> io::Result<()> {
                     _ => {}
                 }
             }
-            match fs::remove_dir(p) {
+            match hapus_folder(p) {
                 Err(e) if e.kind() != io::ErrorKind::DirectoryNotEmpty => galat = galat.or(Some(e)),
                 _ => {}
             }
@@ -826,12 +838,34 @@ pub(super) fn hapus_pohon(p: &Path, bytes: &mut u64) -> io::Result<()> {
         for e in fs::read_dir(p)? {
             hapus_pohon(&e?.path(), bytes)?;
         }
-        return fs::remove_dir(p);
+        return hapus_folder(p);
     }
     let n = md.len();
     hapus_file(p)?;
     *bytes += n;
     Ok(())
+}
+
+/// `remove_dir` untuk folder nyata; atribut read-only (mis. folder dengan ikon sendiri) dibuka dulu, dan dikembalikan
+/// bila foldernya ternyata tidak terhapus.
+fn hapus_folder(p: &Path) -> io::Result<()> {
+    match fs::remove_dir(p) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let md = fs::symlink_metadata(p)?;
+            let semula = md.permissions();
+            if is_reparse(&md) || !semula.readonly() {
+                return Err(e);
+            }
+            let mut buka = semula.clone();
+            #[allow(clippy::permissions_set_readonly_false)]
+            buka.set_readonly(false);
+            fs::set_permissions(p, buka)?;
+            fs::remove_dir(p).inspect_err(|_| {
+                let _ = fs::set_permissions(p, semula);
+            })
+        }
+        r => r,
+    }
 }
 
 /// `remove_file`; file read-only dibuka dulu atribut read-only-nya.

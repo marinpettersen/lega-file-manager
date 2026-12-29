@@ -137,6 +137,7 @@ pub fn run() {
             bridge::quarantine_items,
             bridge::empty_recycle_bin,
             bridge::empty_quarantine,
+            bridge::operation_contents,
             bridge::history,
             bridge::history_items,
             bridge::undo,

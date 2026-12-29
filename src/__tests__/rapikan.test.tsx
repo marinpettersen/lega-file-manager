@@ -978,6 +978,17 @@ describe("hapus dari Rapikan", () => {
     expect(tb.dipanggil("delete_items")).toEqual([{ paths: disetujui }]);
   });
 
+  it("r28_ru6_sesudah_dialog_hapus_tertutup_fokus_kembali_ke_daftar_bukan_ke_kolom_cari", async () => {
+    tb.timpa.delete_items = (a) => laporan(a.paths as string[]);
+    await cari([A, B]);
+    await act(async () => (document.activeElement as HTMLElement | null)?.blur());
+    await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
+    await jeda(420);
+    await act(async () => void fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Hapus ke Recycle Bin" }), { detail: 1 }));
+    await jeda(60);
+    expect(document.activeElement?.getAttribute("role")).toMatch(/^(grid|list)$/);
+  });
+
   it("r28_daftar_yang_berubah_selagi_dialog_terbuka_mematikan_konfirmasi", async () => {
     await cari([A, B]);
     await act(async () => (document.activeElement as HTMLElement | null)?.blur());

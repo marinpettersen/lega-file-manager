@@ -27,6 +27,10 @@ export interface ConfirmDialogProps {
   total?: number;
   /** Ada bila tindakan tidak boleh dikonfirmasi (mis. daftarnya sudah berubah); ditulis di dialog. */
   alasanMati?: string | null;
+  /** Angkanya masih dihitung: belum boleh dikonfirmasi. */
+  belumSiap?: boolean;
+  /** Bersama `alasanMati`: tombol untuk membuka dialog yang sama dengan angka terbaru. */
+  onBukaLagi?: () => void;
   /** Catatan bertanda centang di bawah daftar, mis. "Satu salinan di setiap grup tetap disimpan". */
   note?: ReactNode;
   /**
@@ -59,7 +63,7 @@ export function ringkasPermanen(p: { scope: string; size: number | null; count: 
   return `Langkah ini permanen dan tidak bisa diurungkan. Isi ${p.scope} akan dihapus selamanya: ukuran ${bytesOrNA(p.size)}, ${jumlah}.${p.extra ? ` ${p.extra}` : ""}`;
 }
 
-function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, permanent, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children, total, alasanMati, fokusBatal = tone === "danger" }: ConfirmDialogProps) {
+function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, permanent, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children, total, alasanMati, belumSiap, onBukaLagi, fokusBatal = tone === "danger" }: ConfirmDialogProps) {
   const idJudul = useId();
   const idUraian = useId();
   const [sibuk, setSibuk] = useState(false);
@@ -96,7 +100,7 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
     // Klik kedua sebuah klik ganda, atau klik yang datang tepat sesudah dialog muncul di bawah penunjuk, bukan
     // persetujuan. `detail` 0 = dari keyboard, yang dijaga tersendiri di bawah.
     if (e && (e.detail > 1 || (e.detail === 1 && Date.now() - dibukaPada.current < JEDA_ENTER_MS))) return;
-    if (terkirim.current || alasanMati) return;
+    if (terkirim.current || alasanMati || belumSiap) return;
     terkirim.current = true;
     setSibuk(true);
     setGalat(null);
@@ -159,7 +163,7 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
           Entri Riwayat terkait menjadi tidak bisa diurungkan.
         </p>
       ) : null}
-      {galat ? (
+      {galat && !alasanMati ? (
         <p role="alert" className="mt-4 flex items-center gap-2 text-small font-medium text-text">
           <CircleAlert aria-hidden="true" size={16} className="shrink-0" />
           {galat}
@@ -171,9 +175,14 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
           {alasanMati}
         </p>
       ) : null}
+      {alasanMati && onBukaLagi ? (
+        <div className="mt-2">
+          <Button size="sm" disabled={sibuk} onClick={onBukaLagi}>Buka lagi dengan angka terbaru</Button>
+        </div>
+      ) : null}
       <div ref={barisTombol} className="mt-6 flex justify-end gap-2">
         <Button kind="secondary" keycap="Esc" onClick={onClose} disabled={sibuk}>{cancelLabel}</Button>
-        <Button kind={tone === "danger" ? "danger" : "primary"} icon={tone === "danger" ? Trash2 : undefined} loading={sibuk} disabled={Boolean(alasanMati)} onClick={(e) => void konfirmasi(e)}>{confirmLabel}</Button>
+        <Button kind={tone === "danger" ? "danger" : "primary"} icon={tone === "danger" ? Trash2 : undefined} loading={sibuk} disabled={Boolean(alasanMati) || belumSiap} onClick={(e) => void konfirmasi(e)}>{confirmLabel}</Button>
       </div>
     </Dialog>
   );

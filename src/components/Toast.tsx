@@ -75,8 +75,10 @@ function Kartu({ t }: { t: ToastItem }) {
  */
 export function ToastHost() {
   const toasts = useApp((s) => s.toasts);
+  // Riwayat tidak punya bilah bawah: toast turun ke sudutnya.
+  const riwayat = useApp((s) => s.screen === "riwayat");
   return createPortal(
-    <div data-toast-host className="pointer-events-none fixed right-6 bottom-20 z-[60] flex w-[420px] max-w-[calc(100%-48px)] flex-col items-end gap-2">
+    <div data-toast-host className={cx("pointer-events-none fixed right-6 z-[60] flex w-[420px] max-w-[calc(100%-48px)] flex-col items-end gap-2", riwayat ? "bottom-4" : "bottom-20")}>
       <div role="status" aria-live="polite" className="flex w-full flex-col items-end gap-2">
         {toasts.filter((t) => t.tone !== "error").map((t) => <Kartu key={t.id} t={t} />)}
       </div>

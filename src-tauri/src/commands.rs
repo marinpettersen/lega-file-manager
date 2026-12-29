@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use lega_core::archive::TGZ_LIMIT_BAWAAN;
 use lega_core::dupes::MIN_SIZE_BAWAAN;
-use lega_core::ops::Target;
+use lega_core::ops::{OpError, Target};
+use lega_core::ops::delete::{BinDiharapkan, cek_isi_bin, cek_sidik, isi_operasi};
 use lega_core::ops::movefs::Dest;
 use lega_core::scan::{HARDLINK_MIN, IdentitasFile};
 use lega_core::search::{Hit, KindFilter, MatchGroup, SearchOpts};
@@ -952,26 +953,36 @@ pub fn quarantine_items(st: &St, paths: &[String]) -> Result<OpReportDto, AppErr
 }
 
 /// Kosongkan seluruh Recycle Bin satu drive (R-31a, permanen; dialog konfirmasi ada di UI).
-pub fn empty_recycle_bin(st: &St, drive: &str) -> Result<FreedDto, AppError> {
+/// `harap` = yang disebut dialog; bin dibaca ulang dan ditolak bila berbeda, sebelum apa pun dihapus. Jendela yang
+/// tersisa: antara pembacaan ini dan `SHEmptyRecycleBinW`.
+pub fn empty_recycle_bin(st: &St, drive: &str, harap: &BinDiharapkan) -> Result<FreedDto, AppError> {
     let root = jalur::root_drive(drive).ok_or_else(|| AppError::path_tidak_valid("pilih root drive, misalnya D:\\"))?;
     let j = st.jurnal()?.clone();
     let _kunci = st.ambil_kunci_operasi()?;
+    let info = st.berkas.info_drive(&root)?;
+    cek_isi_bin(info.as_ref(), harap)?;
     let h = st.berkas.empty_recycle(&root, &j)?;
     st.drives.poll_sekali();
     Ok(FreedDto { freed: h.freed, bytes: h.bytes, peringatan: h.peringatan })
 }
 
 /// Kosongkan karantina satu operasi (R-31, permanen; dialog konfirmasi ada di UI).
-pub fn empty_quarantine(st: &St, op_id: u64) -> Result<FreedDto, AppError> {
+/// `sidik` = kumpulan item yang disebut dialog ([`operation_contents`]); bila sudah berubah, ditolak.
+pub fn empty_quarantine(st: &St, op_id: u64, sidik: &str) -> Result<FreedDto, AppError> {
     let j = st.jurnal()?.clone();
     let _kunci = st.ambil_kunci_operasi()?;
+    cek_sidik(op_id, sidik, &j)?;
     if let Some(OpKind::Karantina { root }) = j.get(op_id).ok().flatten().map(|e| e.kind) {
         _kunci.mulai_ubah(vec![root]);
     }
-    let h = st.berkas.empty_quarantine(op_id, &st.protect, &j)?;
-    if let Some(OpKind::Karantina { root }) = j.get(op_id).ok().flatten().map(|e| e.kind) {
+    let h = st.berkas.empty_quarantine(op_id, &st.protect, &j);
+    // Juga sesudah gagal sebagian: sebagian sudah terhapus (R-30).
+    if matches!(h, Ok(_) | Err(OpError::SebagianGagal { .. }))
+        && let Some(OpKind::Karantina { root }) = j.get(op_id).ok().flatten().map(|e| e.kind)
+    {
         st.tandai_perlu_pindai(&[root]);
     }
+    let h = h?;
     st.drives.poll_sekali();
     Ok(FreedDto { freed: h.freed, bytes: h.bytes, peringatan: h.peringatan })
 }
@@ -981,6 +992,17 @@ pub fn history(st: &St, offset: usize, limit: usize) -> Result<HistoryPageDto, A
     let semua = j.list().map_err(|e| AppError::new("riwayat_tidak_terbaca", format!("Riwayat tidak terbaca ({})", e.raw_os_error().map_or("kode tidak diketahui".into(), |c| format!("kode {c}")))))?;
     let limit = limit.clamp(1, RIWAYAT_MAKS);
     Ok(HistoryPageDto { total: semua.len(), items: semua.iter().skip(offset).take(limit).map(HistoryRowDto::dari).collect() })
+}
+
+/// Jumlah, ukuran, sampel, dan sidik item yang akan terkena bila entri ini dikosongkan atau diurungkan sekarang.
+/// Sumber angka dialog konfirmasinya.
+pub fn operation_contents(st: &St, op_id: u64) -> Result<IsiDto, AppError> {
+    let e = st
+        .jurnal()?
+        .get(op_id)
+        .map_err(|_| AppError::new("riwayat_tidak_terbaca", "Riwayat tidak terbaca"))?
+        .ok_or_else(|| AppError::new("entri_tidak_ada", format!("Entri riwayat {op_id} tidak ditemukan")))?;
+    Ok(IsiDto::from(isi_operasi(&e)))
 }
 
 pub fn history_items(st: &St, op_id: u64, offset: usize, limit: usize) -> Result<ItemsPageDto, AppError> {

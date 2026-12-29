@@ -389,7 +389,7 @@ fn operasi_yang_ditolak_lebih_awal_tidak_menaikkan_epoch_dan_yang_berjalan_menai
     let e0 = env.st.epoch_sekarang();
     assert!(c::delete_items(&env.st, &["Z:\\tidak\\ada".to_string()]).is_err());
     assert!(c::delete_items(&env.st, &["Q:\\Windows\\x.dll".to_string()]).is_err());
-    assert!(c::empty_recycle_bin(&env.st, "relatif").is_err());
+    assert!(c::empty_recycle_bin(&env.st, "relatif", &lega_core::ops::delete::BinDiharapkan { volume: None, bytes: None, items: None }).is_err());
     assert_eq!(env.st.epoch_sekarang(), e0, "penolakan dini tidak boleh membuat pindaian lain dianggap usang");
     c::delete_items(&env.st, &[a.to_string_lossy().into_owned()]).unwrap();
     assert!(env.st.epoch_sekarang() > e0);

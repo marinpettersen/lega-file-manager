@@ -70,6 +70,11 @@ export function pasang() {
           const offset = Number(a.offset ?? 0);
           return { total: tb.riwayat.length, items: tb.riwayat.slice(offset, offset + Number(a.limit ?? 100)) };
         }
+        case "operation_contents": {
+          const e = tb.riwayat.find((x) => x.id === a.op_id);
+          if (!e) throw { kode: "entri_tidak_ada", pesan: "Entri riwayat tidak ditemukan" };
+          return { jumlah: e.item_total, bytes: e.size, sampel: e.sampel, sidik: `${e.id}-${e.item_total}` };
+        }
         case "history_items": return { total: 2, items: [item("C:\\Contoh\\satu.txt"), item("C:\\Contoh\\dua.txt", { ok: false, error: "Sedang dipakai" })] };
         case "list_scans": return tb.scans;
         case "view_children":

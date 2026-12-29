@@ -316,7 +316,7 @@ function hapusDuplikat(): void {
     bytes: v.bytes,
     tidakLengkap: false,
     paths: v.paths,
-    peringatan: terlindungi.size > 0 ? [`${formatCount(terlindungi.size)} file ada di area terlindungi dan akan dilewati.`] : [],
+    peringatan: terlindungi.size > 0 ? [`${formatCount(terlindungi.size)} file yang ditandai ada di area terlindungi, jadi Lega akan menolak seluruh penghapusan ini. Lepas tanda grupnya dulu.`] : [],
     catatan: "Satu salinan di setiap grup tetap disimpan.",
     masihSama: () => usePindai.getState().revisi === revisi && JSON.stringify(pilihanHapus()) === sidik,
   });

@@ -142,6 +142,8 @@ pub struct DriveDto {
     pub total: Option<u64>,
     pub free: Option<u64>,
     pub recycle: Option<RecycleInfo>,
+    /// Identitas media terpasang; dikirim balik saat mengosongkan Recycle Bin (R-31a).
+    pub volume: Option<String>,
 }
 
 impl DriveDto {
@@ -149,6 +151,7 @@ impl DriveDto {
         DriveDto {
             root: i.root.to_string_lossy().into_owned(),
             status: "siap",
+            volume: i.volume.clone(),
             label: Some(i.label.clone()),
             kind: Some(i.kind),
             fs: Some(i.fs.clone()),
@@ -159,7 +162,7 @@ impl DriveDto {
     }
 
     fn tanpa_info(root: &Path, status: &'static str) -> DriveDto {
-        DriveDto { root: root.to_string_lossy().into_owned(), status, label: None, kind: None, fs: None, total: None, free: None, recycle: None }
+        DriveDto { root: root.to_string_lossy().into_owned(), status, label: None, kind: None, fs: None, total: None, free: None, recycle: None, volume: None }
     }
 }
 

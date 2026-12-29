@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use lega_core::ops::delete::BinDiharapkan;
 use lega_core::ops::movefs::MovePlan;
 use tauri::{AppHandle, State};
 
@@ -170,15 +171,21 @@ pub async fn quarantine_items(st: S<'_>, paths: Vec<String>) -> Result<OpReportD
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn empty_recycle_bin(st: S<'_>, drive: String) -> Result<FreedDto, AppError> {
+pub async fn empty_recycle_bin(st: S<'_>, drive: String, volume: Option<String>, bytes: Option<u64>, items: Option<u64>) -> Result<FreedDto, AppError> {
     let st = st.inner().clone();
-    blok(move || c::empty_recycle_bin(&st, &drive)).await
+    blok(move || c::empty_recycle_bin(&st, &drive, &BinDiharapkan { volume, bytes, items })).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn empty_quarantine(st: S<'_>, op_id: u64) -> Result<FreedDto, AppError> {
+pub async fn empty_quarantine(st: S<'_>, op_id: u64, sidik: String) -> Result<FreedDto, AppError> {
     let st = st.inner().clone();
-    blok(move || c::empty_quarantine(&st, op_id)).await
+    blok(move || c::empty_quarantine(&st, op_id, &sidik)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn operation_contents(st: S<'_>, op_id: u64) -> Result<IsiDto, AppError> {
+    let st = st.inner().clone();
+    blok(move || c::operation_contents(&st, op_id)).await
 }
 
 #[tauri::command(rename_all = "snake_case")]

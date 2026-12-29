@@ -20,6 +20,8 @@ export interface DialogProps {
   onPanelKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void;
   /** Dialog ini menjadi teratas lagi setelah dialog di atasnya ditutup (dipanggil sebelum fokus dikembalikan). */
   onRevealed?: () => void;
+  /** Panel sedikit lebih lebar, untuk tiga tombol sebaris. */
+  lebar?: boolean;
   className?: string;
   children: ReactNode;
 }
@@ -34,7 +36,7 @@ export function Dialog(props: DialogProps) {
   return props.open ? <DialogTerbuka {...props} /> : null;
 }
 
-function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dismissible = true, onPanelKeyDown, className, children, onRevealed }: DialogProps) {
+function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dismissible = true, onPanelKeyDown, className, children, onRevealed, lebar }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
   // Elemen yang memegang fokus saat dialog dibuka (pembuka): fokus dikembalikan ke sana.
   const pembuka = useRef<Element | null>(typeof document === "undefined" ? null : document.activeElement);
@@ -96,6 +98,11 @@ function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dism
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     // Kejadian dari dialog di atas menggelembung lewat portal ke pohon React induknya: bukan milik dialog ini.
     if (!daftar.id || !isTopDialog(daftar.id)) return;
+    // Enter yang ditahan tidak boleh menutup dialog hasil yang baru muncul di bawahnya.
+    if (e.key === "Enter" && e.repeat) {
+      e.preventDefault();
+      return;
+    }
     onPanelKeyDown?.(e);
     if (e.defaultPrevented) return;
     if (e.key === "Escape") {
@@ -140,7 +147,7 @@ function DialogTerbuka({ onClose, labelledBy, describedBy, role = "dialog", dism
           aria-describedby={describedBy}
           tabIndex={-1}
           onKeyDown={onKeyDown}
-          className={cx("max-h-full w-full max-w-[480px] overflow-auto rounded-dialog border border-line bg-card p-6 shadow-pop", className)}
+          className={cx("max-h-full w-full overflow-auto rounded-dialog border border-line bg-card p-6 shadow-pop", lebar ? "max-w-[560px]" : "max-w-[480px]", className)}
         >
           {children}
         </div>

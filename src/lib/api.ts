@@ -9,7 +9,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AppError, ChildrenView, Dest, DriveDto, DupPage, Events, Freed, HistoryRow, Id, MovePlan, OpItem, OpReport, PreviewInline,
+  AppError, ChildrenView, Dest, DriveDto, DupPage, Events, Freed, HistoryRow, Id, IsiOperasi, MovePlan, OpItem, OpReport, PreviewInline,
   PreviewResult, ScanInfo, SearchOpts, SearchResult, SortKey, Status, TopFiles, UnreadableList,
 } from "./types";
 
@@ -94,8 +94,11 @@ export const api = {
 
   deleteItems: (a: { paths: string[] }) => call<OpReport>("delete_items", a),
   quarantineItems: (a: { paths: string[] }) => call<OpReport>("quarantine_items", a),
-  emptyRecycleBin: (a: { drive: string }) => call<Freed>("empty_recycle_bin", a),
-  emptyQuarantine: (a: { op_id: number }) => call<Freed>("empty_quarantine", a),
+  /** `volume`, `bytes`, `items` = yang disebut dialog; bila berbeda dari isi sekarang: galat `isi_berubah`. */
+  emptyRecycleBin: (a: { drive: string; volume: string | null; bytes: number | null; items: number | null }) => call<Freed>("empty_recycle_bin", a),
+  /** `sidik` dari `operationContents`; bila isinya sudah berubah: galat `isi_berubah`. */
+  emptyQuarantine: (a: { op_id: number; sidik: string }) => call<Freed>("empty_quarantine", a),
+  operationContents: (a: { op_id: number }) => call<IsiOperasi>("operation_contents", a),
 
   history: (a: { offset?: number; limit?: number } = {}) => call<{ total: number; items: HistoryRow[] }>("history", a),
   historyItems: (a: { op_id: number; offset?: number; limit?: number }) => call<{ total: number; items: OpItem[] }>("history_items", a),

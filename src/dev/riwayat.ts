@@ -88,6 +88,13 @@ export function mockRiwayat(params: URLSearchParams) {
           if (!e) throw galat("entri_tidak_ada", "Entri riwayat tidak ditemukan");
           return { total: e.item_total, items: Array.from({ length: Math.min(e.item_total, Number(a.limit ?? 100)) }, (_, i) => e.sampel[i] ?? opSample(i, i % 5 !== 4)) };
         }
+        case "operation_contents": {
+          const e = entri.find((x) => x.id === a.op_id);
+          if (!e) throw galat("entri_tidak_ada", "Entri riwayat tidak ditemukan");
+          // Karantina yang terputus: hanya yang sempat dipindah, seperti backend.
+          const jumlah = e.jenis === "karantina" && e.status === "tidak_selesai" ? e.item_ok : e.item_total;
+          return { jumlah, bytes: e.size, sampel: e.sampel.slice(0, jumlah), sidik: `${e.id}-${jumlah}` };
+        }
         case "undo":
           return operasi(async () => {
             const e = entri.find((x) => x.id === a.op_id);

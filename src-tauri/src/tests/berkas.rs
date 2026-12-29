@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use lega_core::ops::delete::BinDiharapkan;
 use lega_core::ops::{OpError, SkipReason};
 use lega_core::{OpItem, OpKind, OpStatus};
 
@@ -148,8 +149,8 @@ fn hanya_satu_operasi_berkas_sekali_jalan_dan_kunci_dilepas_sesudahnya() {
         c::delete_items(&env.st, &[s(&b)]).unwrap_err(),
         c::quarantine_items(&env.st, &[s(&b)]).unwrap_err(),
         c::move_items(&env.st, &[s(&b)], DestDto::Ada { path: s(env.tmp.path()) }).unwrap_err(),
-        c::empty_recycle_bin(&env.st, "Q:\\").unwrap_err(),
-        c::empty_quarantine(&env.st, 1).unwrap_err(),
+        c::empty_recycle_bin(&env.st, "Q:\\", &harap_q()).unwrap_err(),
+        c::empty_quarantine(&env.st, 1, "").unwrap_err(),
         c::undo(&env.st, Some(1)).unwrap_err(),
     ] {
         assert_eq!(e.kode, "operasi_berjalan");
@@ -191,8 +192,8 @@ fn r33_semua_operasi_berkas_ditolak_bila_riwayat_tidak_bisa_dibuka_tetapi_pindai
         c::delete_items(&env.st, &[s(&a)]).unwrap_err(),
         c::quarantine_items(&env.st, &[s(&a)]).unwrap_err(),
         c::move_items(&env.st, &[s(&a)], tujuan).unwrap_err(),
-        c::empty_recycle_bin(&env.st, "Q:\\").unwrap_err(),
-        c::empty_quarantine(&env.st, 1).unwrap_err(),
+        c::empty_recycle_bin(&env.st, "Q:\\", &harap_q()).unwrap_err(),
+        c::empty_quarantine(&env.st, 1, "").unwrap_err(),
         c::undo(&env.st, None).unwrap_err(),
         c::history(&env.st, 0, 10).unwrap_err(),
     ] {
@@ -216,13 +217,13 @@ fn ac17_karantina_meneruskan_target_dan_memperbarui_pohon() {
 #[test]
 fn ac17b_pengosongan_recycle_bin_mengembalikan_selisih_ruang_atau_tidak_diketahui_bukan_nol() {
     let env = Lingkungan::baru();
-    let r = c::empty_recycle_bin(&env.st, "Q:\\").unwrap();
+    let r = c::empty_recycle_bin(&env.st, "Q:\\", &harap_q()).unwrap();
     assert_eq!(r.freed, Some(1234));
     assert_eq!(env.berkas.jumlah("kosongkan_bin"), 1);
 
     *env.berkas.hasil_kosong_bin.lock().unwrap() =
         Ok(HasilKosong { freed: None, bytes: None, peringatan: Some("Recycle Bin sudah dikosongkan, tetapi ruang kosong drive tidak bisa diukur".into()) });
-    let r = c::empty_recycle_bin(&env.st, "q:\\").unwrap();
+    let r = c::empty_recycle_bin(&env.st, "q:\\", &harap_q()).unwrap();
     assert_eq!(r.freed, None);
     let json = serde_json::to_value(&r).unwrap();
     assert!(json["freed"].is_null(), "tidak diketahui harus null, bukan 0 (R-U5)");
@@ -231,7 +232,7 @@ fn ac17b_pengosongan_recycle_bin_mengembalikan_selisih_ruang_atau_tidak_diketahu
     // Bukan root drive: ditolak sebelum menyentuh apa pun.
     let sebelum = env.berkas.jumlah("kosongkan_bin");
     for buruk in ["C:\\Users", "C:\\Windows\\Temp", "relatif", "", "\\\\server\\share\\x"] {
-        assert_eq!(c::empty_recycle_bin(&env.st, buruk).unwrap_err().kode, "path_tidak_valid", "{buruk:?}");
+        assert_eq!(c::empty_recycle_bin(&env.st, buruk, &harap_q()).unwrap_err().kode, "path_tidak_valid", "{buruk:?}");
     }
     assert_eq!(env.berkas.jumlah("kosongkan_bin"), sebelum);
 }
@@ -239,7 +240,7 @@ fn ac17b_pengosongan_recycle_bin_mengembalikan_selisih_ruang_atau_tidak_diketahu
 #[test]
 fn r31_kosongkan_karantina_melaporkan_byte_dan_ruang_yang_diukur() {
     let env = Lingkungan::baru();
-    let r = c::empty_quarantine(&env.st, 3).unwrap();
+    let r = c::empty_quarantine(&env.st, 3, "").unwrap();
     assert_eq!(r.freed, Some(55));
     assert_eq!(r.bytes, Some(60));
     // Jenis galat lega-core dipertahankan sampai ke `kode` (dulu `clone_hasil` palsu meratakan semuanya jadi `os`).
@@ -249,7 +250,7 @@ fn r31_kosongkan_karantina_melaporkan_byte_dan_ruang_yang_diukur() {
         (GalatPalsu::Os("Windows menolak".into()), "os"),
     ] {
         *env.berkas.hasil_kosong_karantina.lock().unwrap() = Err(galat);
-        let e = c::empty_quarantine(&env.st, 3).unwrap_err();
+        let e = c::empty_quarantine(&env.st, 3, "").unwrap_err();
         assert_eq!(e.kode, kode, "galat dari lega-core diterjemahkan menjadi {{ kode, pesan }}");
     }
     *env.berkas.hasil_urungkan.lock().unwrap() = Some(Err(GalatPalsu::TidakBisaDiurungkan("Recycle Bin sudah dikosongkan".into())));
@@ -428,4 +429,48 @@ fn r5_progres_pindah_selalu_mengirim_panggilan_akhir_walau_dibatasi_100_ms() {
     assert_eq!((p.last().unwrap()["selesai"].as_u64(), p.last().unwrap()["total"].as_u64()), (Some(1), Some(1)), "panggilan akhir (selesai == total) tidak boleh ikut dibuang pembatas");
     assert_eq!(p.len(), 2, "yang di tengah dibatasi: {p:?}");
     assert!(p.iter().all(|x| x["item_selesai"].is_u64() && x["item_total"].is_u64()), "jumlah item ikut dikirim: {p:?}");
+}
+
+/// Cocok dengan `info_bin` bawaan `BerkasPalsu`.
+fn harap_q() -> BinDiharapkan {
+    BinDiharapkan { volume: Some("vol-Q".into()), bytes: Some(0), items: Some(0) }
+}
+
+#[test]
+fn r31a_bin_yang_berbeda_dari_dialog_ditolak_sebelum_dikosongkan() {
+    let env = Lingkungan::baru();
+    let mut lain = drive_palsu('Q', 100);
+    lain.volume = Some("flashdisk-lain".into());
+    let mut tambah = drive_palsu('Q', 100);
+    tambah.recycle.items = 1;
+    for info in [Some(lain), Some(tambah), None] {
+        *env.berkas.info_bin.lock().unwrap() = info;
+        let e = c::empty_recycle_bin(&env.st, "Q:\\", &harap_q()).unwrap_err();
+        assert_eq!(e.kode, "isi_berubah");
+    }
+    assert_eq!(env.berkas.jumlah("kosongkan_bin"), 0, "tidak ada yang dikosongkan");
+}
+
+#[test]
+fn r31_karantina_yang_berubah_sejak_dialog_ditolak_sebelum_dikosongkan() {
+    let env = Lingkungan::baru();
+    let a = env.file("q/a.bin", 10);
+    let b = env.file("q/b.bin", 20);
+    let j = env.st.journal.as_ref().unwrap();
+    let item = |to: &PathBuf, size| OpItem { from: PathBuf::from("Q:\\asal"), to: Some(to.clone()), size, ok: true, error: None, dipulihkan: None };
+    let items = [item(&a, 10), item(&b, 20)];
+    let id = j.begin(OpKind::Karantina { root: env.p("q") }, &items).unwrap();
+    j.finish(id, items.to_vec(), OpStatus::Selesai).unwrap();
+
+    let isi = c::operation_contents(&env.st, id).unwrap();
+    assert_eq!((isi.jumlah, isi.bytes, isi.sampel.len()), (2, 30, 2));
+    std::fs::remove_file(&a).unwrap();
+    assert_eq!(c::empty_quarantine(&env.st, id, &isi.sidik).unwrap_err().kode, "isi_berubah");
+    assert_eq!(env.berkas.jumlah("kosongkan_karantina"), 0);
+
+    let baru = c::operation_contents(&env.st, id).unwrap();
+    assert_eq!((baru.jumlah, baru.bytes), (1, 20));
+    c::empty_quarantine(&env.st, id, &baru.sidik).unwrap();
+    assert_eq!(env.berkas.jumlah("kosongkan_karantina"), 1);
+    assert_eq!(c::operation_contents(&env.st, 999).unwrap_err().kode, "entri_tidak_ada");
 }

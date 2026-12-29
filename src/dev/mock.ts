@@ -207,7 +207,7 @@ function siapkanDialog(nama: string | null): void {
     await tidur(200);
     if (nama === "hapus") mintaHapus(permintaan(path));
     else if (nama === "hapus-banyak")
-      mintaHapus(permintaan(banyak, { satuan: "file", jumlah: 700, berkas: 700, catatan: "Satu salinan di setiap grup tetap disimpan.", peringatan: ["Semua salinan yang diketahui dari 2 grup duplikat ikut terhapus, jadi tidak ada salinan yang tersisa."] }));
+      mintaHapus(permintaan(banyak, { satuan: "file", jumlah: 700, berkas: 700, peringatan: ["Semua salinan yang diketahui dari 2 grup duplikat ikut terhapus, jadi tidak ada salinan yang tersisa."] }));
     else if (nama === "usang") mintaHapus(permintaan(path, { masihSama: () => false }));
     else if (["hapus-jalan", "tolak", "tanparecycle", "campuran", "galat"].includes(nama)) {
       mintaHapus(permintaan(path));

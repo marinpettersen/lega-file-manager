@@ -12,25 +12,25 @@ const MB = 1024 ** 2;
 export function driveSample(fSiap: boolean): DriveDto[] {
   return [
     {
-      root: "C:\\", status: "siap", label: "Lokal", kind: "Lokal", fs: "NTFS", total: 270 * GB, free: Math.round(27.2 * GB),
+      root: "C:\\", volume: "vol-C", status: "siap", label: "Lokal", kind: "Lokal", fs: "NTFS", total: 270 * GB, free: Math.round(27.2 * GB),
       recycle: { supported: true, size: Math.round(2.3 * GB), items: 41, max_bytes: 20 * GB, nuke_on_delete: false, query_failed: false },
     },
     {
-      root: "D:\\", status: "siap", label: "Data", kind: "Lokal", fs: "NTFS", total: 204 * GB, free: Math.round(31.5 * GB),
+      root: "D:\\", volume: "vol-D", status: "siap", label: "Data", kind: "Lokal", fs: "NTFS", total: 204 * GB, free: Math.round(31.5 * GB),
       // Recycle Bin yang gagal dibaca: UI harus menulis "Tidak tersedia", bukan 0.
       recycle: { supported: true, size: 0, items: 0, max_bytes: 10 * GB, nuke_on_delete: false, query_failed: true },
     },
     {
-      root: "E:\\", status: "siap", label: "Cadangan", kind: "Removable", fs: "exFAT", total: 2048 * GB, free: Math.round(1228.8 * GB),
+      root: "E:\\", volume: "vol-E", status: "siap", label: "Cadangan", kind: "Removable", fs: "exFAT", total: 2048 * GB, free: Math.round(1228.8 * GB),
       recycle: { supported: false, size: 0, items: 0, max_bytes: null, nuke_on_delete: false, query_failed: false },
     },
     fSiap
       ? {
-          root: "F:\\", status: "siap", label: "Flashdisk", kind: "Removable", fs: "FAT32", total: 32 * GB, free: 30 * GB,
+          root: "F:\\", volume: "vol-F", status: "siap", label: "Flashdisk", kind: "Removable", fs: "FAT32", total: 32 * GB, free: 30 * GB,
           recycle: { supported: true, size: 0, items: 0, max_bytes: 1 * GB, nuke_on_delete: false, query_failed: false },
         }
-      : { root: "F:\\", status: "memeriksa", label: null, kind: null, fs: null, total: null, free: null, recycle: null },
-    { root: "Z:\\", status: "tidak_tersedia", label: null, kind: null, fs: null, total: null, free: null, recycle: null },
+      : { root: "F:\\", volume: null, status: "memeriksa", label: null, kind: null, fs: null, total: null, free: null, recycle: null },
+    { root: "Z:\\", volume: null, status: "tidak_tersedia", label: null, kind: null, fs: null, total: null, free: null, recycle: null },
   ];
 }
 
@@ -120,7 +120,7 @@ export function bigFilesSample(n: number): BigFile[] {
     const panjang = i % 63 === 0;
     const [ext, kind] = JENIS[i % JENIS.length];
     return {
-      root: "C:\\", id: i + 1,
+      root: "C:\\", volume: "vol-C", id: i + 1,
       path: panjang ? longPath("C:\\", i) : `C:\\Contoh\\${NAMA[i % NAMA.length]}\\berkas-${i + 1}.${ext}`,
       size: Math.round((4 * GB) / (1 + i * 0.07)) + 100 * MB, kind: panjang ? "dokumen" : kind, mtime: i % 11 === 0 ? null : 1_797_000_000 - i * 40_000, protected: i % 50 === 3,
     };

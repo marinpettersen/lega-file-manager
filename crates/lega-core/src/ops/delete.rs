@@ -20,6 +20,7 @@
 //!   pemanggil tidak berpengaruh.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -490,6 +491,87 @@ pub(super) fn cek_status(e: &OpEntry, tindakan: &str) -> Result<(), OpError> {
 pub(super) fn idx_relevan(e: &OpEntry) -> Vec<usize> {
     let semua = e.status == OpStatus::TidakSelesai;
     (0..e.items.len()).filter(|&i| (semua || e.items[i].ok) && e.items[i].dipulihkan.is_none()).collect()
+}
+
+/// Yang disebut dialog konfirmasi "Kosongkan Recycle Bin" (R-31a). `None` pada `bytes`/`items` = dialog menyebutnya
+/// "Tidak tersedia".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinDiharapkan {
+    pub volume: Option<String>,
+    pub bytes: Option<u64>,
+    pub items: Option<u64>,
+}
+
+/// Menolak bila media, ukuran, atau jumlah isi bin yang baru dibaca (`info`) tidak persis sama dengan yang disebut
+/// dialog. Media yang identitasnya tidak diketahui selalu ditolak: tidak ada cara memastikan bin mana yang dikosongkan.
+pub fn cek_isi_bin(info: Option<&DriveInfo>, harap: &BinDiharapkan) -> Result<(), OpError> {
+    let tolak = |sebab: &str| Err(OpError::Berubah(format!("{sebab} Tidak ada yang dikosongkan.")));
+    let Some(d) = info else { return tolak("Drive itu tidak terbaca.") };
+    if d.volume.is_none() {
+        return tolak("Media di drive itu tidak bisa dikenali.");
+    }
+    if d.volume != harap.volume {
+        return tolak("Drive itu sekarang berisi media lain.");
+    }
+    let r = &d.recycle;
+    if !r.supported || r.nuke_on_delete {
+        return tolak("Recycle Bin drive itu sekarang tidak dipakai.");
+    }
+    let terbaca = !r.query_failed;
+    if terbaca.then_some(r.size) != harap.bytes || terbaca.then_some(r.items) != harap.items {
+        return tolak("Isi Recycle Bin sudah berubah.");
+    }
+    Ok(())
+}
+
+/// Item yang akan terkena bila entri ini dikosongkan atau diurungkan sekarang.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IsiOperasi {
+    pub jumlah: usize,
+    pub bytes: u64,
+    /// Beberapa item pertama.
+    pub sampel: Vec<OpItem>,
+    /// Sidik kumpulan itu: berubah bila item di dalamnya berubah. Hanya dibandingkan dalam satu proses.
+    pub sidik: String,
+}
+
+const SAMPEL_ISI: usize = 5;
+
+/// Kumpulan yang sama dengan yang dipakai pengosongan dan urungkan (`idx_relevan`). Untuk karantina, item yang file
+/// karantinanya sudah tidak ada (belum sempat dipindah, atau sudah dihapus) tidak dihitung: pengosongan melewatinya.
+pub fn isi_operasi(e: &OpEntry) -> IsiOperasi {
+    let karantina = matches!(e.kind, OpKind::Karantina { .. });
+    let mut h = DefaultHasher::new();
+    let mut isi = IsiOperasi { jumlah: 0, bytes: 0, sampel: Vec::new(), sidik: String::new() };
+    for i in idx_relevan(e) {
+        let it = &e.items[i];
+        if karantina {
+            let Some(to) = &it.to else { continue };
+            if matches!(fs::symlink_metadata(to), Err(err) if err.kind() == io::ErrorKind::NotFound) {
+                continue;
+            }
+        }
+        (i, &it.from, &it.to, it.size).hash(&mut h);
+        isi.jumlah += 1;
+        isi.bytes = isi.bytes.saturating_add(it.size);
+        if isi.sampel.len() < SAMPEL_ISI {
+            isi.sampel.push(it.clone());
+        }
+    }
+    isi.sidik = format!("{}-{:016x}", isi.jumlah, h.finish());
+    isi
+}
+
+/// Menolak mengosongkan karantina bila kumpulannya tidak lagi sama dengan yang disebut dialog (R-31). Entri yang tidak
+/// ada atau tidak berstatus aktif diteruskan: `empty_quarantine` menolaknya dengan alasannya sendiri.
+pub fn cek_sidik(op_id: u64, sidik: &str, j: &Journal) -> Result<(), OpError> {
+    match j.get(op_id) {
+        Ok(Some(e)) if matches!(e.kind, OpKind::Karantina { .. }) && cek_status(&e, "").is_ok() && isi_operasi(&e).sidik != sidik => {
+            Err(OpError::Berubah("Isi karantina sudah berubah. Tidak ada yang dikosongkan.".into()))
+        }
+        Ok(_) => Ok(()),
+        Err(e) => Err(OpError::Os(format!("Riwayat tidak terbaca ({})", kode_io(&e)))),
+    }
 }
 
 /// Hapus permanen satu pohon tanpa pernah masuk ke reparse point: symlink/junction dihapus

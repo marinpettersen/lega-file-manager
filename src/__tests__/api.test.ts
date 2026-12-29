@@ -21,7 +21,7 @@ describe("api", () => {
     await api.viewChildren({ root: "D:\\", node: null, sort: "size", desc: true });
     await api.topFiles({ min_size: 104_857_600, kind: "video", limit: 500 });
     await api.deleteItems({ paths: ["D:\\a b\\é.txt"] });
-    await api.emptyRecycleBin({ drive: "D:\\" });
+    await api.emptyRecycleBin({ drive: "D:\\", volume: "v", bytes: 1, items: 1 });
     expect(dicatat.map(([c]) => c)).toEqual(["list_drives", "refresh_drives", "start_scan", "view_children", "top_files", "delete_items", "empty_recycle_bin"]);
     expect(dicatat[2][1]).toEqual({ path: "D:\\" });
     expect(dicatat[3][1]).toEqual({ root: "D:\\", node: null, sort: "size", desc: true });
@@ -32,7 +32,7 @@ describe("api", () => {
     const kontrak = [
       "listDrives", "refreshDrives", "startScan", "cancelScan", "listScans", "viewChildren", "unreadableList", "topFiles", "startDupes", "pauseDupes",
       "cancelDupes", "dupGroups", "deleteDuplicates", "search", "startArchiveSearch", "cancelArchiveSearch", "planMove", "moveItems",
-      "cancelMove", "recentDestinations", "pickFolder", "deleteItems", "quarantineItems", "emptyRecycleBin", "emptyQuarantine", "history",
+      "cancelMove", "recentDestinations", "pickFolder", "deleteItems", "quarantineItems", "emptyRecycleBin", "emptyQuarantine", "operationContents", "history",
       "historyItems", "undo", "preview", "openPath", "revealPath", "appStatus",
     ];
     expect(Object.keys(api).sort()).toEqual([...kontrak].sort());

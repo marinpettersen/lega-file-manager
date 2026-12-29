@@ -1085,6 +1085,18 @@ describe("hapus dari Duplikat", () => {
     expect(tb.dipanggil("delete_items")).toEqual([]);
   });
 
+  it("r12_r28_file_terlindungi_yang_ditandai_disebut_menolak_seluruh_penghapusan_bukan_dilewati", async () => {
+    await tampil();
+    await selesaiDengan({ ...A, files: A.files.map((f, i) => ({ ...f, protected: i === 2 })) }, B);
+    await bukaGrup("alfa.txt");
+    await klik(centang("alfa.txt"));
+    await tekanDel();
+    const d = screen.getByRole("alertdialog");
+    expect(d.textContent).toContain("menolak seluruh penghapusan");
+    expect(d.textContent).not.toContain("akan dilewati");
+    expect(d.textContent).not.toContain("tidak ada salinan yang tersisa");
+  });
+
   it("r17_r28_pilihan_yang_berubah_selagi_dialog_terbuka_mematikan_konfirmasi", async () => {
     await tampil();
     await selesaiDengan(A, B);

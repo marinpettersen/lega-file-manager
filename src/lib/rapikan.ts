@@ -315,7 +315,10 @@ export const useRapikan = create<RapikanState>((set, get) => ({
 
 // Ringkasan pindah memberi tempat kepada dialog urungkan; dialog yang pindahnya masih berjalan tidak pernah disentuh
 // (urungkan ditolak selagi ada operasi).
-saatUrungkan(() => useRapikan.getState().tutupDialog());
+saatUrungkan((opId) => {
+  const { laporan, tutupDialog } = useRapikan.getState();
+  if (!laporan || laporan.op_id === opId) tutupDialog();
+});
 
 /** Menggabungkan hit nama dan arsip menjadi satu baris per path, dikelompokkan (R-20, R-21). */
 function susunBaris(nama: Hit[], arsipHits: Hit[]): { baris: Baris[]; hits: Hit[] } {

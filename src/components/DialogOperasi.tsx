@@ -2,19 +2,20 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import {
-  jalankanHapus, karantinakan, kosongkanBin, kosongkanKarantina, mintaUrungTerakhir, tutupOperasi, urungkan, useAksi,
+  bukaLagi, jalankanHapus, karantinakan, kosongkanBin, kosongkanKarantina, mintaUrungTerakhir, tutupOperasi, urungkan, useAksi,
   type CaraHapus, type PermintaanHapus, type TampilOperasi,
 } from "../lib/actions";
+import { api, toAppError } from "../lib/api";
 import { driveLetter, recycleView } from "../lib/drive";
 import { useDup } from "../lib/dupes";
-import { bytesOrNA, formatBytes, formatCount, formatWaktu, NA } from "../lib/format";
+import { formatBytes, formatCount, formatWaktu, NA } from "../lib/format";
 import { driveRoot } from "../lib/path";
 import { useRapikan } from "../lib/rapikan";
 import { NAMA_URUNG } from "../lib/riwayat";
 import { usePindai } from "../lib/scan";
 import { useShortcut } from "../lib/shortcuts";
 import { useApp } from "../lib/store";
-import type { DriveDto, HistoryRow, OpReport, Skip } from "../lib/types";
+import type { DriveDto, HistoryRow, IsiOperasi, OpReport, Skip } from "../lib/types";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Dialog } from "./Dialog";
@@ -56,7 +57,7 @@ function KonfirmasiHapus({ t, p }: { t: TampilOperasi; p: PermintaanHapus }) {
       summary={ringkasanHapus(p)}
       paths={p.paths}
       total={p.jumlah}
-      note={p.catatan}
+      note={p.perintah.jenis === "duplikat" ? p.catatan : undefined}
       alasanMati={usang ? "Daftarnya berubah sejak dialog ini dibuka. Tutup, periksa lagi, lalu hapus." : null}
       confirmLabel="Hapus ke Recycle Bin"
     >
@@ -106,7 +107,7 @@ function sebabTolak(ditolak: Skip[], drives: DriveDto[] | null): { teks: string[
   return { teks, bisaDinaikkan };
 }
 
-function HasilHapus({ judul, cara, r }: { judul: string; cara: CaraHapus; r: OpReport }) {
+function HasilHapus({ judul, cara, r, tidakLengkap }: { judul: string; cara: CaraHapus; r: OpReport; tidakLengkap: boolean }) {
   const drives = useApp((s) => s.drives);
   const dibukaPada = useRef(Date.now());
   const tombol = useRef<HTMLDivElement>(null);
@@ -124,7 +125,7 @@ function HasilHapus({ judul, cara, r }: { judul: string; cara: CaraHapus; r: OpR
         ? "Tidak bisa ke Recycle Bin"
         : "Tidak ada yang dipindahkan"
       : ditolak.length + lain.length > 0
-        ? "Sebagian tidak dipindahkan"
+        ? `Sebagian item tidak ${cara === "hapus" ? "dihapus" : "dipindahkan"}`
         : `Dipindahkan ke ${tujuan}`;
   // Fokus di Tutup: karantina adalah keputusan tersendiri, bukan akibat Enter yang masih ditahan.
   useEffect(() => {
@@ -140,7 +141,7 @@ function HasilHapus({ judul, cara, r }: { judul: string; cara: CaraHapus; r: OpR
         {berhasil > 0 ? (
           <p>
             <Num>{formatCount(berhasil)}</Num> item dipindahkan ke {tujuan}
-            {r.bytes > 0 ? <> (<Num>{formatBytes(r.bytes)}</Num>)</> : null}
+            {r.bytes > 0 ? <> ({tidakLengkap && cara === "hapus" ? "minimal " : ""}<Num>{formatBytes(r.bytes)}</Num>)</> : null}
           </p>
         ) : (
           <p>Tidak ada yang dihapus.</p>
@@ -202,7 +203,27 @@ function HasilUrung({ r, judul }: { r: OpReport; judul: string }) {
   );
 }
 
+/** Isi sebuah entri menurut backend saat ini: sumber angka dialog urungkan dan kosongkan karantina. */
+function useIsi(opId: number) {
+  const [isi, setIsi] = useState<IsiOperasi | null>(null);
+  const [galat, setGalat] = useState<string | null>(null);
+  useEffect(() => {
+    let lepas = false;
+    api.operationContents({ op_id: opId }).then(
+      (x) => void (lepas || setIsi(x)),
+      (e) => void (lepas || setGalat(`Isi operasi ini tidak terbaca. ${toAppError(e).pesan}`)),
+    );
+    return () => {
+      lepas = true;
+    };
+  }, [opId]);
+  return { isi, galat };
+}
+
 function KonfirmasiUrung({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
+  const { isi, galat } = useIsi(b.id);
+  // Operasi Recycle Bin yang terputus tidak punya catatan per item: jumlahnya batas atas.
+  const batas = b.status === "tidak_selesai" && b.jenis !== "karantina" ? "Paling banyak " : "";
   return (
     <ConfirmDialog
       open
@@ -213,43 +234,113 @@ function KonfirmasiUrung({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
         if (useAksi.getState().tampil === t) void urungkan(b.id);
       }}
       title={`Urungkan ${NAMA_URUNG[b.jenis]}?`}
-      summary={`${formatCount(b.item_total)} item (${bytesOrNA(b.size === 0 ? null : b.size)}), ${formatWaktu(b.time)}, dikembalikan ke tempat asalnya.`}
-      paths={b.sampel.map((i) => i.from)}
-      total={b.item_total}
+      summary={isi ? `${batas}${formatCount(isi.jumlah)} item (${formatBytes(isi.bytes)}), ${formatWaktu(b.time)}, dikembalikan ke tempat asalnya.` : "Menghitung isi operasi ini…"}
+      paths={isi?.sampel.map((i) => i.from)}
+      total={isi?.jumlah}
+      belumSiap={!isi}
+      alasanMati={galat}
+      onBukaLagi={() => void bukaLagi(t)}
       confirmLabel="Urungkan"
     />
   );
 }
 
-function KosongkanBin({ t, root }: { t: TampilOperasi; root: string }) {
-  const d = useApp((s) => s.drives?.find((x) => x.root === root));
+type Bin = { volume: string | null; bytes: number | null; items: number | null };
+
+/** Keadaan bin yang bisa dikosongkan sekarang, atau null. Ukuran dan jumlah null = tidak terbaca. */
+function binSekarang(d: DriveDto | undefined): Bin | null {
   const v = d ? recycleView(d) : null;
-  // Sesudah dikosongkan ukurannya nol: dialog yang sedang bekerja tidak boleh berganti angka.
-  const awal = useRef(v?.jenis === "ada" ? v : null);
+  if (!d || (v?.jenis !== "ada" && v?.jenis !== "tidak_tersedia")) return null;
+  return v.jenis === "ada" ? { volume: d.volume, bytes: v.bytes, items: v.items } : { volume: d.volume, bytes: null, items: null };
+}
+
+/** Mengapa dialog yang menyebut `awal` tidak lagi benar; null = masih persis sama. */
+function sebabBeda(awal: Bin, root: string): string | null {
+  const d = useApp.getState().drives?.find((x) => x.root === root);
   const huruf = driveLetter({ root });
-  if (!awal.current) return null;
+  if (!d) return `Drive ${huruf} sudah tidak terpasang.`;
+  if (d.status !== "siap") return `Drive ${huruf} sedang tidak bisa dibaca.`;
+  if (d.volume !== awal.volume) return `Drive ${huruf} sekarang berisi media lain.`;
+  const kini = binSekarang(d);
+  if (!kini) return `Recycle Bin drive ${huruf} sekarang tidak dipakai.`;
+  return kini.bytes === awal.bytes && kini.items === awal.items ? null : `Isi Recycle Bin drive ${huruf} berubah sejak dialog ini dibuka.`;
+}
+
+function KosongkanBin({ t, root }: { t: TampilOperasi; root: string }) {
+  // Dibekukan saat dibuka: dialog tidak pernah berganti angka, ia menjadi usang.
+  const [awal] = useState(() => binSekarang(useApp.getState().drives?.find((x) => x.root === root)));
+  const [usang, setUsang] = useState<string | null>(null);
+  const huruf = driveLetter({ root });
+  useEffect(() => {
+    if (!awal) {
+      tutupIni(t)();
+      return;
+    }
+    const cek = () => {
+      // Sesudah dikosongkan angkanya memang berubah.
+      if (useAksi.getState().sibuk !== null) return;
+      const sebab = sebabBeda(awal, root);
+      if (sebab) setUsang((lama) => lama ?? sebab);
+    };
+    cek();
+    return useApp.subscribe(cek);
+  }, [awal, root, t]);
+  if (!awal) return null;
   return (
     <ConfirmDialog
       open
       onClose={tutupIni(t)}
-      onConfirm={() => kosongkanBin(root)}
+      onConfirm={async () => {
+        await useApp.getState().refreshDrives();
+        const sebab = sebabBeda(awal, root);
+        if (sebab) {
+          setUsang(sebab);
+          throw { kode: "isi_berubah", pesan: sebab };
+        }
+        try {
+          await kosongkanBin(root, awal);
+        } catch (e) {
+          const galat = toAppError(e);
+          if (galat.kode === "isi_berubah") setUsang(galat.pesan);
+          throw e;
+        }
+      }}
       title={`Kosongkan Recycle Bin drive ${huruf}?`}
-      permanent={{ scope: `Recycle Bin drive ${huruf}`, size: awal.current.bytes, count: awal.current.items, extra: "Item yang dihapus di luar Lega ikut terhapus." }}
+      permanent={{ scope: `Recycle Bin drive ${huruf}`, size: awal.bytes, count: awal.items, extra: "Item yang dihapus di luar Lega ikut terhapus." }}
+      alasanMati={usang}
+      onBukaLagi={() => void bukaLagi(t)}
       confirmLabel="Kosongkan Recycle Bin"
     />
   );
 }
 
 function KosongkanKarantina({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
+  const { isi, galat } = useIsi(b.id);
+  const [usang, setUsang] = useState<string | null>(null);
   return (
     <ConfirmDialog
       open
       onClose={tutupIni(t)}
-      onConfirm={() => kosongkanKarantina(b.id)}
+      onConfirm={async () => {
+        if (!isi) return;
+        try {
+          await kosongkanKarantina(b.id, isi.sidik);
+        } catch (e) {
+          const err = toAppError(e);
+          // Sesudah gagal sebagian, angka di dialog ini tidak lagi benar.
+          if (err.kode === "isi_berubah") setUsang(err.pesan);
+          else if (err.kode === "sebagian_gagal") setUsang(`${err.pesan}. Sebagian sudah terhapus.`);
+          throw e;
+        }
+      }}
       title="Kosongkan karantina?"
-      permanent={{ scope: "karantina ini", size: b.size === 0 ? null : b.size, count: b.item_ok }}
-      paths={b.sampel.map((i) => i.from)}
-      total={b.item_ok}
+      permanent={isi ? { scope: "karantina ini", size: isi.bytes, count: isi.jumlah } : undefined}
+      summary={isi ? undefined : "Menghitung isi karantina…"}
+      paths={isi?.sampel.map((i) => i.from)}
+      total={isi?.jumlah}
+      belumSiap={!isi}
+      alasanMati={usang ?? galat}
+      onBukaLagi={() => void bukaLagi(t)}
       confirmLabel="Kosongkan karantina"
     />
   );
@@ -271,7 +362,8 @@ export function DialogOperasi() {
     if (!pernah.current) return;
     const tunda = setTimeout(() => {
       if (document.activeElement !== document.body) return;
-      const sasaran = document.querySelector<HTMLElement>('input[type="search"]') ?? document.querySelector<HTMLElement>('main [role="grid"], main [role="list"]');
+      // Daftarnya dulu: di Rapikan, mengetik lagi di kolom cari bukan langkah berikutnya sesudah menghapus.
+      const sasaran = document.querySelector<HTMLElement>('main [role="grid"], main [role="list"][aria-label]') ?? document.querySelector<HTMLElement>('input[type="search"]');
       sasaran?.focus();
     }, 0);
     return () => clearTimeout(tunda);
@@ -279,12 +371,12 @@ export function DialogOperasi() {
 
   if (!t) return null;
   if (t.jenis === "konfirmasi_hapus") return <KonfirmasiHapus t={t} p={t.p} />;
-  if (t.jenis === "konfirmasi_urung") return <KonfirmasiUrung t={t} b={t.baris} />;
-  if (t.jenis === "kosongkan_bin") return <KosongkanBin t={t} root={t.root} />;
-  if (t.jenis === "kosongkan_karantina") return <KosongkanKarantina t={t} b={t.baris} />;
+  if (t.jenis === "konfirmasi_urung") return <KonfirmasiUrung key={t.ke ?? 0} t={t} b={t.baris} />;
+  if (t.jenis === "kosongkan_bin") return <KosongkanBin key={t.ke ?? 0} t={t} root={t.root} />;
+  if (t.jenis === "kosongkan_karantina") return <KosongkanKarantina key={t.ke ?? 0} t={t} b={t.baris} />;
   const jalan = t.jenis === "menjalankan" || t.jenis === "mengurungkan";
   return (
-    <Dialog open labelledBy={judul} dismissible={!jalan} onClose={tutupOperasi}>
+    <Dialog open labelledBy={judul} dismissible={!jalan} onClose={tutupOperasi} lebar={t.jenis === "hasil_hapus"}>
       {t.jenis === "menjalankan" ? (
         t.cara === "hapus" ? (
           <Berjalan judul={judul} label="Menghapus" teks="Memindahkan item ke Recycle Bin." />
@@ -296,7 +388,7 @@ export function DialogOperasi() {
       ) : t.jenis === "hasil_urung" ? (
         <HasilUrung r={t.laporan} judul={judul} />
       ) : t.jenis === "hasil_hapus" ? (
-        <HasilHapus key={t.laporan.op_id} judul={judul} cara={t.cara} r={t.laporan} />
+        <HasilHapus key={t.laporan.op_id} judul={judul} cara={t.cara} r={t.laporan} tidakLengkap={t.tidakLengkap} />
       ) : (
         <div className="flex flex-col gap-3">
           <Kepala judul={judul}>{t.judul}</Kepala>

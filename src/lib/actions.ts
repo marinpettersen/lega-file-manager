@@ -8,7 +8,7 @@
  */
 import { create } from "zustand";
 import { api, toAppError } from "./api";
-import { driveLetter } from "./drive";
+import { driveLetter, recycleView } from "./drive";
 import { formatCount } from "./format";
 import { usePindai } from "./scan";
 import { isDialogOpen } from "./shortcuts";
@@ -45,13 +45,14 @@ export type CaraHapus = "hapus" | "karantina";
 export type TampilOperasi =
   | { jenis: "konfirmasi_hapus"; p: PermintaanHapus }
   | { jenis: "menjalankan"; cara: CaraHapus }
-  | { jenis: "hasil_hapus"; cara: CaraHapus; laporan: OpReport }
+  | { jenis: "hasil_hapus"; cara: CaraHapus; laporan: OpReport; tidakLengkap: boolean }
   | { jenis: "galat"; judul: string; pesan: string }
   | { jenis: "mengurungkan" }
   | { jenis: "hasil_urung"; laporan: OpReport }
-  | { jenis: "konfirmasi_urung"; baris: HistoryRow }
-  | { jenis: "kosongkan_bin"; root: string }
-  | { jenis: "kosongkan_karantina"; baris: HistoryRow };
+  // `ke` naik tiap "buka lagi": dialognya dipasang ulang dengan angka baru.
+  | { jenis: "konfirmasi_urung"; baris: HistoryRow; ke?: number }
+  | { jenis: "kosongkan_bin"; root: string; ke?: number }
+  | { jenis: "kosongkan_karantina"; baris: HistoryRow; ke?: number };
 
 interface AksiState {
   sibuk: Operasi | null;
@@ -81,15 +82,19 @@ export function selesai(op: Operasi): void {
 }
 
 /** Toast hapus yang ditunda selagi ringkasannya terbuka, supaya tidak menutupi tombol dialog. */
-let toastTertunda: (() => void) | null = null;
+let toastTertunda: { op: number; umumkan: () => void } | null = null;
 function tampilkanTertunda(): void {
   const t = toastTertunda;
   toastTertunda = null;
-  t?.();
+  t?.umumkan();
 }
+/** Dialog operasi lain yang tersisih oleh sebuah urungkan; kembali sesudah urungkan itu selesai dibaca. */
+let sesudahUrung: TampilOperasi | null = null;
 export const tutupOperasi = (): void => {
-  useAksi.setState({ tampil: null });
-  tampilkanTertunda();
+  const balik = sesudahUrung;
+  sesudahUrung = null;
+  useAksi.setState({ tampil: balik });
+  if (!balik) tampilkanTertunda();
 };
 
 /** Buka dialog operasi baru hanya dari keadaan tenang: tidak ada operasi berjalan dan tidak ada dialog lain. */
@@ -98,8 +103,8 @@ const tenang = (): boolean => useAksi.getState().sibuk === null && useAksi.getSt
 const galatToast = (pesan: string) => useApp.getState().pushToast({ tone: "error", message: pesan });
 
 /** Dialog lain yang harus ditutup sebelum dialog urungkan tampil (mis. ringkasan pindah). */
-const penutup = new Set<() => void>();
-export function saatUrungkan(tutup: () => void): void {
+const penutup = new Set<(opId: number) => void>();
+export function saatUrungkan(tutup: (opId: number) => void): void {
   penutup.add(tutup);
 }
 
@@ -117,7 +122,7 @@ async function segarkan(r: OpReport | null): Promise<void> {
   await useApp.getState().loadHistoryCount();
 }
 
-async function jalankan(cara: CaraHapus, panggil: () => Promise<OpReport>, p: Pick<PermintaanHapus, "tidakLengkap">): Promise<void> {
+async function jalankan(cara: CaraHapus, panggil: () => Promise<OpReport>, tidakLengkap: boolean): Promise<void> {
   if (!mulai(cara)) {
     galatToast("Operasi lain masih berjalan. Tunggu sampai selesai, lalu coba lagi.");
     return;
@@ -133,7 +138,7 @@ async function jalankan(cara: CaraHapus, panggil: () => Promise<OpReport>, p: Pi
       useAksi.setState({
         tampil: {
           jenis: "galat",
-          judul: diawal ? "Tidak ada yang dihapus" : "Penghapusan berhenti",
+          judul: cara === "karantina" ? (diawal ? "Tidak ada yang dipindahkan" : "Karantina berhenti") : diawal ? "Tidak ada yang dihapus" : "Penghapusan berhenti",
           pesan: diawal ? galat.pesan : `${galat.pesan.replace(/[.\s]+$/, "")}. Sebagian mungkin sudah dipindahkan. Periksa Riwayat.`,
         },
       });
@@ -145,7 +150,7 @@ async function jalankan(cara: CaraHapus, panggil: () => Promise<OpReport>, p: Pi
     const onUndo = () => void urungkan(r.op_id);
     const umumkan = () => {
       if (berhasil === 0) return;
-      if (cara === "hapus") notify.dipindahkan({ bytes: p.tidakLengkap && r.bytes === 0 ? null : r.bytes, items: berhasil, onUndo });
+      if (cara === "hapus") notify.dipindahkan({ bytes: tidakLengkap && r.bytes === 0 ? null : r.bytes, items: berhasil, tidakLengkap, onUndo });
       else
         useApp.getState().pushToast({
           message: `${formatCount(berhasil)} item dipindahkan ke karantina`,
@@ -157,8 +162,8 @@ async function jalankan(cara: CaraHapus, panggil: () => Promise<OpReport>, p: Pi
     const perluDibaca =
       r.skipped.length > 0 || berhasil < r.done.length || r.renamed.length > 0 || r.journal_error !== null || r.perlu_pindai_ulang.length > 0 || r.dibatalkan;
     if (perluDibaca) {
-      toastTertunda = umumkan;
-      useAksi.setState({ tampil: { jenis: "hasil_hapus", cara, laporan: r } });
+      toastTertunda = { op: r.op_id, umumkan };
+      useAksi.setState({ tampil: { jenis: "hasil_hapus", cara, laporan: r, tidakLengkap } });
     } else {
       tutupOperasi();
       umumkan();
@@ -173,29 +178,37 @@ export function jalankanHapus(p: PermintaanHapus): void {
   const t = useAksi.getState().tampil;
   if (t?.jenis !== "konfirmasi_hapus" || t.p !== p || !p.masihSama()) return;
   const c = p.perintah;
-  void jalankan("hapus", () => (c.jenis === "item" ? api.deleteItems({ paths: [...c.paths] }) : api.deleteDuplicates({ selections: [...c.pilihan] })), p);
+  void jalankan("hapus", () => (c.jenis === "item" ? api.deleteItems({ paths: [...c.paths] }) : api.deleteDuplicates({ selections: [...c.pilihan] })), p.tidakLengkap);
 }
 
 /** Karantina untuk persis item yang ditolak Recycle Bin; keputusan tersendiri dari dialog hasil. */
 export function karantinakan(paths: readonly string[]): void {
   tampilkanTertunda(); // yang sudah masuk Recycle Bin tetap diumumkan, dengan Urungkan-nya sendiri
-  if (useAksi.getState().tampil?.jenis !== "hasil_hapus") return;
-  void jalankan("karantina", () => api.quarantineItems({ paths: [...paths] }), { tidakLengkap: true });
+  const t = useAksi.getState().tampil;
+  if (t?.jenis !== "hasil_hapus") return;
+  void jalankan("karantina", () => api.quarantineItems({ paths: [...paths] }), t.tidakLengkap);
 }
 
 // --- urungkan ---
+
+const DITOLAK_URUNG: ReadonlySet<string> = new Set(["tidak_bisa_diurungkan", "entri_tidak_ada", "tidak_ada_yang_diurungkan"]);
 
 /**
  * Urungkan operasi `opId`, selalu yang itu, bukan "yang terakhir". Ditolak selagi ada operasi berjalan, tanpa menyentuh
  * dialognya. Hasil yang perlu dibaca tampil di dialog global; selebihnya cukup toast.
  */
 export async function urungkan(opId: number): Promise<void> {
-  toastTertunda = null; // diurungkan dari ringkasan: toast-nya tidak perlu lagi
   if (!mulai("urungkan")) {
     useApp.getState().pushToast({ tone: "info", message: PESAN_SIBUK });
     return;
   }
-  penutup.forEach((tutup) => tutup());
+  // Hanya ringkasan dan toast milik operasi ini yang dibuang: toast lama tidak boleh menghapus milik operasi yang baru.
+  if (toastTertunda?.op === opId) toastTertunda = null;
+  const t = useAksi.getState().tampil;
+  const milikIni =
+    (t?.jenis === "hasil_hapus" && t.laporan.op_id === opId) || (t?.jenis === "konfirmasi_urung" && t.baris.id === opId) || t?.jenis === "galat" || t?.jenis === "hasil_urung";
+  sesudahUrung = milikIni ? null : t;
+  penutup.forEach((tutup) => tutup(opId));
   useAksi.setState({ tampil: { jenis: "mengurungkan" } });
   try {
     const r = await api.undo({ op_id: opId });
@@ -210,8 +223,14 @@ export async function urungkan(opId: number): Promise<void> {
     }
   } catch (e) {
     tutupOperasi();
-    galatToast(toAppError(e).pesan);
-    await useApp.getState().loadHistoryCount();
+    const galat = toAppError(e);
+    if (DITOLAK_DI_AWAL.has(galat.kode) || DITOLAK_URUNG.has(galat.kode)) {
+      galatToast(galat.pesan);
+      await useApp.getState().loadHistoryCount();
+    } else {
+      galatToast(`${galat.pesan.replace(/[.\s]+$/, "")}. Sebagian item mungkin sudah kembali. Periksa Riwayat.`);
+      await segarkan(null);
+    }
   } finally {
     selesai("urungkan");
   }
@@ -227,8 +246,13 @@ export async function mintaUrungTerakhir(): Promise<void> {
   if (mencariTerakhir || !tenang()) return;
   mencariTerakhir = true;
   try {
-    const r = await api.history({ limit: 100 });
-    const baris = r.items.find((b) => b.bisa_diurungkan);
+    let baris: HistoryRow | undefined;
+    for (let offset = 0; ; ) {
+      const r = await api.history({ offset, limit: 100 });
+      baris = r.items.find((b) => b.bisa_diurungkan);
+      offset += r.items.length;
+      if (baris || r.items.length === 0 || offset >= r.total) break;
+    }
     if (baris) mintaUrung(baris);
     else if (tenang()) useApp.getState().pushToast({ tone: "info", message: "Tidak ada operasi yang bisa diurungkan." });
   } catch (e) {
@@ -259,25 +283,53 @@ async function kosongkan<T>(f: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function kosongkanBin(root: string): Promise<void> {
+/**
+ * Membuka ulang dialog `t` dengan angka terbaru. Bin yang ternyata sudah kosong atau tidak bisa dikosongkan lagi ditutup
+ * dengan pemberitahuan.
+ */
+export async function bukaLagi(t: TampilOperasi): Promise<void> {
+  if (t.jenis !== "konfirmasi_urung" && t.jenis !== "kosongkan_bin" && t.jenis !== "kosongkan_karantina") return;
+  if (t.jenis === "kosongkan_bin") {
+    await useApp.getState().refreshDrives();
+    const d = useApp.getState().drives?.find((x) => x.root === t.root);
+    const v = d ? recycleView(d) : null;
+    if (useAksi.getState().tampil !== t) return;
+    if (!v || v.jenis === "tanpa" || v.jenis === "mati" || (v.jenis === "ada" && v.kosong)) {
+      tutupOperasi();
+      useApp.getState().pushToast({ tone: "info", message: `Tidak ada yang bisa dikosongkan di drive ${driveLetter({ root: t.root })}.` });
+      return;
+    }
+  }
+  if (useAksi.getState().tampil === t) useAksi.setState({ tampil: { ...t, ke: (t.ke ?? 0) + 1 } });
+}
+
+export async function kosongkanBin(root: string, harap: { volume: string | null; bytes: number | null; items: number | null }): Promise<void> {
   const huruf = driveLetter({ root });
   try {
-    const r = await kosongkan(() => api.emptyRecycleBin({ drive: root }));
+    const r = await kosongkan(() => api.emptyRecycleBin({ drive: root, ...harap }));
     notify.dibebaskan({ freed: r.freed, detail: r.peringatan ?? `Recycle Bin drive ${huruf} dikosongkan` });
   } catch (e) {
-    galatToast(`Recycle Bin drive ${huruf} gagal dikosongkan. ${toAppError(e).pesan}`);
-    throw e; // dialog menampilkannya juga dan membiarkan pengguna mencoba lagi
+    const galat = toAppError(e);
+    // `isi_berubah` cukup di dialog: tidak ada yang gagal, hanya perlu dilihat lagi.
+    if (galat.kode !== "isi_berubah") galatToast(`Recycle Bin drive ${huruf} gagal dikosongkan. ${galat.pesan}`);
+    throw e;
   }
 }
 
-export async function kosongkanKarantina(opId: number): Promise<void> {
-  const r = await kosongkan(() => api.emptyQuarantine({ op_id: opId }));
-  notify.dibebaskan({ freed: r.freed, tempat: "Karantina", detail: r.peringatan ?? "Karantina dikosongkan" });
+export async function kosongkanKarantina(opId: number, sidik: string): Promise<void> {
+  try {
+    const r = await kosongkan(() => api.emptyQuarantine({ op_id: opId, sidik }));
+    notify.dibebaskan({ freed: r.freed, tempat: "Karantina", detail: r.peringatan ?? "Karantina dikosongkan" });
+  } finally {
+    // Juga sesudah gagal sebagian: ukuran dan tanda "perlu dipindai ulang" di semua layar (R-30).
+    void usePindai.getState().muat();
+  }
 }
 
 /** Hanya untuk test. */
 export function resetAksi(): void {
   toastTertunda = null;
+  sesudahUrung = null;
   mencariTerakhir = false;
   useAksi.setState({ sibuk: null, tampil: null, versiRiwayat: 0 });
 }

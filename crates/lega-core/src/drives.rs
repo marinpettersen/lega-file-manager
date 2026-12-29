@@ -47,6 +47,17 @@ pub struct DriveInfo {
     pub total: u64,
     pub free: u64,
     pub recycle: RecycleInfo,
+    /// Identitas media yang sedang terpasang di huruf ini: nama volume GUID dan nomor seri. Dipakai untuk menolak
+    /// mengosongkan Recycle Bin media lain (R-31a). `None` bila keduanya tidak terbaca.
+    pub volume: Option<String>,
+}
+
+/// Gabungan nama volume GUID dan nomor seri volume. `None` bila keduanya tidak diketahui.
+pub fn identitas_volume(guid: Option<&str>, serial: Option<u32>) -> Option<String> {
+    match (guid, serial) {
+        (None, None) => None,
+        (g, s) => Some(format!("{}|{}", g.unwrap_or(""), s.map_or(String::new(), |s| format!("{s:08X}")))),
+    }
 }
 
 // Nilai GetDriveTypeW.
@@ -267,10 +278,13 @@ mod win {
 
         let mut label = [0u16; 261];
         let mut fsname = [0u16; 261];
-        // SAFETY: buffer valid; parameter opsional tidak dipakai.
+        let mut serial = 0u32;
+        // SAFETY: buffer dan penunjuk valid; parameter opsional lain tidak dipakai.
         let vol = unsafe {
-            GetVolumeInformationW(p, Some(&mut label), None, None, None, Some(&mut fsname))
+            GetVolumeInformationW(p, Some(&mut label), Some(&mut serial), None, None, Some(&mut fsname))
         };
+        let serial = vol.is_ok().then_some(serial);
+        let volume = super::identitas_volume(volume_name(&w).as_deref(), serial);
         let (label, fs) = match vol {
             Ok(()) => {
                 let fs = from_wide(&fsname);
@@ -294,6 +308,7 @@ mod win {
             total,
             free,
             recycle,
+            volume,
         })
     }
 
@@ -341,10 +356,15 @@ mod win {
 
     /// Subkey `Software\...\BitBucket\Volume\{GUID}` untuk drive ini.
     fn volume_guid_key(root_w: &[u16]) -> Option<String> {
+        bitbucket_key_from_volume_name(&volume_name(root_w)?)
+    }
+
+    /// Nama volume `\\?\Volume{guid}\`; `None` untuk drive subst dan sejenisnya.
+    fn volume_name(root_w: &[u16]) -> Option<String> {
         let mut name = [0u16; 64];
         // SAFETY: root_w nul-terminated; name cukup untuk `\\?\Volume{guid}\`.
         unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root_w.as_ptr()), &mut name) }.ok()?;
-        bitbucket_key_from_volume_name(&from_wide(&name))
+        Some(from_wide(&name))
     }
 
     fn read_dword(hive: HKEY, subkey: &str, value: &str) -> RegVal {

@@ -209,6 +209,8 @@ pub enum OpError {
     TidakBisaDiurungkan(String),
     /// Operasi tidak berlaku untuk entri ini (mis. kosongkan karantina pada entri Recycle).
     TidakBerlaku(String),
+    /// Isinya tidak lagi sama dengan yang disebut dialog konfirmasi: tidak ada yang dihapus.
+    Berubah(String),
     /// Kegagalan sistem; teks Indonesia.
     Os(String),
     /// Pengosongan permanen SUDAH terjadi, tetapi hasilnya tidak lengkap (ruang kosong tidak terukur, atau riwayat gagal
@@ -224,7 +226,7 @@ impl fmt::Display for OpError {
             OpError::Jurnal(e) => write!(f, "Riwayat tidak bisa ditulis, operasi tidak dimulai ({})", kode_io(e)),
             OpError::EntriTidakAda(id) => write!(f, "Entri riwayat {id} tidak ditemukan"),
             OpError::TidakBisaDiurungkan(a) => write!(f, "Tidak bisa diurungkan: {a}"),
-            OpError::TidakBerlaku(a) => f.write_str(a),
+            OpError::TidakBerlaku(a) | OpError::Berubah(a) => f.write_str(a),
             OpError::Os(a) | OpError::SudahKosong(a) => f.write_str(a),
             OpError::SebagianGagal { gagal, .. } => write!(f, "{} item gagal diproses", gagal.len()),
         }

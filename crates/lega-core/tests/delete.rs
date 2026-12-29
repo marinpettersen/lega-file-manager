@@ -10,7 +10,9 @@ mod common;
 
 use common::Fixture;
 use lega_core::drives::{DriveInfo, DriveKind, RecycleInfo};
-use lega_core::ops::delete::{delete_to_recycle, empty_quarantine, mark_recycle_emptied, quarantine, quarantine_in, undo};
+use lega_core::ops::delete::{
+    BinDiharapkan, IsiOperasi, cek_isi_bin, cek_sidik, delete_to_recycle, empty_quarantine, isi_operasi, mark_recycle_emptied, quarantine, quarantine_in, undo,
+};
 use lega_core::ops::{OpError, SkipReason, Target, normalize_selection, restat};
 use lega_core::{Journal, OpItem, OpKind, OpStatus, ProtectCtx};
 use std::fs;
@@ -51,6 +53,7 @@ fn drive_uji(root: &Path, max_bytes: Option<u64>) -> DriveInfo {
         total: 1 << 40,
         free: 1 << 39,
         recycle: RecycleInfo { supported: true, size: 0, items: 0, max_bytes, nuke_on_delete: false, query_failed: false },
+        volume: Some("uji".into()),
     }
 }
 
@@ -628,4 +631,114 @@ fn r32_r34_karantina_unicode_dan_path_panjang() {
     assert!(un.skipped.is_empty(), "{:?}", un.skipped);
     assert_eq!(fs::read(&a).unwrap().len(), 21);
     assert!(!u.karantina().exists());
+}
+
+fn isi(j: &Journal, id: u64) -> IsiOperasi {
+    isi_operasi(&j.get(id).unwrap().unwrap())
+}
+
+/// Sidik lama ditolak, sidik sekarang diterima.
+fn cek_usang(j: &Journal, id: u64, lama: &str) {
+    assert!(matches!(cek_sidik(id, lama, j), Err(OpError::Berubah(_))), "sidik lama harus ditolak");
+    cek_sidik(id, &isi(j, id).sidik, j).unwrap();
+}
+
+#[test]
+fn r31_isi_karantina_lengkap_sama_dengan_yang_dikosongkan() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 4);
+    let b = u.fx.file("b.txt", 6);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a), target(&b)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    let x = isi(&j, r.op_id);
+    assert_eq!((x.jumlah, x.bytes, x.sampel.len()), (2, 10, 2));
+    cek_sidik(r.op_id, &x.sidik, &j).unwrap();
+    assert_eq!(empty_quarantine(r.op_id, &ctx_bebas(), &j).unwrap(), x.bytes);
+}
+
+#[test]
+fn r31_isi_karantina_terputus_hanya_yang_sempat_dipindah() {
+    let u = Uji::new();
+    let (id, _, b, ts) = entri_terputus(&u);
+    let j = u.journal();
+    let x = isi(&j, id);
+    assert_eq!((x.jumlah, x.bytes), (1, 5));
+    assert!(x.sampel.iter().all(|i| i.from != b), "b tidak pernah dipindah");
+    // b menyusul masuk karantina sebelum pengguna mengonfirmasi: ditolak.
+    fs::rename(&b, ts.join("b.txt")).unwrap();
+    assert_eq!(isi(&j, id).jumlah, 2);
+    cek_usang(&j, id, &x.sidik);
+}
+
+#[test]
+fn r31_isi_karantina_sesudah_urungkan_sebagian_tidak_menghitung_yang_sudah_pulih() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 4);
+    let b = u.fx.file("x/b.txt", 6);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a), target(&b)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    let lama = isi(&j, r.op_id);
+    // Folder asal b diganti file, jadi b tidak bisa dipulihkan; a pulih.
+    fs::remove_dir(u.fx.p("x")).unwrap();
+    u.fx.file("x", 1);
+    let un = undo(r.op_id, &j).unwrap();
+    assert_eq!(un.done.len(), 1, "{:?}", un.skipped);
+    let x = isi(&j, r.op_id);
+    assert_eq!((x.jumlah, x.bytes), (1, 6));
+    assert_eq!(x.sampel[0].from, b);
+    cek_usang(&j, r.op_id, &lama.sidik);
+    assert_eq!(empty_quarantine(r.op_id, &ctx_bebas(), &j).unwrap(), 6);
+    assert!(a.exists());
+}
+
+#[test]
+fn r31_isi_karantina_sesudah_sebagian_dikosongkan_hanya_menghitung_sisanya() {
+    let u = Uji::new();
+    let a = u.fx.file("a.txt", 4);
+    let b = u.fx.file("b.txt", 6);
+    let j = u.journal();
+    let r = quarantine_in(vec![target(&a), target(&b)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
+    let lama = isi(&j, r.op_id);
+    fs::remove_file(u.karantina().join(TS).join("a.txt")).unwrap();
+    let x = isi(&j, r.op_id);
+    assert_eq!((x.jumlah, x.bytes), (1, 6));
+    cek_usang(&j, r.op_id, &lama.sidik);
+}
+
+#[test]
+fn r31a_cek_isi_bin_menolak_setiap_perbedaan() {
+    let dasar = || {
+        let mut d = drive_uji(Path::new("C:\\"), None);
+        d.recycle.size = 100;
+        d.recycle.items = 3;
+        d
+    };
+    let harap = BinDiharapkan { volume: Some("uji".into()), bytes: Some(100), items: Some(3) };
+    cek_isi_bin(Some(&dasar()), &harap).unwrap();
+    let ubah: [fn(&mut DriveInfo); 7] = [
+        |d| d.volume = Some("lain".into()),
+        |d| d.volume = None,
+        |d| d.recycle.size = 101,
+        |d| d.recycle.items = 4,
+        |d| d.recycle.query_failed = true,
+        |d| d.recycle.supported = false,
+        |d| d.recycle.nuke_on_delete = true,
+    ];
+    for (n, f) in ubah.iter().enumerate() {
+        let mut d = dasar();
+        f(&mut d);
+        assert!(matches!(cek_isi_bin(Some(&d), &harap), Err(OpError::Berubah(_))), "kasus {n}");
+    }
+    assert!(cek_isi_bin(None, &harap).is_err(), "drive hilang");
+    // Ukuran dan jumlah "Tidak tersedia" tetap terikat ke medianya.
+    let mut buta = dasar();
+    buta.recycle.query_failed = true;
+    let harap = BinDiharapkan { volume: Some("uji".into()), bytes: None, items: None };
+    cek_isi_bin(Some(&buta), &harap).unwrap();
+    assert!(cek_isi_bin(Some(&dasar()), &harap).is_err(), "angkanya muncul: dialog tidak lagi benar");
+    buta.volume = Some("lain".into());
+    assert!(cek_isi_bin(Some(&buta), &harap).is_err());
+    // Tanpa identitas di kedua sisi pun ditolak.
+    buta.volume = None;
+    assert!(cek_isi_bin(Some(&buta), &BinDiharapkan { volume: None, bytes: None, items: None }).is_err());
 }

@@ -242,7 +242,7 @@ describe("penolakan dan hasil", () => {
     await bukaDialogHapus();
     await konfirmasi();
     const d = screen.getByRole("dialog");
-    expect(d).toHaveTextContent("Sebagian tidak dipindahkan");
+    expect(d).toHaveTextContent("Sebagian item tidak dihapus");
     // Toast ditunda sampai ringkasan ditutup, supaya tidak menutupi tombolnya.
     expect(toastAkhir()).toBeUndefined();
     expect(d).toHaveTextContent("1 item dipindahkan ke Recycle Bin");
@@ -287,8 +287,8 @@ describe("Riwayat", () => {
     expect(baru()).toHaveTextContent("Tidak selesai");
     expect(baru()).toHaveTextContent("terputus di tengah jalan");
     expect(baru()).toHaveTextContent("Recycle Bin sudah dikosongkan");
-    expect(baru()).toHaveTextContent("Tidak tersedia");
-    expect(baru().textContent).not.toContain("0 B");
+    // 0 byte yang sungguh tercatat tetap "0 B"; "Tidak tersedia" hanya untuk yang tidak diketahui (R-U5).
+    expect(baru()).toHaveTextContent("1 item · 0 B");
     expect(t(/^Urungkan/)).toHaveLength(1);
     expect(within(baru()).queryByRole("button", { name: /^Kosongkan/ })).toBeNull();
     await klik(t(/^Detail/)[0]);
@@ -338,7 +338,7 @@ describe("Riwayat", () => {
     expect(document.activeElement).toBe(within(d).getByRole("button", { name: /Batal/ }));
     await klik(within(d).getByRole("button", { name: "Kosongkan karantina" }), { detail: 1 });
     await jeda(40);
-    expect(tb.dipanggil("empty_quarantine")).toEqual([{ op_id: 5 }]);
+    expect(tb.dipanggil("empty_quarantine")).toEqual([{ op_id: 5, sidik: "5-2" }]);
     expect(toastAkhir().message).toContain("Karantina dikosongkan");
     expect(toastAkhir().message).toContain("Tidak tersedia");
     expect(toastAkhir().figure).toBeUndefined();
@@ -355,7 +355,7 @@ describe("Riwayat", () => {
     await tunggu();
     await klik(within(konfirm()).getByRole("button", { name: "Kosongkan Recycle Bin" }), { detail: 1 });
     await jeda(40);
-    expect(tb.dipanggil("empty_recycle_bin")).toEqual([{ drive: "C:\\" }]);
+    expect(tb.dipanggil("empty_recycle_bin")).toEqual([{ drive: "C:\\", volume: "vol-C", bytes: 2469606195, items: 41 }]);
     expect(toastAkhir().figure).toBe("2,3 GB");
     expect(toastAkhir().message).toBe("dibebaskan");
   });

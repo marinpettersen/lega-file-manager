@@ -46,6 +46,7 @@ impl From<OpError> for AppError {
             OpError::EntriTidakAda(_) => "entri_tidak_ada",
             OpError::TidakBisaDiurungkan(_) => "tidak_bisa_diurungkan",
             OpError::TidakBerlaku(_) => "tidak_berlaku",
+            OpError::Berubah(_) => "isi_berubah",
             OpError::Os(_) => "os",
             OpError::SudahKosong(_) => "sudah_kosong",
             OpError::SebagianGagal { .. } => "sebagian_gagal",

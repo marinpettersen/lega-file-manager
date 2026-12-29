@@ -84,7 +84,7 @@ describe("Sidebar", () => {
     act(() => void vi.advanceTimersByTime(400));
     await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Kosongkan Recycle Bin" })));
     vi.useRealTimers();
-    expect(panggilan.find(([c]) => c === "empty_recycle_bin")?.[1]).toEqual({ drive: "C:\\" });
+    expect(panggilan.find(([c]) => c === "empty_recycle_bin")?.[1]).toEqual({ drive: "C:\\", volume: "vol-C", bytes: 2469606195, items: 41 });
     const toast = useApp.getState().toasts.slice(-1)[0];
     expect(toast.figure).toBe("2,3 GB");
     expect(toast.message).toBe("dibebaskan");

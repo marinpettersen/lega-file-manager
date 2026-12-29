@@ -127,6 +127,8 @@ pub struct BerkasPalsu {
     pub pindah_fn: Mutex<Option<FungsiHapus>>,
     /// `true`: `move_items` memakai lega-core sungguhan (aman: hanya menyentuh folder sementara test).
     pub pindah_nyata: AtomicBool,
+    /// Yang dibaca ulang sebelum mengosongkan bin.
+    pub info_bin: Mutex<Option<DriveInfo>>,
     pub hasil_kosong_bin: Mutex<Result<HasilKosong, GalatPalsu>>,
     pub hasil_kosong_karantina: Mutex<Result<HasilKosong, GalatPalsu>>,
     pub hasil_urungkan: Mutex<Option<Result<OpReport, GalatPalsu>>>,
@@ -146,6 +148,7 @@ impl BerkasPalsu {
             karantina_fn: Mutex::default(),
             pindah_fn: Mutex::default(),
             pindah_nyata: AtomicBool::new(false),
+            info_bin: Mutex::new(Some(drive_palsu('Q', 100))),
             hasil_kosong_bin: Mutex::new(Ok(HasilKosong { freed: Some(1234), bytes: None, peringatan: None })),
             hasil_kosong_karantina: Mutex::new(Ok(HasilKosong { freed: Some(55), bytes: Some(60), peringatan: None })),
             hasil_urungkan: Mutex::default(),
@@ -210,6 +213,10 @@ impl Berkas for BerkasPalsu {
         let hasil = self.jalankan(&self.pindah_fn, &t);
         self.cancel_terlihat.store(cancel.load(Ordering::SeqCst), Ordering::SeqCst);
         hasil
+    }
+
+    fn info_drive(&self, _root: &Path) -> Result<Option<DriveInfo>, OpError> {
+        Ok(self.info_bin.lock().unwrap().clone())
     }
 
     fn empty_recycle(&self, _drive: &Path, _j: &Journal) -> Result<HasilKosong, OpError> {
@@ -288,6 +295,7 @@ impl Gerbang {
 
 pub fn drive_palsu(huruf: char, free: u64) -> DriveInfo {
     DriveInfo {
+        volume: Some(format!("vol-{huruf}")),
         root: PathBuf::from(format!("{huruf}:\\")),
         label: String::new(),
         kind: DriveKind::Lokal,

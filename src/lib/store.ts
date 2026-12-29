@@ -1,7 +1,7 @@
 /** State aplikasi (zustand): layar aktif, drive, status backend, toast, dan permintaan pindai dari toolbar. */
 import { create } from "zustand";
 import { api, on, setErrorHook, toAppError } from "./api";
-import { bytesOrNA } from "./format";
+import { bytesOrNA, formatCount } from "./format";
 import type { AppError, DriveDto, Status } from "./types";
 
 export type Screen = "peta" | "besar" | "duplikat" | "rapikan" | "riwayat";
@@ -139,11 +139,12 @@ export const useApp = create<AppState>((set, get) => ({
  * - `dibebaskan`: angka hijau setelah Recycle Bin/karantina dikosongkan; tanpa Urungkan karena tidak bisa diurungkan.
  */
 export const notify = {
-  dipindahkan(a: { bytes: number | null; items: number; onUndo: () => void; duration?: number }): string {
-    const apa = a.bytes == null ? `${a.items} item` : bytesOrNA(a.bytes);
+  dipindahkan(a: { bytes: number | null; items: number; tidakLengkap?: boolean; onUndo: () => void; duration?: number }): string {
+    const jumlah = `${formatCount(a.items)} item`;
+    const apa = a.bytes == null ? jumlah : `${a.tidakLengkap ? "Minimal " : ""}${bytesOrNA(a.bytes)}`;
     return useApp.getState().pushToast({
       message: `${apa} dipindahkan ke Recycle Bin`,
-      detail: a.bytes == null ? undefined : `${a.items} item`,
+      detail: a.bytes == null ? undefined : jumlah,
       action: { label: "Urungkan", onClick: a.onUndo },
       duration: a.duration ?? 10_000,
     });

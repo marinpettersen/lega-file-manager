@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use lega_core::ops::delete::IsiOperasi;
 use lega_core::ops::{OpReport, SkipReason};
 use lega_core::{OpEntry, OpItem, OpKind, OpStatus, WAKTU_TIDAK_DIKETAHUI};
 use serde::{Deserialize, Serialize};
@@ -381,6 +382,21 @@ impl HistoryRowDto {
             bisa_dikosongkan: aktif && jenis == "karantina",
             sampel: e.items.iter().take(ITEM_SAMPEL).map(OpItemDto::from).collect(),
         }
+    }
+}
+
+/// Kumpulan item yang dipakai pengosongan dan urungkan sebuah entri.
+#[derive(Debug, Clone, Serialize)]
+pub struct IsiDto {
+    pub jumlah: usize,
+    pub bytes: u64,
+    pub sampel: Vec<OpItemDto>,
+    pub sidik: String,
+}
+
+impl From<IsiOperasi> for IsiDto {
+    fn from(x: IsiOperasi) -> IsiDto {
+        IsiDto { jumlah: x.jumlah, bytes: x.bytes, sampel: x.sampel.iter().map(OpItemDto::from).collect(), sidik: x.sidik }
     }
 }
 

@@ -9,6 +9,7 @@ import { TeksPath } from "../components/TeksPath";
 import { VirtualList } from "../components/VirtualList";
 import { mintaKosongkanBin, mintaKosongkanKarantina, mintaUrung, useAksi } from "../lib/actions";
 import { api, toAppError } from "../lib/api";
+import { cx } from "../lib/cx";
 import { driveLetter, recycleText, recycleView } from "../lib/drive";
 import { bytesOrNA, formatCount, formatWaktu } from "../lib/format";
 import { ROW_TWO_LINES } from "../lib/layout";
@@ -17,7 +18,7 @@ import { useApp } from "../lib/store";
 import type { HistoryRow, OpItem } from "../lib/types";
 
 const HALAMAN = 100;
-const ukuran = (n: number) => bytesOrNA(n === 0 ? null : n);
+const ukuran = (n: number | null) => bytesOrNA(n);
 
 /** Entri dari backend, per halaman. Dimuat ulang tiap sebuah operasi selesai; jawaban lama dibuang. */
 function useEntri(aktif: boolean) {
@@ -155,10 +156,15 @@ function Detail({ baris, onClose }: { baris: HistoryRow; onClose: () => void }) 
   );
 }
 
+/** Ruang di bawah daftar menurut jumlah toast (88 px per toast). */
+const RUANG_TOAST = ["", "pb-22", "pb-44", "pb-66"];
+
 export function Riwayat() {
   const status = useApp((s) => s.status);
   const mati = status?.riwayat_tersedia === false;
   const sibuk = useAksi((s) => s.sibuk);
+  // Toast menempati sudut bawah: daftar memberinya tempat supaya tombol baris terakhir tidak tertutup.
+  const toast = useApp((s) => s.toasts.length);
   const { data, galat, muat, cobaLagi } = useEntri(!mati);
   const [detail, setDetail] = useState<HistoryRow | null>(null);
   const hal = data?.hal;
@@ -172,7 +178,7 @@ export function Riwayat() {
   );
 
   return (
-    <section aria-labelledby="judul-riwayat" className="flex h-full flex-col gap-3">
+    <section aria-labelledby="judul-riwayat" className={cx("flex h-full flex-col gap-3", RUANG_TOAST[Math.min(toast, RUANG_TOAST.length - 1)])}>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <h1 id="judul-riwayat" className="text-panel font-semibold text-text">Riwayat</h1>
         <p className="text-meta text-sec">Ctrl+Z mengurungkan operasi terakhir</p>
@@ -207,7 +213,7 @@ export function Riwayat() {
               const penjelasan = penjelasanStatus(b);
               const sebut = `${NAMA_OPERASI[b.jenis]} ${ringkasItem(b)}, ${formatWaktu(b.time)}`;
               return (
-                <div className="flex min-w-0 flex-1 items-center gap-3 px-4">
+                <div className="flex h-full min-w-0 flex-1 items-center gap-3 px-4">
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-small text-text">
                       <span className="font-semibold">{NAMA_OPERASI[b.jenis]}</span> · {ringkasItem(b)}

@@ -41,6 +41,8 @@ pub trait Berkas: Send + Sync {
         on_item: &dyn Fn(u64, u64),
         cancel: &AtomicBool,
     ) -> Result<OpReport, OpError>;
+    /// Info drive yang dibaca segar, untuk memeriksa isi bin tepat sebelum dikosongkan. `None` = tidak terbaca.
+    fn info_drive(&self, root: &Path) -> Result<Option<DriveInfo>, OpError>;
     /// Kosongkan seluruh Recycle Bin satu drive (R-31a, permanen).
     fn empty_recycle(&self, drive: &Path, j: &Journal) -> Result<HasilKosong, OpError>;
     /// Kosongkan karantina satu operasi (R-31, permanen).
@@ -167,6 +169,12 @@ impl Berkas for BerkasNyata {
         cancel: &AtomicBool,
     ) -> Result<OpReport, OpError> {
         lega_core::ops::movefs::move_items_berhitung(t, dest, ctx, j, MoveOpts::default(), on_progress, on_item, cancel)
+    }
+
+    fn info_drive(&self, root: &Path) -> Result<Option<DriveInfo>, OpError> {
+        let t = [Target { path: root.to_path_buf(), size: 0, mtime: i64::MIN }];
+        let drives = baca_drive_target(&t, Arc::new(lega_core::drives::drive_info_for), BATAS_BACA_DRIVE, &self.registri, BATAS_MACET_GERBANG)?;
+        Ok(drives.into_iter().next())
     }
 
     fn empty_recycle(&self, drive: &Path, j: &Journal) -> Result<HasilKosong, OpError> {

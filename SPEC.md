@@ -245,7 +245,7 @@ lega/
 - **R-U3** Jarak kelipatan 4 px. Baris tabel 40 px, baris dua tingkat 52 px, menu 36 px. Sudut: kontrol 8, kartu 12, dialog 16. Teks tidak pernah dipaksa huruf kapital.
 - **R-U4** Warna penuh hanya dipakai di treemap dan angka "dibebaskan". Aksen hanya untuk aksi utama, pilihan, dan progres. Merah hanya untuk hapus.
 - **R-U5** Teks UI berbahasa Indonesia dengan kalimat aktif, dan tombol menyebut aksinya. Data yang tidak diketahui ditulis "Tidak tersedia", tidak boleh 0.
-- **R-U6** Pintasan keyboard: Backspace (naik folder), Del (dialog hapus), Enter (konfirmasi), Esc (batal/tutup), Ctrl+Z (urungkan).
+- **R-U6** Pintasan keyboard: Backspace (naik folder), Del (dialog hapus), Enter (menjalankan tombol yang sedang fokus), Esc (batal/tutup), Ctrl+Z (urungkan). Di dialog hapus dan dialog pengosongan, fokus awal ada di "Batal", jadi Enter membatalkan.
 - **R-U7** Daftar panjang (tabel, hasil, grup) divirtualisasi supaya 100 ribu baris tetap lancar.
 - **R-U8** Setiap penyerahan UI melewati pemeriksaan skill ui-ux-pro-max dan unslop, heuristik NN/g, dan Laws of UX. Hasil pemeriksaannya dicatat di DEV-LOG.
 

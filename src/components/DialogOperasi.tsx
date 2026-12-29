@@ -17,6 +17,7 @@ import { useShortcut } from "../lib/shortcuts";
 import { useApp } from "../lib/store";
 import type { DriveDto, HistoryRow, IsiOperasi, OpReport, Skip } from "../lib/types";
 import { Button } from "./Button";
+import { PathText } from "./PathText";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Dialog } from "./Dialog";
 import { DaftarItem, Sesudah } from "./Laporan";
@@ -203,18 +204,24 @@ function HasilUrung({ r, judul }: { r: OpReport; judul: string }) {
   );
 }
 
+let tokenIsi = 0;
+
 /** Isi sebuah entri menurut backend saat ini: sumber angka dialog urungkan dan kosongkan karantina. */
 function useIsi(opId: number) {
   const [isi, setIsi] = useState<IsiOperasi | null>(null);
   const [galat, setGalat] = useState<string | null>(null);
   useEffect(() => {
     let lepas = false;
-    api.operationContents({ op_id: opId }).then(
-      (x) => void (lepas || setIsi(x)),
-      (e) => void (lepas || setGalat(`Isi operasi ini tidak terbaca. ${toAppError(e).pesan}`)),
+    let tuntas = false;
+    const token = ++tokenIsi;
+    api.operationContents({ op_id: opId, token }).then(
+      (x) => void ((tuntas = true), lepas || setIsi(x)),
+      (e) => void ((tuntas = true), lepas || setGalat(`Isi operasi ini tidak terbaca. ${toAppError(e).pesan}`)),
     );
     return () => {
       lepas = true;
+      // Folder karantina yang besar lama ditelusuri: dialog yang ditutup menghentikannya.
+      if (!tuntas) api.cancelOperationContents({ token }).catch(() => {});
     };
   }, [opId]);
   return { isi, galat };
@@ -234,7 +241,7 @@ function KonfirmasiUrung({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
         if (useAksi.getState().tampil === t) void urungkan(b.id);
       }}
       title={`Urungkan ${NAMA_URUNG[b.jenis]}?`}
-      summary={isi ? `${batas}${formatCount(isi.jumlah)} item (${formatBytes(isi.bytes)}), ${formatWaktu(b.time)}, dikembalikan ke tempat asalnya.` : galat ? undefined : "Menghitung isi operasi ini…"}
+      summary={isi ? `${batas}${formatCount(isi.jumlah)} item (${isi.tak_terbaca.length > 0 ? "minimal " : ""}${formatBytes(isi.bytes)}), ${formatWaktu(b.time)}, dikembalikan ke tempat asalnya.` : galat ? undefined : "Menghitung isi operasi ini…"}
       paths={isi?.sampel.map((i) => i.from)}
       total={isi?.jumlah}
       belumSiap={!isi}
@@ -291,7 +298,7 @@ function KosongkanBin({ t, root }: { t: TampilOperasi; root: string }) {
       open
       onClose={tutupIni(t)}
       onConfirm={async () => {
-        await useApp.getState().refreshDrives();
+        await useApp.getState().refreshDrives(root);
         const sebab = sebabBeda(awal, root);
         if (sebab) {
           setUsang(sebab);
@@ -306,11 +313,48 @@ function KosongkanBin({ t, root }: { t: TampilOperasi; root: string }) {
         }
       }}
       title={`Kosongkan Recycle Bin drive ${huruf}?`}
-      permanent={{ scope: `Recycle Bin drive ${huruf}`, size: awal.bytes, count: awal.items, extra: "Item yang dihapus di luar Lega ikut terhapus." }}
+      permanent={{ scope: `Recycle Bin drive ${huruf}`, size: awal.bytes, count: awal.items, extra: awal.bytes === null || awal.items === null
+          ? "Item yang dihapus di luar Lega ikut terhapus. Karena angkanya tidak terbaca, Lega tidak bisa memeriksa apakah isinya berubah selagi dialog ini terbuka."
+          : "Item yang dihapus di luar Lega ikut terhapus." }}
       alasanMati={usang}
       onBukaLagi={() => void bukaLagi(t)}
       confirmLabel="Kosongkan Recycle Bin"
     />
+  );
+}
+
+const MAKS_TAK_TERBACA = 3;
+
+/** Apa yang tidak sama lagi dengan yang dipindahkan, supaya bisa dilihat dulu sebelum dihapus selamanya (R-31). */
+function PerubahanKarantina({ isi }: { isi: IsiOperasi }) {
+  const beda = [
+    isi.ditambah > 0 ? `${formatCount(isi.ditambah)} file ditambahkan atau diganti` : null,
+    isi.hilang > 0 ? `${formatCount(isi.hilang)} file sudah tidak ada` : null,
+  ].filter(Boolean);
+  const kalimat = beda.length > 0 ? `Isi karantina berubah sejak dipindahkan: ${beda.join(", ")}.` : isi.ukuran_beda ? "Ukuran isi karantina berbeda dari catatan saat dipindahkan." : null;
+  const tak = isi.tak_terbaca;
+  if (!kalimat && tak.length === 0) return null;
+  return (
+    <div className="mt-4 flex flex-col items-start gap-2 text-small text-text">
+      {kalimat ? (
+        <p className="flex items-center gap-2 font-medium">
+          <TriangleAlert aria-hidden="true" size={16} className="shrink-0" />
+          {kalimat}
+        </p>
+      ) : null}
+      {isi.ditambah > 0 && isi.ubah_di ? (
+        <Button size="sm" onClick={() => void api.revealPath({ path: isi.ubah_di! }).catch((e) => useApp.getState().pushToast({ tone: "error", message: toAppError(e).pesan }))}>Buka di Explorer</Button>
+      ) : null}
+      {tak.length > 0 ? (
+        <div>
+          <p>Tidak bisa dibaca, jadi tidak dihitung dan tidak akan dihapus:</p>
+          {tak.slice(0, MAKS_TAK_TERBACA).map((p) => (
+            <p key={p}><PathText path={p} max={56} /></p>
+          ))}
+          {tak.length > MAKS_TAK_TERBACA ? <p>dan {formatCount(tak.length - MAKS_TAK_TERBACA)} lainnya</p> : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -334,7 +378,14 @@ function KosongkanKarantina({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
         }
       }}
       title="Kosongkan karantina?"
-      permanent={isi ? { scope: "karantina ini", size: isi.bytes, count: isi.jumlah } : undefined}
+      permanent={isi ? {
+        scope: "karantina ini",
+        // Bagian tak terbaca tidak pernah dihitung nol: ukurannya "minimal", atau "Tidak tersedia" bila tidak ada yang terbaca.
+        size: isi.tak_terbaca.length > 0 && isi.bytes === 0 ? null : isi.bytes,
+        minimal: isi.tak_terbaca.length > 0,
+        count: isi.jumlah,
+        extra: isi.berkas !== isi.jumlah ? `Ada ${formatCount(isi.berkas)} file di dalamnya.` : undefined,
+      } : undefined}
       summary={isi || galat ? undefined : "Menghitung isi karantina…"}
       paths={isi?.sampel.map((i) => i.from)}
       total={isi?.jumlah}
@@ -342,7 +393,9 @@ function KosongkanKarantina({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
       alasanMati={usang ?? galat}
       onBukaLagi={() => void bukaLagi(t)}
       confirmLabel="Kosongkan karantina"
-    />
+    >
+      {isi ? <PerubahanKarantina isi={isi} /> : null}
+    </ConfirmDialog>
   );
 }
 

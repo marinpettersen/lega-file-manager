@@ -11,12 +11,14 @@ mod common;
 use common::Fixture;
 use lega_core::drives::{DriveInfo, DriveKind, RecycleInfo};
 use lega_core::ops::delete::{
-    BinDiharapkan, IsiOperasi, cek_isi_bin, cek_sidik, delete_to_recycle, empty_quarantine, isi_operasi, mark_recycle_emptied, quarantine, quarantine_in, undo,
+    BinDiharapkan, IsiOperasi, cek_isi_bin, cek_sidik, delete_to_recycle, empty_quarantine, kosongkan_terperiksa, mark_recycle_emptied, periksa_karantina, quarantine, quarantine_in, undo,
 };
 use lega_core::ops::{OpError, SkipReason, Target, normalize_selection, restat};
 use lega_core::{Journal, OpItem, OpKind, OpStatus, ProtectCtx};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime};
 
 /// 2000-02-29 03:04:05 UTC (hari kabisat, untuk menguji format waktu).
 const SEKARANG: i64 = 951_793_445;
@@ -634,13 +636,13 @@ fn r32_r34_karantina_unicode_dan_path_panjang() {
 }
 
 fn isi(j: &Journal, id: u64) -> IsiOperasi {
-    isi_operasi(&j.get(id).unwrap().unwrap())
+    periksa_karantina(id, j, &AtomicBool::new(false)).unwrap().unwrap().isi().clone()
 }
 
 /// Sidik lama ditolak, sidik sekarang diterima.
 fn cek_usang(j: &Journal, id: u64, lama: &str) {
-    assert!(matches!(cek_sidik(id, lama, j), Err(OpError::Berubah(_))), "sidik lama harus ditolak");
-    cek_sidik(id, &isi(j, id).sidik, j).unwrap();
+    assert!(matches!(cek_sidik(&isi(j, id), lama), Err(OpError::Berubah(_))), "sidik lama harus ditolak");
+    cek_sidik(&isi(j, id), &isi(j, id).sidik).unwrap();
 }
 
 #[test]
@@ -652,7 +654,7 @@ fn r31_isi_karantina_lengkap_sama_dengan_yang_dikosongkan() {
     let r = quarantine_in(vec![target(&a), target(&b)], &ctx_bebas(), &j, SEKARANG, u.fx.path()).unwrap();
     let x = isi(&j, r.op_id);
     assert_eq!((x.jumlah, x.bytes, x.sampel.len()), (2, 10, 2));
-    cek_sidik(r.op_id, &x.sidik, &j).unwrap();
+    cek_sidik(&isi(&j, r.op_id), &x.sidik).unwrap();
     assert_eq!(empty_quarantine(r.op_id, &ctx_bebas(), &j).unwrap(), x.bytes);
 }
 
@@ -741,4 +743,143 @@ fn r31a_cek_isi_bin_menolak_setiap_perbedaan() {
     // Tanpa identitas di kedua sisi pun ditolak.
     buta.volume = None;
     assert!(cek_isi_bin(Some(&buta), &BinDiharapkan { volume: None, bytes: None, items: None }).is_err());
+}
+
+/// Folder `d` berisi a (3) dan b (4) yang dikarantina; mengembalikan (id, path folder di karantina).
+fn folder_dikarantina(u: &Uji, j: &Journal) -> (u64, PathBuf) {
+    u.fx.file("d/a.txt", 3);
+    u.fx.file("d/sub/b.txt", 4);
+    let r = quarantine_in(vec![target(&u.fx.p("d"))], &ctx_bebas(), j, SEKARANG, u.fx.path()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    (r.op_id, u.karantina().join(TS).join("d"))
+}
+fn tulis(p: &Path, n: usize) {
+    fs::write(p, vec![b'x'; n]).unwrap();
+}
+/// Waktu ubah digeser supaya penggantian dengan ukuran yang sama terlihat, tanpa bergantung pada ketelitian jam.
+fn geser_waktu(p: &Path) {
+    fs::File::options().write(true).open(p).unwrap().set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+}
+
+#[test]
+fn r31_isi_karantina_dibaca_dari_disk_dan_yang_ditambahkan_disebut() {
+    let u = Uji::new();
+    let (id, d) = {
+        let j = u.journal();
+        folder_dikarantina(&u, &j)
+    };
+    let j = u.journal(); // catatan isinya bertahan sesudah aplikasi ditutup
+    let lama = isi(&j, id);
+    assert_eq!((lama.jumlah, lama.berkas, lama.bytes, lama.ditambah, lama.hilang), (1, 2, 7, 0, 0));
+    assert_eq!(lama.ubah_di, None);
+    tulis(&d.join("sub").join("baru.txt"), 100);
+    let x = isi(&j, id);
+    assert_eq!((x.jumlah, x.berkas, x.bytes, x.ditambah, x.hilang), (1, 3, 107, 1, 0));
+    assert_eq!(x.ubah_di.as_deref(), Some(d.as_path()));
+    cek_usang(&j, id, &lama.sidik);
+}
+
+#[test]
+fn r31_isi_karantina_file_diganti_berukuran_sama_dan_file_hilang_terlihat() {
+    let u = Uji::new();
+    let j = u.journal();
+    let (id, d) = folder_dikarantina(&u, &j);
+    let lama = isi(&j, id);
+    tulis(&d.join("a.txt"), 3);
+    geser_waktu(&d.join("a.txt"));
+    let x = isi(&j, id);
+    assert_eq!((x.berkas, x.bytes, x.ditambah, x.hilang), (2, 7, 1, 0));
+    cek_usang(&j, id, &lama.sidik);
+    fs::remove_file(d.join("sub").join("b.txt")).unwrap();
+    let y = isi(&j, id);
+    assert_eq!((y.berkas, y.bytes, y.ditambah, y.hilang), (1, 3, 1, 1));
+    cek_usang(&j, id, &x.sidik);
+}
+
+#[test]
+fn r31_junction_di_dalam_karantina_tidak_diikuti_saat_dihitung_dan_dikosongkan() {
+    let u = Uji::new();
+    let j = u.journal();
+    let (id, _) = folder_dikarantina(&u, &j);
+    let penting = u.fx.file("luar/penting.txt", 500);
+    u.fx.junction(&format!(".lega-karantina\\{TS}\\d\\j"), "luar");
+    let x = isi(&j, id);
+    assert_eq!((x.berkas, x.bytes, x.ditambah), (3, 7, 1), "tautannya tercatat baru, isi targetnya tidak dihitung");
+    assert_eq!(empty_quarantine(id, &ctx_bebas(), &j).unwrap(), 7);
+    assert_eq!(fs::read(&penting).unwrap().len(), 500);
+    assert!(!u.karantina().exists());
+}
+
+#[test]
+fn r31_yang_muncul_atau_berubah_sesudah_diperiksa_selamat_dan_dilaporkan() {
+    let u = Uji::new();
+    let j = u.journal();
+    let (id, d) = folder_dikarantina(&u, &j);
+    let p = periksa_karantina(id, &j, &AtomicBool::new(false)).unwrap().unwrap();
+    tulis(&d.join("sub").join("menyusul.txt"), 9);
+    tulis(&d.join("a.txt"), 3);
+    geser_waktu(&d.join("a.txt"));
+    match kosongkan_terperiksa(&p, &ctx_bebas(), &j) {
+        Err(OpError::SebagianGagal { bytes, gagal }) => {
+            assert_eq!(bytes, 4, "hanya b yang masih seperti diperiksa");
+            assert_eq!(gagal.len(), 1);
+            assert_eq!(gagal[0].0, d);
+        }
+        lain => panic!("{lain:?}"),
+    }
+    assert!(!d.join("sub").join("b.txt").exists());
+    assert!(d.join("sub").join("menyusul.txt").exists() && d.join("a.txt").exists());
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::Selesai, "sisanya masih bisa diurungkan");
+    // Dialog berikutnya menyebut ukuran yang benar-benar tersisa.
+    let sisa = isi(&j, id);
+    assert_eq!((sisa.berkas, sisa.bytes), (2, 12));
+}
+
+#[test]
+fn r31_folder_yang_diganti_junction_sesudah_diperiksa_tidak_menelan_targetnya() {
+    let u = Uji::new();
+    let j = u.journal();
+    let (id, d) = folder_dikarantina(&u, &j);
+    let p = periksa_karantina(id, &j, &AtomicBool::new(false)).unwrap().unwrap();
+    let korban = u.fx.file("luar/b.txt", 4);
+    fs::rename(d.join("sub"), u.fx.p("asli-sub")).unwrap();
+    u.fx.junction(&format!(".lega-karantina\\{TS}\\d\\sub"), "luar");
+    assert!(kosongkan_terperiksa(&p, &ctx_bebas(), &j).is_err());
+    assert!(korban.exists(), "isi target junction harus selamat");
+}
+
+#[test]
+fn r31_bagian_yang_tidak_bisa_dibaca_disebut_bukan_dihitung_nol() {
+    let u = Uji::new();
+    let korban = u.fx.file("penting.txt", 8);
+    let j = u.journal();
+    let id = j
+        .begin(OpKind::Karantina { root: u.karantina().join(TS) }, &[OpItem { from: u.fx.p("x.txt"), to: Some(korban.clone()), size: 8, ok: true, error: None, dipulihkan: None }])
+        .unwrap();
+    j.finish(id, j.get(id).unwrap().unwrap().items, OpStatus::Selesai).unwrap();
+    let x = isi(&j, id);
+    assert_eq!((x.jumlah, x.berkas, x.bytes), (1, 0, 0));
+    assert_eq!(x.tak_terbaca, vec![korban]);
+}
+
+#[test]
+fn r31_tanpa_catatan_isi_ukuran_yang_berbeda_tetap_disebut() {
+    let u = Uji::new();
+    let ts = u.karantina().join(TS);
+    let a = u.fx.file(&format!(".lega-karantina/{TS}/a.txt"), 20);
+    let j = u.journal();
+    let item = OpItem { from: u.fx.p("a.txt"), to: Some(a), size: 5, ok: true, error: None, dipulihkan: None };
+    let id = j.begin(OpKind::Karantina { root: ts }, std::slice::from_ref(&item)).unwrap();
+    j.finish(id, vec![item], OpStatus::Selesai).unwrap();
+    let x = isi(&j, id);
+    assert!(x.ukuran_beda);
+    assert_eq!((x.bytes, x.ditambah), (20, 0));
+}
+
+#[test]
+fn r31_penelusuran_karantina_bisa_dibatalkan() {
+    let u = Uji::new();
+    let j = u.journal();
+    let (id, _) = folder_dikarantina(&u, &j);
+    assert!(periksa_karantina(id, &j, &AtomicBool::new(true)).unwrap().is_none());
 }

@@ -196,7 +196,7 @@ export function Sidebar() {
                 <span className="sr-only">Riwayat tidak tersedia</span>
               </span>
             ) : historyCount !== null ? (
-              <Num className="text-meta text-sec">{historyCount}</Num>
+              <Num className="text-meta text-sec">{formatCount(historyCount)}</Num>
             ) : null
           }
         />

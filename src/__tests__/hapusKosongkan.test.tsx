@@ -121,7 +121,7 @@ describe("Kosongkan Recycle Bin hanya mengosongkan yang disebut dialog", () => {
   });
 });
 
-const isiOperasi = (jumlah: number, o: Partial<IsiOperasi> = {}): IsiOperasi => ({ jumlah, bytes: jumlah * GB, sampel: Array.from({ length: Math.min(jumlah, 5) }, (_, i) => item(`C:\\Contoh\\isi-${i}.txt`)), sidik: `s${jumlah}`, ...o });
+const isiOperasi = (jumlah: number, o: Partial<IsiOperasi> = {}): IsiOperasi => ({ jumlah, berkas: jumlah, tak_terbaca: [], ditambah: 0, hilang: 0, ubah_di: null, ukuran_beda: false, bytes: jumlah * GB, sampel: Array.from({ length: Math.min(jumlah, 5) }, (_, i) => item(`C:\\Contoh\\isi-${i}.txt`)), sidik: `s${jumlah}`, ...o });
 /** Entri karantina terputus: catatan barisnya "0 item berhasil" walau bisa ada isinya. */
 const terputus = () => entri(5, { jenis: "karantina", status: "tidak_selesai", bisa_dikosongkan: true, item_total: 9, item_ok: 0, size: 9 * GB });
 const bukaBaris = async (nama: RegExp) => {
@@ -270,7 +270,161 @@ describe("Enter di dialog hapus dan pengosongan: fokus awal di Batal (R-U6)", ()
   });
 });
 
+describe("dialog berbahaya: hanya tombol merah yang difokus yang bisa mengonfirmasi (R-U6)", () => {
+  const dialog: [string, string, string, () => Promise<void>][] = [
+    ["r28_ru6_hapus", "Hapus ke Recycle Bin", "delete_items", async () => {
+      await tampil("peta");
+      await act(async () => mintaHapus(permintaan()));
+    }],
+    ["r31a_ru6_kosongkan_recycle_bin", "Kosongkan Recycle Bin", "empty_recycle_bin", async () => {
+      await tampil();
+      await bukaBin();
+    }],
+    ["r31_ru6_kosongkan_karantina", "Kosongkan karantina", "empty_quarantine", async () => {
+      tb.riwayat = [terputus()];
+      await tampil();
+      await bukaBaris(/^Kosongkan Karantina/);
+    }],
+  ];
+  /** Klik pada teks: peramban memfokus leluhur terdekat yang bisa difokus, yaitu panel dialog. */
+  const klikTeks = async () => {
+    const teks = konfirm().querySelector("h2")!;
+    await act(async () => (teks.closest<HTMLElement>("button,[tabindex]")!).focus());
+    await klik(teks);
+    expect(document.activeElement).toBe(konfirm());
+  };
+
+  it.each(dialog)("%s_enter_dan_spasi_sesudah_klik_teks_tidak_mengirim", async (_id, _nama, perintah, buka) => {
+    await buka();
+    await jeda(300);
+    await klikTeks();
+    await ketik("Enter");
+    await act(async () => void fireEvent.keyDown(konfirm(), { key: " " }));
+    await act(async () => void fireEvent.keyUp(konfirm(), { key: " " }));
+    expect(tb.dipanggil(perintah)).toEqual([]);
+    expect(konfirm()).toBeInTheDocument();
+  });
+
+  it.each(dialog)("%s_sesudah_galat_fokus_kembali_ke_batal", async (_id, nama, perintah, buka) => {
+    tb.timpa[perintah] = () => {
+      throw { kode: "os", pesan: "Windows menolak." };
+    };
+    await buka();
+    await jeda(300);
+    await act(async () => tombol(nama).focus());
+    await ketik("Enter");
+    expect(tb.dipanggil(perintah)).toHaveLength(1);
+    // Penghapusan menutup dialognya dan menampilkan galat tersendiri; dua pengosongan tetap terbuka.
+    if (perintah === "delete_items") return;
+    expect(konfirm()).toHaveTextContent("Windows menolak");
+    expect(document.activeElement).toBe(tombol(/Batal/));
+    await ketik("Enter");
+    expect(tb.dipanggil(perintah)).toHaveLength(1);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("r31a_ru6_dialog_yang_menjadi_usang_memindah_fokus_dari_tombol_merah_ke_batal", async () => {
+    const d = driveHidup();
+    await tampil();
+    await bukaBin();
+    await jeda(300);
+    await act(async () => tombol("Kosongkan Recycle Bin").focus());
+    await d.ganti(bin({ items: 3 }));
+    expect(document.activeElement).toBe(tombol(/Batal/));
+    await klikTeks();
+    await ketik("Enter");
+    expect(tb.dipanggil("empty_recycle_bin")).toEqual([]);
+  });
+});
+
+describe("Isi karantina dibaca dari disk (R-31)", () => {
+  const buka = async (o: Partial<IsiOperasi>) => {
+    tb.riwayat = [terputus()];
+    tb.timpa.operation_contents = () => isiOperasi(2, o);
+    await tampil();
+    await bukaBaris(/^Kosongkan Karantina/);
+  };
+
+  it("r31_tambahan_dari_luar_disebut_dan_bisa_dilihat_di_explorer", async () => {
+    tb.timpa.reveal_path = () => null;
+    await buka({ berkas: 7, ditambah: 3, ubah_di: "C:\\.lega-karantina\\w\\Contoh" });
+    expect(konfirm()).toHaveTextContent("Isi karantina berubah sejak dipindahkan: 3 file ditambahkan atau diganti.");
+    expect(konfirm()).toHaveTextContent("7 file di dalamnya");
+    await klik(tombol("Buka di Explorer"));
+    expect(tb.dipanggil("reveal_path")).toEqual([{ path: "C:\\.lega-karantina\\w\\Contoh" }]);
+    expect(tb.dipanggil("empty_quarantine")).toEqual([]);
+  });
+
+  it("r31_file_yang_hilang_dan_ukuran_yang_berbeda_disebut", async () => {
+    await buka({ hilang: 2 });
+    expect(konfirm()).toHaveTextContent("Isi karantina berubah sejak dipindahkan: 2 file sudah tidak ada.");
+    cleanup();
+    pasang();
+    await buka({ ukuran_beda: true });
+    expect(konfirm()).toHaveTextContent("Ukuran isi karantina berbeda dari catatan saat dipindahkan.");
+  });
+
+  it("r31_ru5_bagian_tak_terbaca_disebut_dan_ukurannya_bukan_nol", async () => {
+    await buka({ bytes: 0, berkas: 0, tak_terbaca: ["C:\\Contoh\\terkunci"] });
+    expect(konfirm()).toHaveTextContent("ukuran Tidak tersedia");
+    expect(konfirm()).toHaveTextContent("Tidak bisa dibaca");
+    expect(konfirm()).toHaveTextContent("terkunci");
+    cleanup();
+    pasang();
+    await buka({ tak_terbaca: ["C:\\Contoh\\terkunci"] });
+    expect(konfirm()).toHaveTextContent("ukuran minimal 2 GB");
+  });
+
+  it("r31_menutup_dialog_selagi_menghitung_membatalkan_penghitungan", async () => {
+    tb.riwayat = [terputus()];
+    tb.timpa.operation_contents = () => new Promise(() => {});
+    tb.timpa.cancel_operation_contents = () => null;
+    await tampil();
+    await bukaBaris(/^Kosongkan Karantina/);
+    expect(tombol("Kosongkan karantina")).toBeDisabled();
+    const token = tb.dipanggil("operation_contents")[0].token;
+    await klik(tombol(/Batal/));
+    expect(tb.dipanggil("cancel_operation_contents")).toEqual([{ token }]);
+  });
+});
+
 describe("temuan tinjauan", () => {
+  it("r34_ringkasan_yang_tersisih_bertahan_melewati_urungkan_kedua", async () => {
+    tb.timpa.delete_items = () => campuran(8);
+    // Hasil yang perlu dibaca, supaya dialognya masih terbuka saat urungkan kedua.
+    tb.timpa.undo = (a) => lapor(["C:\\a"], { op_id: Number(a.op_id), renamed: [{ asal: "C:\\a", pulih: "C:\\a (2)" }] });
+    await tampil("peta");
+    await hapus(permintaan());
+    await act(async () => void urungkan(7));
+    await jeda(60);
+    await act(async () => void urungkan(6));
+    await jeda(60);
+    await klik(screen.getByRole("button", { name: /Selesai/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Sebagian item tidak dihapus");
+  });
+
+  it("r31a_baca_ulang_sebelum_dikirim_meminta_drive_yang_bersangkutan", async () => {
+    await tampil();
+    await bukaBin();
+    const sebelum = tb.dipanggil("refresh_drives").length;
+    await setuju("Kosongkan Recycle Bin");
+    expect(tb.dipanggil("refresh_drives")[sebelum]).toEqual({ drive: "C:\\" });
+  });
+
+  it("r35_lencana_riwayat_memakai_format_angka", async () => {
+    tb.riwayat = Array.from({ length: 3000 }, (_, i) => entri(i + 1));
+    await tampil();
+    expect(within(screen.getByRole("navigation")).getByText("3.000")).toBeInTheDocument();
+  });
+
+  it("r31a_ru5_dialog_mengatakan_bila_perubahan_isi_tidak_bisa_diperiksa", async () => {
+    const d = driveHidup();
+    d.diam(bin({ query_failed: true, size: 0, items: 0 }));
+    await tampil();
+    await bukaBin();
+    expect(konfirm()).toHaveTextContent("Lega tidak bisa memeriksa apakah isinya berubah selagi dialog ini terbuka");
+  });
+
   it("r34_urungkan_dari_toast_lama_tidak_membuang_ringkasan_operasi_yang_lebih_baru", async () => {
     tb.timpa.delete_items = () => campuran(8);
     await tampil("peta");

@@ -84,7 +84,20 @@ export type HistoryRow = {
   item_total: number; item_ok: number; bisa_diurungkan: boolean; bisa_dikosongkan: boolean; sampel: OpItem[];
 };
 /** Item yang akan terkena bila entri Riwayat dikosongkan atau diurungkan sekarang (`operation_contents`). */
-export type IsiOperasi = { jumlah: number; bytes: number; sampel: OpItem[]; sidik: string };
+export type IsiOperasi = {
+  jumlah: number;
+  bytes: number;
+  /** Karantina: file dan tautan yang benar-benar ada di disk. */
+  berkas: number;
+  sampel: OpItem[];
+  sidik: string;
+  /** Tidak ikut terhitung dan tidak akan dihapus. */
+  tak_terbaca: string[];
+  ditambah: number;
+  hilang: number;
+  ubah_di: string | null;
+  ukuran_beda: boolean;
+};
 export type Exif = { width: number | null; height: number | null; taken: string | null; camera: string | null };
 export type Listing = {
   status: "Ok" | "TerlaluBesar" | "Terkunci" | "Rusak" | "TidakDidukung" | "HanyaOnline" | "TidakBisaDibuka";

@@ -405,6 +405,26 @@ impl DrivePoller {
         Ok(k.daftar())
     }
 
+    /// Seperti [`segarkan`](Self::segarkan), tetapi menunggu jawaban drive `c` sendiri, dari pembacaan yang dimulai sesudah
+    /// panggilan ini, bukan jawaban drive mana pun yang pertama datang. Berhenti juga bila drive itu dicabut atau sudah
+    /// terlalu lama (daftar apa adanya).
+    pub fn segarkan_drive(self: &Arc<Self>, c: char) -> Result<Vec<DriveDto>, AppError> {
+        let c = c.to_ascii_uppercase();
+        let sebelum = self.keadaan.lock().unwrap_or_else(|e| e.into_inner()).seq;
+        let batas = Instant::now() + *self.tunggu.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            // Pembacaan lama yang belum kembali menahan pembacaan baru, jadi diminta lagi sampai sempat dimulai.
+            self.poll_sekali();
+            let k = self.keadaan.lock().unwrap_or_else(|e| e.into_inner());
+            let selesai = k.drives.get(&c).is_none_or(|d| d.seq_terapan > sebelum || d.tidak_tersedia);
+            let sisa = batas.saturating_duration_since(Instant::now());
+            if selesai || sisa.is_zero() {
+                return Ok(k.daftar());
+            }
+            drop(self.cv.wait_timeout(k, sisa.min(Duration::from_millis(50))));
+        }
+    }
+
     /// Thread polling 3 detik, dimulai sekali saat aplikasi jalan.
     pub fn mulai_polling(self: &Arc<Self>) {
         let ini = self.clone();

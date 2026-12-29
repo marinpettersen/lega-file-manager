@@ -2,6 +2,20 @@
 
 Entri terbaru di atas.
 
+## 2026-12-29 — Tugas 19: putaran perbaikan 2 (dua jalan kehilangan file)
+- **Apa dan kenapa** (R-28, R-31, R-31a, R-35, R-U5, R-U6):
+  - **Enter pada panel dialog masih mengonfirmasi** (mis. sesudah mengklik teks penjelas, atau sesudah pengosongan gagal). Di dialog berbahaya kini hanya tombol merah yang difokus yang mengirim; sesudah galat atau usang fokus kembali ke "Batal". Dialog biasa (urungkan, buka file) tidak berubah.
+  - **Mengosongkan karantina menghapus yang tidak dihitung** (isi yang ditambahkan atau diganti dari luar). Isinya kini dibaca dari disk tanpa mengikuti reparse point: ukuran dan jumlah file nyata, dan sidik dari path relatif, ukuran, dan waktu ubah, dibandingkan di bawah kunci operasi. Yang dihapus hanya yang ada di daftar periksa; yang muncul atau berubah sesudahnya selamat beserta foldernya dan dilaporkan tersisa. Bagian tak terbaca disebut, ukurannya "minimal" atau "Tidak tersedia". Penelusuran di latar, batal saat dialog ditutup.
+  - Saat memindahkan ke karantina, daftar isinya disimpan di `karantina-<id>.isi.json` di samping riwayat, untuk kalimat "Isi karantina berubah sejak dipindahkan". Karantina lama tanpa berkas itu hanya membandingkan ukuran.
+  - Kecil: ringkasan yang tersisih bertahan melewati urungkan kedua; baca ulang sebelum mengosongkan bin menunggu drive yang bersangkutan; lencana Riwayat "3.000"; `volume` nyasar di mock dev dibuang; dialog bin mengatakan bila perubahan isinya tidak bisa diperiksa.
+- **Yang tidak terlihat oleh pemeriksaan Recycle Bin:** isi yang berganti dengan ukuran dan jumlah yang sama, perubahan selagi angkanya tidak terbaca, dan perubahan antara pembacaan backend dan `SHEmptyRecycleBinW`. Windows hanya memberi total dan jumlah.
+- **Sisa celah karantina:** file yang diganti tepat di antara pengecekan per file dan penghapusannya; penulisan dengan ukuran dan waktu ubah yang sama persis tidak dianggap berubah.
+- **Kontrak:** `operation_contents(op_id, token)` juga mengembalikan `berkas, tak_terbaca, ditambah, hilang, ubah_di, ukuran_beda`; baru `cancel_operation_contents(token)`; `refresh_drives(drive?)`.
+- **Verifikasi:** `npm test` 459 lulus, `npm run build` lulus, `cargo test -p lega-core` 339 lulus (5 diabaikan), `cargo test -p lega` 136 lulus (2 diabaikan), clippy `-D warnings` bersih. Edge headless dengan mock. Aplikasi Tauri tidak dijalankan; Recycle Bin sungguhan tidak disentuh.
+- **Bukti gagal:** test lega-core ditulis lebih dulu; sisanya dengan uji mutasi (hapus seluruh pohon, tanpa cek berubah, ukuran dari riwayat, sidik tanpa isi, folder tanpa cek tautan, tanpa catatan isi, Enter panel mengonfirmasi, tanpa fokus "Batal", tiap temuan kecil): semuanya membuat test gagal.
+- **Checklist UI (R-U8):** *unslop*: satu blok peringatan teks, ikon Lucide, warna netral, jarak kelipatan 4. *NN/g:* status terlihat ("Menghitung"), pencegahan kesalahan, bisa melihat dulu di Explorer. *Laws of UX:* tetap satu tombol merah; path tak terbaca dibatasi tiga. *ui-ux-pro-max* tidak tersedia di sesi ini, jadi belum dijalankan.
+- Cek manual USB dan D: di entri 2026-12-26 **masih BELUM dikerjakan**.
+
 ## 2026-12-29 — Tugas 19: putaran perbaikan 1 (pengosongan permanen terikat pada yang disebut dialog)
 - **Apa dan kenapa** (R-28, R-30, R-31, R-31a, R-34, R-35, R-U5, R-U6):
   - **Kosongkan Recycle Bin** bisa mengosongkan isi yang tidak disebut dialog (media ditukar, atau isi berubah di Explorer). Kini beda media, ukuran, jumlah, atau keberadaan membuat dialog usang untuk seterusnya (ada tombol buka lagi), dibaca ulang tepat sebelum dikirim, dan backend menolak bila yang dibacanya berbeda. Sisa celah: antara pembacaan di backend dan `SHEmptyRecycleBinW`; Windows tidak menyediakan pengosongan bersyarat.

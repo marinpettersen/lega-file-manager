@@ -73,7 +73,7 @@ export function pasang() {
         case "operation_contents": {
           const e = tb.riwayat.find((x) => x.id === a.op_id);
           if (!e) throw { kode: "entri_tidak_ada", pesan: "Entri riwayat tidak ditemukan" };
-          return { jumlah: e.item_total, bytes: e.size, sampel: e.sampel, sidik: `${e.id}-${e.item_total}` };
+          return { jumlah: e.item_total, berkas: e.item_total, bytes: e.size, sampel: e.sampel, sidik: `${e.id}-${e.item_total}`, tak_terbaca: [], ditambah: 0, hilang: 0, ubah_di: null, ukuran_beda: false };
         }
         case "history_items": return { total: 2, items: [item("C:\\Contoh\\satu.txt"), item("C:\\Contoh\\dua.txt", { ok: false, error: "Sedang dipakai" })] };
         case "list_scans": return tb.scans;

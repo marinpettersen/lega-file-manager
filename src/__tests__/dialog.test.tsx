@@ -63,10 +63,24 @@ describe("ConfirmDialog", () => {
     expect(screen.queryByText(/lainnya/)).toBeNull();
   });
 
-  it("ru6_enter_mengonfirmasi_setelah_dialog_siap", async () => {
+  it("r29_ru6_enter_di_luar_tombol_merah_yang_difokus_tidak_mengirim_apa_pun", async () => {
     const onConfirm = vi.fn();
     render(<Harness onConfirm={onConfirm} />);
     fireEvent.click(screen.getByText("Buka dialog"));
+    maju(400);
+    dialog().focus(); // seperti sesudah mengklik teks penjelasnya
+    expect(fireEvent.keyDown(dialog(), { key: "Enter" })).toBe(false);
+    await act(async () => {});
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(dialog()).toBeInTheDocument();
+    // Pada tombol merah yang difokus, Enter dibiarkan menjadi klik bawaan.
+    konfirmasi().focus();
+    expect(fireEvent.keyDown(konfirmasi(), { key: "Enter" })).toBe(true);
+  });
+
+  it("ru6_enter_di_dialog_biasa_tetap_mengonfirmasi", async () => {
+    const onConfirm = vi.fn();
+    render(<ConfirmDialog open tone="primary" onClose={() => {}} onConfirm={onConfirm} title="Buka?" confirmLabel="Buka" />);
     maju(400);
     fireEvent.keyDown(dialog(), { key: "Enter" });
     await act(async () => {});
@@ -81,19 +95,18 @@ describe("ConfirmDialog", () => {
     fireEvent.keyDown(pembuka, { key: "Enter" });
     fireEvent.click(pembuka);
     // Pengulangan otomatis datang ke dalam dialog, lama sesudah dialog siap sekalipun.
-    fireEvent.keyDown(dialog(), { key: "Enter", repeat: true });
+    expect(fireEvent.keyDown(konfirmasi(), { key: "Enter", repeat: true })).toBe(false);
     maju(2000);
-    fireEvent.keyDown(dialog(), { key: "Enter", repeat: true });
+    expect(fireEvent.keyDown(konfirmasi(), { key: "Enter", repeat: true })).toBe(false);
     // Masih tertahan (belum ada keyup): keydown baru tanpa tanda repeat pun tidak boleh mengonfirmasi.
-    fireEvent.keyDown(dialog(), { key: "Enter" });
+    expect(fireEvent.keyDown(konfirmasi(), { key: "Enter" })).toBe(false);
     await act(async () => {});
     expect(onConfirm).not.toHaveBeenCalled();
     // Sesudah dilepas dan jeda, penekanan baru yang disengaja bekerja.
     fireEvent.keyUp(dialog(), { key: "Enter" });
     maju(400);
-    fireEvent.keyDown(dialog(), { key: "Enter" });
-    await act(async () => {});
-    expect(onConfirm).toHaveBeenCalledTimes(1);
+    konfirmasi().focus();
+    expect(fireEvent.keyDown(konfirmasi(), { key: "Enter" })).toBe(true);
   });
 
   it("ru6_enter_sesaat_setelah_dialog_terbuka_diabaikan", async () => {
@@ -101,7 +114,7 @@ describe("ConfirmDialog", () => {
     render(<Harness onConfirm={onConfirm} />);
     fireEvent.click(screen.getByText("Buka dialog")); // dibuka dengan klik
     maju(50);
-    fireEvent.keyDown(dialog(), { key: "Enter" });
+    expect(fireEvent.keyDown(konfirmasi(), { key: "Enter" })).toBe(false);
     await act(async () => {});
     expect(onConfirm).not.toHaveBeenCalled();
   });

@@ -42,7 +42,7 @@ interface AppState {
   /** Mengganti daftar drive dan, bila belum ada pilihan, memilih drive siap pertama (sekali). */
   applyDrives: (drives: DriveDto[]) => void;
   loadDrives: () => Promise<void>;
-  refreshDrives: () => Promise<void>;
+  refreshDrives: (drive?: string) => Promise<void>;
 
   status: Status | null;
   statusError: AppError | null;
@@ -84,9 +84,9 @@ export const useApp = create<AppState>((set, get) => ({
       set({ drivesError: toAppError(e) });
     }
   },
-  refreshDrives: async () => {
+  refreshDrives: async (drive) => {
     try {
-      const drives = await api.refreshDrives();
+      const drives = await api.refreshDrives(drive ? { drive } : undefined);
       if (Array.isArray(drives)) get().applyDrives(drives);
     } catch (e) {
       set({ drivesError: toAppError(e) });

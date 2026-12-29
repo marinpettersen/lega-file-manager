@@ -32,7 +32,7 @@ describe("api", () => {
     const kontrak = [
       "listDrives", "refreshDrives", "startScan", "cancelScan", "listScans", "viewChildren", "unreadableList", "topFiles", "startDupes", "pauseDupes",
       "cancelDupes", "dupGroups", "deleteDuplicates", "search", "startArchiveSearch", "cancelArchiveSearch", "planMove", "moveItems",
-      "cancelMove", "recentDestinations", "pickFolder", "deleteItems", "quarantineItems", "emptyRecycleBin", "emptyQuarantine", "operationContents", "history",
+      "cancelMove", "recentDestinations", "pickFolder", "deleteItems", "quarantineItems", "emptyRecycleBin", "emptyQuarantine", "operationContents", "cancelOperationContents", "history",
       "historyItems", "undo", "preview", "openPath", "revealPath", "appStatus",
     ];
     expect(Object.keys(api).sort()).toEqual([...kontrak].sort());

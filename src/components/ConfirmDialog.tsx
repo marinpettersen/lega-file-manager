@@ -37,7 +37,7 @@ export interface ConfirmDialogProps {
    * Penghapusan permanen (Kosongkan Recycle Bin/karantina, R-31). Kalimat ringkasan dan catatan peringatan disusun di
    * sini supaya sama di semua tempat: permanen, ukuran, jumlah item, dan "Tidak tersedia" bila tidak diketahui.
    */
-  permanent?: { scope: string; size: number | null; count: number | null; extra?: string };
+  permanent?: { scope: string; size: number | null; count: number | null; extra?: string; minimal?: boolean };
   confirmLabel: string;
   cancelLabel?: string;
   /** `danger` (bawaan): tombol merah penuh, satu-satunya di aplikasi (R-29). `primary` untuk konfirmasi biasa. */
@@ -49,18 +49,20 @@ export interface ConfirmDialogProps {
 }
 
 /**
- * Dialog konfirmasi (R-28, R-29, R-31, R-U6). Esc membatalkan; Enter mengonfirmasi, tetapi tidak pernah untuk
- * Enter yang sedang ditahan saat dialog dibuka, penekanan berulang, atau penekanan dalam {JEDA_ENTER_MS} ms
- * pertama. Konfirmasi hanya terkirim sekali.
+ * Dialog konfirmasi (R-28, R-29, R-31, R-U6). Esc membatalkan; Enter menjalankan tombol yang sedang fokus. Di dialog
+ * berbahaya (`danger`) hanya tombol merah yang difokus yang bisa mengonfirmasi, dan sesudah galat atau saat menjadi usang
+ * fokus kembali ke "Batal"; di dialog biasa Enter di luar tombol juga mengonfirmasi. Tidak pernah untuk Enter yang sedang
+ * ditahan saat dialog dibuka, penekanan berulang, atau penekanan dalam {JEDA_ENTER_MS} ms pertama. Konfirmasi hanya
+ * terkirim sekali.
  */
 export function ConfirmDialog(props: ConfirmDialogProps) {
   return props.open ? <Isi {...props} /> : null;
 }
 
 /** Kalimat ringkasan R-31: permanen, ukuran, dan jumlah item (angka yang tidak diketahui ditulis "Tidak tersedia", bukan 0). */
-export function ringkasPermanen(p: { scope: string; size: number | null; count: number | null; extra?: string }): string {
+export function ringkasPermanen(p: { scope: string; size: number | null; count: number | null; extra?: string; minimal?: boolean }): string {
   const jumlah = p.count == null ? `jumlah item ${NA}` : `${countOrNA(p.count)} item`;
-  return `Langkah ini permanen dan tidak bisa diurungkan. Isi ${p.scope} akan dihapus selamanya: ukuran ${bytesOrNA(p.size)}, ${jumlah}.${p.extra ? ` ${p.extra}` : ""}`;
+  return `Langkah ini permanen dan tidak bisa diurungkan. Isi ${p.scope} akan dihapus selamanya: ukuran ${p.minimal && p.size != null ? "minimal " : ""}${bytesOrNA(p.size)}, ${jumlah}.${p.extra ? ` ${p.extra}` : ""}`;
 }
 
 function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, permanent, confirmLabel, cancelLabel = "Batal", tone = "danger", icon: Ikon = Trash2, children, total, alasanMati, belumSiap, onBukaLagi, fokusBatal = tone === "danger" }: ConfirmDialogProps) {
@@ -80,6 +82,11 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
     const t = setTimeout(() => barisTombol.current?.querySelector("button")?.focus(), 0);
     return () => clearTimeout(t);
   }, [fokusBatal]);
+
+  // Tombol merah yang baru dimatikan (usang) atau baru gagal tidak boleh meninggalkan fokus menggantung.
+  useEffect(() => {
+    if (tone === "danger" && !sibuk && (galat || alasanMati)) barisTombol.current?.querySelector("button")?.focus();
+  }, [tone, sibuk, galat, alasanMati]);
 
   useEffect(() => {
     const lepas = (e: globalThis.KeyboardEvent) => {
@@ -121,10 +128,11 @@ function Isi({ onClose, onConfirm, title, summary: ringkasan, paths, note, perma
       e.preventDefault(); // juga mencegah klik bawaan tombol yang sedang fokus
       return;
     }
-    // Enter pada tombol yang difokus menjalankan tombol itu (Batal membatalkan); di tempat lain mengonfirmasi.
+    // Enter menjalankan tombol yang difokus (R-U6). Di luar tombol, dialog berbahaya tidak mengirim apa pun; dialog
+    // biasa mengonfirmasi.
     if ((e.target as HTMLElement).tagName === "BUTTON") return;
     e.preventDefault();
-    void konfirmasi();
+    if (tone !== "danger") void konfirmasi();
   }
 
   const summary = permanent ? ringkasPermanen(permanent) : ringkasan;

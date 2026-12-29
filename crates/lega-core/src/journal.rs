@@ -62,6 +62,19 @@ pub struct OpEntry {
     pub status: OpStatus,
 }
 
+/// Satu file atau tautan di dalam item karantina, seperti saat dipindahkan.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct CatatanIsi {
+    /// Indeks item di entri.
+    pub item: usize,
+    /// Path relatif terhadap item; kosong bila item itu sendiri.
+    pub path: String,
+    pub tautan: bool,
+    pub bytes: u64,
+    /// Nanodetik Unix.
+    pub diubah: u64,
+}
+
 /// **Satu instance per folder.** `open` mengunci `<dir>/riwayat.lock` (kunci eksklusif OS)
 /// selama `Journal` hidup; `open` kedua pada folder yang sama (proses lain atau proses ini)
 /// gagal dengan `io::ErrorKind::WouldBlock` (shell menampilkan "Lega sudah terbuka di
@@ -172,6 +185,22 @@ impl Journal {
         append_line(&self.path, &entry)?;
         *next += 1;
         Ok(id)
+    }
+
+    fn berkas_isi(&self, id: u64) -> PathBuf {
+        self.path.with_file_name(format!("karantina-{id}.isi.json"))
+    }
+
+    /// Catatan isi karantina operasi `id` saat dipindahkan, di samping riwayat (bukan bagian dari `riwayat.jsonl`).
+    pub(crate) fn simpan_catatan_isi(&self, id: u64, catatan: &[CatatanIsi]) -> io::Result<()> {
+        let mut f = File::create(self.berkas_isi(id))?;
+        f.write_all(&serde_json::to_vec(catatan).map_err(io_err)?)?;
+        f.sync_data()
+    }
+
+    /// `None` = tidak pernah dicatat (operasi terputus) atau catatannya rusak.
+    pub(crate) fn catatan_isi(&self, id: u64) -> Option<Vec<CatatanIsi>> {
+        serde_json::from_slice(&fs::read(self.berkas_isi(id)).ok()?).ok()
     }
 
     /// Ganti item dengan hasil akhir per item dan set status.

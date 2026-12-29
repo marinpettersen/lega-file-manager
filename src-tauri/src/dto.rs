@@ -390,13 +390,31 @@ impl HistoryRowDto {
 pub struct IsiDto {
     pub jumlah: usize,
     pub bytes: u64,
+    pub berkas: usize,
     pub sampel: Vec<OpItemDto>,
     pub sidik: String,
+    pub tak_terbaca: Vec<String>,
+    pub ditambah: usize,
+    pub hilang: usize,
+    pub ubah_di: Option<String>,
+    pub ukuran_beda: bool,
 }
 
 impl From<IsiOperasi> for IsiDto {
     fn from(x: IsiOperasi) -> IsiDto {
-        IsiDto { jumlah: x.jumlah, bytes: x.bytes, sampel: x.sampel.iter().map(OpItemDto::from).collect(), sidik: x.sidik }
+        let teks = |p: &std::path::PathBuf| p.to_string_lossy().into_owned();
+        IsiDto {
+            jumlah: x.jumlah,
+            bytes: x.bytes,
+            berkas: x.berkas,
+            sampel: x.sampel.iter().map(OpItemDto::from).collect(),
+            sidik: x.sidik,
+            tak_terbaca: x.tak_terbaca.iter().map(teks).collect(),
+            ditambah: x.ditambah,
+            hilang: x.hilang,
+            ubah_di: x.ubah_di.as_ref().map(teks),
+            ukuran_beda: x.ukuran_beda,
+        }
     }
 }
 

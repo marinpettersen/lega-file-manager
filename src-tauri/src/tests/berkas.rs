@@ -240,7 +240,13 @@ fn ac17b_pengosongan_recycle_bin_mengembalikan_selisih_ruang_atau_tidak_diketahu
 #[test]
 fn r31_kosongkan_karantina_melaporkan_byte_dan_ruang_yang_diukur() {
     let env = Lingkungan::baru();
-    let r = c::empty_quarantine(&env.st, 3, "").unwrap();
+    let a = env.file("q/.lega-karantina/w/a.bin", 10);
+    let j = env.st.journal.as_ref().unwrap();
+    let item = OpItem { from: env.p("q/a.bin"), to: Some(a), size: 10, ok: true, error: None, dipulihkan: None };
+    let kar = j.begin(OpKind::Karantina { root: env.p("q/.lega-karantina/w") }, std::slice::from_ref(&item)).unwrap();
+    j.finish(kar, vec![item], OpStatus::Selesai).unwrap();
+    let sidik = c::operation_contents(&env.st, kar, 1).unwrap().sidik;
+    let r = c::empty_quarantine(&env.st, kar, &sidik).unwrap();
     assert_eq!(r.freed, Some(55));
     assert_eq!(r.bytes, Some(60));
     // Jenis galat lega-core dipertahankan sampai ke `kode` (dulu `clone_hasil` palsu meratakan semuanya jadi `os`).
@@ -250,7 +256,7 @@ fn r31_kosongkan_karantina_melaporkan_byte_dan_ruang_yang_diukur() {
         (GalatPalsu::Os("Windows menolak".into()), "os"),
     ] {
         *env.berkas.hasil_kosong_karantina.lock().unwrap() = Err(galat);
-        let e = c::empty_quarantine(&env.st, 3, "").unwrap_err();
+        let e = c::empty_quarantine(&env.st, kar, &sidik).unwrap_err();
         assert_eq!(e.kode, kode, "galat dari lega-core diterjemahkan menjadi {{ kode, pesan }}");
     }
     *env.berkas.hasil_urungkan.lock().unwrap() = Some(Err(GalatPalsu::TidakBisaDiurungkan("Recycle Bin sudah dikosongkan".into())));
@@ -454,25 +460,25 @@ fn r31a_bin_yang_berbeda_dari_dialog_ditolak_sebelum_dikosongkan() {
 #[test]
 fn r31_karantina_yang_berubah_sejak_dialog_ditolak_sebelum_dikosongkan() {
     let env = Lingkungan::baru();
-    let a = env.file("q/a.bin", 10);
-    let b = env.file("q/b.bin", 20);
+    let a = env.file("q/.lega-karantina/w/a.bin", 10);
+    let b = env.file("q/.lega-karantina/w/b.bin", 20);
     let j = env.st.journal.as_ref().unwrap();
-    let item = |to: &PathBuf, size| OpItem { from: PathBuf::from("Q:\\asal"), to: Some(to.clone()), size, ok: true, error: None, dipulihkan: None };
+    let item = |to: &PathBuf, size| OpItem { from: env.p("q").join(to.file_name().unwrap()), to: Some(to.clone()), size, ok: true, error: None, dipulihkan: None };
     let items = [item(&a, 10), item(&b, 20)];
-    let id = j.begin(OpKind::Karantina { root: env.p("q") }, &items).unwrap();
+    let id = j.begin(OpKind::Karantina { root: env.p("q/.lega-karantina/w") }, &items).unwrap();
     j.finish(id, items.to_vec(), OpStatus::Selesai).unwrap();
 
-    let isi = c::operation_contents(&env.st, id).unwrap();
+    let isi = c::operation_contents(&env.st, id, 1).unwrap();
     assert_eq!((isi.jumlah, isi.bytes, isi.sampel.len()), (2, 30, 2));
     std::fs::remove_file(&a).unwrap();
     assert_eq!(c::empty_quarantine(&env.st, id, &isi.sidik).unwrap_err().kode, "isi_berubah");
     assert_eq!(env.berkas.jumlah("kosongkan_karantina"), 0);
 
-    let baru = c::operation_contents(&env.st, id).unwrap();
+    let baru = c::operation_contents(&env.st, id, 1).unwrap();
     assert_eq!((baru.jumlah, baru.bytes), (1, 20));
     c::empty_quarantine(&env.st, id, &baru.sidik).unwrap();
     assert_eq!(env.berkas.jumlah("kosongkan_karantina"), 1);
-    assert_eq!(c::operation_contents(&env.st, 999).unwrap_err().kode, "entri_tidak_ada");
+    assert_eq!(c::operation_contents(&env.st, 999, 1).unwrap_err().kode, "entri_tidak_ada");
 }
 
 #[test]
@@ -484,9 +490,31 @@ fn r30_pengosongan_karantina_yang_gagal_sebagian_menandai_pohon_perlu_pindai_ula
     let items = [OpItem { from: PathBuf::from("Q:\\asal"), to: Some(a), size: 10, ok: true, error: None, dipulihkan: None }];
     let id = j.begin(OpKind::Karantina { root: env.p("q") }, &items).unwrap();
     j.finish(id, items.to_vec(), OpStatus::Selesai).unwrap();
-    let isi = c::operation_contents(&env.st, id).unwrap();
+    let isi = c::operation_contents(&env.st, id, 1).unwrap();
     assert!(!c::list_scans(&env.st)[0].perlu_pindai_ulang);
     *env.berkas.hasil_kosong_karantina.lock().unwrap() = Err(GalatPalsu::SebagianGagal("sedang dipakai".into()));
     assert!(c::empty_quarantine(&env.st, id, &isi.sidik).is_err());
     assert!(c::list_scans(&env.st)[0].perlu_pindai_ulang);
+}
+
+#[test]
+fn r31_penghitungan_isi_bisa_dibatalkan_dan_menyebut_yang_ditambahkan() {
+    let env = Lingkungan::baru();
+    env.file("q/.lega-karantina/w/d/a.bin", 10);
+    let j = env.st.journal.as_ref().unwrap();
+    let to = env.p("q/.lega-karantina/w/d");
+    let item = OpItem { from: env.p("q/d"), to: Some(to.clone()), size: 10, ok: true, error: None, dipulihkan: None };
+    let id = j.begin(OpKind::Karantina { root: env.p("q/.lega-karantina/w") }, std::slice::from_ref(&item)).unwrap();
+    j.finish(id, vec![item], OpStatus::Selesai).unwrap();
+
+    // Pembatalan yang datang lebih dulu tetap berlaku; token lain tidak terpengaruh.
+    c::cancel_operation_contents(&env.st, 7);
+    assert_eq!(c::operation_contents(&env.st, id, 7).unwrap_err().kode, "dibatalkan");
+    env.file("q/.lega-karantina/w/d/baru.bin", 5);
+    let x = c::operation_contents(&env.st, id, 8).unwrap();
+    assert_eq!((x.bytes, x.berkas, x.ukuran_beda), (15, 2, true));
+    let json = serde_json::to_value(&x).unwrap();
+    for k in ["tak_terbaca", "ditambah", "hilang", "ubah_di"] {
+        assert!(json.get(k).is_some(), "{k}");
+    }
 }

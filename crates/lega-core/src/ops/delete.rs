@@ -19,12 +19,14 @@
 //! - COM dijalankan di thread khusus (apartment-threaded), jadi apartemen COM thread
 //!   pemanggil tidak berpengaruh.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
 
 use super::movefs::MoveOpts;
 use super::{
@@ -32,7 +34,7 @@ use super::{
     normalize_selection, rel_under, restat,
 };
 use crate::drives::{DriveInfo, recycle_batch_ok};
-use crate::journal::{Journal, OpEntry, OpItem, OpKind, OpStatus};
+use crate::journal::{CatatanIsi, Journal, OpEntry, OpItem, OpKind, OpStatus};
 use crate::protect::{ProtectCtx, is_protected};
 
 /// Nama folder karantina di root drive.
@@ -464,8 +466,24 @@ fn karantina_impl(t: Vec<Target>, ctx: &ProtectCtx, j: &Journal, now: i64, akar:
             rapikan_karantina(&ts_dir(r)); // hanya terhapus bila tidak ada item yang masuk
         }
     }
+    catat_isi(j, rep.op_id, &items, &hasil);
     selesaikan(j, &mut rep, items, hasil, OpStatus::Selesai);
     Ok(rep)
+}
+
+/// Catat isi yang baru masuk karantina, pembanding saat akan dikosongkan. Gagal menulis tidak menggagalkan operasi:
+/// dialognya lalu hanya bisa membandingkan ukuran.
+fn catat_isi<T, E>(j: &Journal, op_id: u64, items: &[OpItem], hasil: &[Result<T, E>]) {
+    let mut catatan = Vec::new();
+    let mut tak = Vec::new();
+    for (i, (it, res)) in items.iter().zip(hasil).enumerate() {
+        if let (Ok(_), Some(to)) = (res, &it.to)
+            && let Ok(Some(s)) = telusur(to, &AtomicBool::new(false), &mut tak)
+        {
+            daftar_isi(i, Path::new(""), &s, &mut catatan);
+        }
+    }
+    let _ = j.simpan_catatan_isi(op_id, &catatan);
 }
 
 fn nama_folder_waktu(e: &OpEntry) -> Option<String> {
@@ -504,6 +522,10 @@ pub struct BinDiharapkan {
 
 /// Menolak bila media, ukuran, atau jumlah isi bin yang baru dibaca (`info`) tidak persis sama dengan yang disebut
 /// dialog. Media yang identitasnya tidak diketahui selalu ditolak: tidak ada cara memastikan bin mana yang dikosongkan.
+///
+/// Yang **tidak** terlihat oleh pemeriksaan ini, karena Windows hanya memberi ukuran total dan jumlah item: isi yang
+/// berganti dengan ukuran dan jumlah yang sama, perubahan selagi angkanya tidak terbaca (`None` di kedua sisi; dialognya
+/// mengatakan hal ini), dan perubahan antara pembacaan ini dan `SHEmptyRecycleBinW`.
 pub fn cek_isi_bin(info: Option<&DriveInfo>, harap: &BinDiharapkan) -> Result<(), OpError> {
     let tolak = |sebab: &str| Err(OpError::Berubah(format!("{sebab} Tidak ada yang dikosongkan.")));
     let Some(d) = info else { return tolak("Drive itu tidak terbaca.") };
@@ -525,53 +547,272 @@ pub fn cek_isi_bin(info: Option<&DriveInfo>, harap: &BinDiharapkan) -> Result<()
 }
 
 /// Item yang akan terkena bila entri ini dikosongkan atau diurungkan sekarang.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IsiOperasi {
     pub jumlah: usize,
+    /// Karantina: ukuran file yang benar-benar ada di disk sekarang (yang terbaca); selain itu: menurut riwayat.
     pub bytes: u64,
+    /// Karantina: jumlah file dan tautan yang terbaca.
+    pub berkas: usize,
     /// Beberapa item pertama.
     pub sampel: Vec<OpItem>,
-    /// Sidik kumpulan itu: berubah bila item di dalamnya berubah. Hanya dibandingkan dalam satu proses.
+    /// Sidik kumpulan itu: berubah bila item atau isinya berubah. Hanya dibandingkan dalam satu proses.
     pub sidik: String,
+    /// Bagian karantina yang tidak bisa dibaca (atau tidak boleh ditelusuri). Tidak ikut terhitung dan tidak dihapus.
+    pub tak_terbaca: Vec<PathBuf>,
+    /// File atau tautan yang tidak ada, atau lain, di catatan saat dipindahkan.
+    pub ditambah: usize,
+    /// File atau tautan yang tercatat tetapi sudah tidak ada di item yang masih ada.
+    pub hilang: usize,
+    /// Item pertama yang mendapat tambahan atau penggantian.
+    pub ubah_di: Option<PathBuf>,
+    /// Tanpa catatan isi: ukuran sebuah item berbeda dari ukuran di riwayat.
+    pub ukuran_beda: bool,
 }
 
 const SAMPEL_ISI: usize = 5;
 
-/// Kumpulan yang sama dengan yang dipakai pengosongan dan urungkan (`idx_relevan`). Untuk karantina, item yang file
-/// karantinanya sudah tidak ada (belum sempat dipindah, atau sudah dihapus) tidak dihitung: pengosongan melewatinya.
-pub fn isi_operasi(e: &OpEntry) -> IsiOperasi {
-    let karantina = matches!(e.kind, OpKind::Karantina { .. });
-    let mut h = DefaultHasher::new();
-    let mut isi = IsiOperasi { jumlah: 0, bytes: 0, sampel: Vec::new(), sidik: String::new() };
-    for i in idx_relevan(e) {
-        let it = &e.items[i];
-        if karantina {
-            let Some(to) = &it.to else { continue };
-            if matches!(fs::symlink_metadata(to), Err(err) if err.kind() == io::ErrorKind::NotFound) {
-                continue;
+/// Isi item karantina sebagaimana diperiksa. Tautan (reparse point apa pun) tidak pernah ditelusuri.
+enum Simpul {
+    Berkas { bytes: u64, diubah: u64 },
+    Tautan { diubah: u64 },
+    Folder(BTreeMap<OsString, Simpul>),
+    TakTerbaca,
+}
+
+/// Hasil [`periksa_karantina`]: hanya yang ada di sini yang boleh dihapus [`kosongkan_terperiksa`].
+pub struct PeriksaKarantina {
+    op_id: u64,
+    pohon: Vec<(usize, Simpul)>,
+    isi: IsiOperasi,
+}
+
+impl PeriksaKarantina {
+    pub fn op_id(&self) -> u64 {
+        self.op_id
+    }
+
+    pub fn isi(&self) -> &IsiOperasi {
+        &self.isi
+    }
+}
+
+fn waktu_ubah(md: &fs::Metadata) -> u64 {
+    md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)
+}
+
+/// `Ok(None)` = tidak ada. `Err(())` = dibatalkan.
+fn telusur(p: &Path, batal: &AtomicBool, tak: &mut Vec<PathBuf>) -> Result<Option<Simpul>, ()> {
+    if batal.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    let md = match fs::symlink_metadata(p) {
+        Ok(md) => md,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => {
+            tak.push(p.to_path_buf());
+            return Ok(Some(Simpul::TakTerbaca));
+        }
+    };
+    if is_reparse(&md) {
+        return Ok(Some(Simpul::Tautan { diubah: waktu_ubah(&md) }));
+    }
+    if !md.is_dir() {
+        return Ok(Some(Simpul::Berkas { bytes: md.len(), diubah: waktu_ubah(&md) }));
+    }
+    let mut anak = BTreeMap::new();
+    let mut utuh = true;
+    match fs::read_dir(p) {
+        Ok(rd) => {
+            for e in rd {
+                let Ok(e) = e else {
+                    utuh = false;
+                    continue;
+                };
+                if let Some(s) = telusur(&e.path(), batal, tak)? {
+                    anak.insert(e.file_name(), s);
+                }
             }
         }
-        (i, &it.from, &it.to, it.size).hash(&mut h);
-        isi.jumlah += 1;
-        isi.bytes = isi.bytes.saturating_add(it.size);
-        if isi.sampel.len() < SAMPEL_ISI {
-            isi.sampel.push(it.clone());
+        Err(_) => utuh = false,
+    }
+    if !utuh {
+        tak.push(p.to_path_buf());
+    }
+    Ok(Some(Simpul::Folder(anak)))
+}
+
+/// File dan tautan di bawah `s`, dalam urutan yang tetap.
+fn daftar_isi(item: usize, rel: &Path, s: &Simpul, out: &mut Vec<CatatanIsi>) {
+    let catat = |tautan, bytes, diubah| CatatanIsi { item, path: rel.to_string_lossy().into_owned(), tautan, bytes, diubah };
+    match s {
+        Simpul::Berkas { bytes, diubah } => out.push(catat(false, *bytes, *diubah)),
+        Simpul::Tautan { diubah } => out.push(catat(true, 0, *diubah)),
+        Simpul::Folder(anak) => anak.iter().for_each(|(nama, s)| daftar_isi(item, &rel.join(nama), s, out)),
+        Simpul::TakTerbaca => {}
+    }
+}
+
+/// Bentuk pohon (termasuk folder kosong) untuk sidik.
+fn sidik_pohon(s: &Simpul, h: &mut DefaultHasher) {
+    match s {
+        Simpul::Berkas { bytes, diubah } => (0u8, bytes, diubah).hash(h),
+        Simpul::Tautan { diubah } => (1u8, diubah).hash(h),
+        Simpul::Folder(anak) => {
+            (2u8, anak.len()).hash(h);
+            for (nama, s) in anak {
+                nama.hash(h);
+                sidik_pohon(s, h);
+            }
         }
+        Simpul::TakTerbaca => 3u8.hash(h),
+    }
+}
+
+fn tambah_item(isi: &mut IsiOperasi, it: &OpItem) {
+    isi.jumlah += 1;
+    if isi.sampel.len() < SAMPEL_ISI {
+        isi.sampel.push(it.clone());
+    }
+}
+
+/// Isi entri pindah atau Recycle Bin menurut riwayat: kumpulan yang sama dengan yang dipakai urungkan (`idx_relevan`).
+fn isi_menurut_riwayat(e: &OpEntry) -> IsiOperasi {
+    let mut h = DefaultHasher::new();
+    let mut isi = IsiOperasi::default();
+    for i in idx_relevan(e) {
+        let it = &e.items[i];
+        (i, &it.from, &it.to, it.size).hash(&mut h);
+        isi.bytes = isi.bytes.saturating_add(it.size);
+        tambah_item(&mut isi, it);
     }
     isi.sidik = format!("{}-{:016x}", isi.jumlah, h.finish());
     isi
 }
 
-/// Menolak mengosongkan karantina bila kumpulannya tidak lagi sama dengan yang disebut dialog (R-31). Entri yang tidak
-/// ada atau tidak berstatus aktif diteruskan: `empty_quarantine` menolaknya dengan alasannya sendiri.
-pub fn cek_sidik(op_id: u64, sidik: &str, j: &Journal) -> Result<(), OpError> {
-    match j.get(op_id) {
-        Ok(Some(e)) if matches!(e.kind, OpKind::Karantina { .. }) && cek_status(&e, "").is_ok() && isi_operasi(&e).sidik != sidik => {
-            Err(OpError::Berubah("Isi karantina sudah berubah. Tidak ada yang dikosongkan.".into()))
+/// Baca isi nyata karantina entri `e` di disk. `None` = dibatalkan. Item yang file karantinanya tidak ada (belum sempat
+/// dipindah, atau sudah dihapus) tidak dihitung.
+fn periksa_entri(e: &OpEntry, j: &Journal, batal: &AtomicBool) -> Option<PeriksaKarantina> {
+    let nama = nama_folder_waktu(e)?;
+    let catatan = j.catatan_isi(e.id);
+    let mut h = DefaultHasher::new();
+    let mut isi = IsiOperasi::default();
+    let mut pohon = Vec::new();
+    for i in idx_relevan(e) {
+        let it = &e.items[i];
+        let Some(to) = &it.to else { continue };
+        // Path yang tidak berbentuk karantina, atau lewat tautan, tidak ditelusuri.
+        let sah = karantina_sah(&it.from, to, &nama).is_some();
+        let simpul = match (sah, reparse_di_leluhur(to)) {
+            (_, Err(err)) if err.kind() == io::ErrorKind::NotFound => continue,
+            (true, Ok(false)) => match telusur(to, batal, &mut isi.tak_terbaca) {
+                Ok(Some(s)) => s,
+                Ok(None) => continue,
+                Err(()) => return None,
+            },
+            _ => {
+                if matches!(fs::symlink_metadata(to), Err(err) if err.kind() == io::ErrorKind::NotFound) {
+                    continue;
+                }
+                isi.tak_terbaca.push(to.clone());
+                Simpul::TakTerbaca
+            }
+        };
+        (i, &it.from, to).hash(&mut h);
+        sidik_pohon(&simpul, &mut h);
+        let mut kini = Vec::new();
+        daftar_isi(i, Path::new(""), &simpul, &mut kini);
+        let bytes: u64 = kini.iter().map(|x| x.bytes).sum();
+        match &catatan {
+            Some(c) => {
+                let dulu: HashSet<&CatatanIsi> = c.iter().filter(|x| x.item == i).collect();
+                let baru = kini.iter().filter(|x| !dulu.contains(x)).count();
+                let ada_kini: HashSet<&str> = kini.iter().map(|x| x.path.as_str()).collect();
+                isi.ditambah += baru;
+                isi.hilang += dulu.iter().filter(|x| !ada_kini.contains(x.path.as_str())).count();
+                if baru > 0 && isi.ubah_di.is_none() {
+                    isi.ubah_di = Some(to.clone());
+                }
+            }
+            // Operasi terputus: ukuran riwayatnya ukuran rencana, tetap patut dibandingkan.
+            None => isi.ukuran_beda |= bytes != it.size,
         }
-        Ok(_) => Ok(()),
-        Err(e) => Err(OpError::Os(format!("Riwayat tidak terbaca ({})", kode_io(&e)))),
+        isi.bytes = isi.bytes.saturating_add(bytes);
+        isi.berkas += kini.len();
+        tambah_item(&mut isi, it);
+        pohon.push((i, simpul));
     }
+    isi.sidik = format!("{}-{}-{:016x}", isi.jumlah, isi.berkas, h.finish());
+    Some(PeriksaKarantina { op_id: e.id, pohon, isi })
+}
+
+fn baca_entri(op_id: u64, j: &Journal) -> Result<OpEntry, OpError> {
+    j.get(op_id).map_err(|e| OpError::Os(format!("Riwayat tidak terbaca ({})", kode_io(&e))))?.ok_or(OpError::EntriTidakAda(op_id))
+}
+
+/// Isi entri `op_id` untuk dialog konfirmasi (kosongkan dan urungkan). Karantina dibaca dari disk; `None` = dibatalkan.
+pub fn isi_operasi(op_id: u64, j: &Journal, batal: &AtomicBool) -> Result<Option<IsiOperasi>, OpError> {
+    let e = baca_entri(op_id, j)?;
+    Ok(match e.kind {
+        OpKind::Karantina { .. } => periksa_entri(&e, j, batal).map(|p| p.isi),
+        _ => Some(isi_menurut_riwayat(&e)),
+    })
+}
+
+/// Periksa isi karantina yang akan dikosongkan. `None` = dibatalkan. Entri yang tidak bisa dikosongkan ditolak di sini.
+pub fn periksa_karantina(op_id: u64, j: &Journal, batal: &AtomicBool) -> Result<Option<PeriksaKarantina>, OpError> {
+    let e = baca_entri(op_id, j)?;
+    if nama_folder_waktu(&e).is_none() {
+        return Err(OpError::TidakBerlaku("Entri ini bukan karantina".into()));
+    }
+    cek_status(&e, "dikosongkan")?;
+    Ok(periksa_entri(&e, j, batal))
+}
+
+/// Menolak mengosongkan karantina bila isinya tidak lagi sama dengan yang disebut dialog (R-31).
+pub fn cek_sidik(isi: &IsiOperasi, sidik: &str) -> Result<(), OpError> {
+    if isi.sidik != sidik {
+        return Err(OpError::Berubah("Isi karantina sudah berubah. Tidak ada yang dikosongkan.".into()));
+    }
+    Ok(())
+}
+
+/// Hapus permanen hanya yang tercantum di `s`. Yang tidak lagi persis sama (diganti, berubah, baru muncul) dibiarkan,
+/// beserta folder yang memuatnya. Tidak pernah masuk ke tautan.
+fn hapus_terperiksa(p: &Path, s: &Simpul, bytes: &mut u64) -> io::Result<()> {
+    let md = fs::symlink_metadata(p)?;
+    match s {
+        Simpul::Berkas { bytes: n, diubah } => {
+            if !is_reparse(&md) && md.is_file() && md.len() == *n && waktu_ubah(&md) == *diubah {
+                hapus_file(p)?;
+                *bytes += n;
+            }
+        }
+        Simpul::Tautan { .. } => {
+            if is_reparse(&md) {
+                return if is_dir_attr(&md) { fs::remove_dir(p) } else { hapus_file(p) };
+            }
+        }
+        Simpul::Folder(anak) => {
+            if is_reparse(&md) || !md.is_dir() {
+                return Ok(());
+            }
+            let mut galat = None;
+            for (nama, s) in anak {
+                match hapus_terperiksa(&p.join(nama), s, bytes) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => galat = galat.or(Some(e)),
+                    _ => {}
+                }
+            }
+            match fs::remove_dir(p) {
+                Err(e) if e.kind() != io::ErrorKind::DirectoryNotEmpty => galat = galat.or(Some(e)),
+                _ => {}
+            }
+            return galat.map_or(Ok(()), Err);
+        }
+        Simpul::TakTerbaca => {}
+    }
+    Ok(())
 }
 
 /// Hapus permanen satu pohon tanpa pernah masuk ke reparse point: symlink/junction dihapus
@@ -610,26 +851,35 @@ pub(super) fn hapus_file(p: &Path) -> io::Result<()> {
     }
 }
 
-/// Kosongkan karantina satu operasi (R-31, permanen; dialog konfirmasi ada di UI).
-///
-/// Hanya item relevan entri `op_id` (yang `ok`, atau semua bila `TidakSelesai`; yang sudah
-/// dipulihkan tidak) yang dihapus. Masing-masing harus berbentuk
-/// `R\.lega-karantina\<folder waktu entri ini>\<path relatif asal>`, tidak terlindungi,
-/// dan tanpa reparse point di leluhurnya (termasuk `.lega-karantina` dan folder waktu).
-/// Reparse point di dalam item tidak pernah ditelusuri. Lalu folder kosong dirapikan dan
-/// status menjadi `TidakBisaDiurungkan { "Karantina sudah dikosongkan" }`. Mengembalikan
-/// byte file yang dihapus. Bila ada item gagal/ditolak: `SebagianGagal`, status tidak
-/// diubah (item yang tersisa masih bisa diurungkan/dikosongkan lagi).
+/// Kosongkan karantina satu operasi (R-31, permanen; dialog konfirmasi ada di UI): periksa lalu
+/// [`kosongkan_terperiksa`]. Shell memakai keduanya terpisah supaya sidiknya bisa dibandingkan di antaranya.
 pub fn empty_quarantine(op_id: u64, ctx: &ProtectCtx, j: &Journal) -> Result<u64, OpError> {
-    let e = j.get(op_id).map_err(|e| OpError::Os(format!("Riwayat tidak terbaca ({})", kode_io(&e))))?.ok_or(OpError::EntriTidakAda(op_id))?;
+    let p = periksa_karantina(op_id, j, &AtomicBool::new(false))?.ok_or_else(|| OpError::Os("Pemeriksaan karantina dibatalkan".into()))?;
+    kosongkan_terperiksa(&p, ctx, j)
+}
+
+/// Hanya item relevan entri (yang `ok`, atau semua bila `TidakSelesai`; yang sudah dipulihkan tidak), dan di dalamnya
+/// hanya yang tercantum di hasil periksa. Masing-masing harus berbentuk
+/// `R\.lega-karantina\<folder waktu entri ini>\<path relatif asal>`, tidak terlindungi, dan tanpa reparse point di
+/// leluhurnya (termasuk `.lega-karantina` dan folder waktu). Reparse point di dalam item tidak pernah ditelusuri.
+/// Lalu folder kosong dirapikan dan status menjadi `TidakBisaDiurungkan { "Karantina sudah dikosongkan" }`.
+/// Mengembalikan byte file yang dihapus. Bila ada item gagal/ditolak/tersisa: `SebagianGagal`, status tidak diubah
+/// (yang tersisa masih bisa diurungkan/dikosongkan lagi).
+pub fn kosongkan_terperiksa(p: &PeriksaKarantina, ctx: &ProtectCtx, j: &Journal) -> Result<u64, OpError> {
+    let op_id = p.op_id;
+    let e = baca_entri(op_id, j)?;
     let nama = nama_folder_waktu(&e).ok_or_else(|| OpError::TidakBerlaku("Entri ini bukan karantina".into()))?;
     cek_status(&e, "dikosongkan")?;
 
+    let relevan = idx_relevan(&e);
     let mut bytes = 0u64;
     let mut gagal: Vec<(PathBuf, String)> = Vec::new();
     let mut ts_dirs: Vec<PathBuf> = Vec::new();
-    for i in idx_relevan(&e) {
-        let it = &e.items[i];
+    for (i, simpul) in &p.pohon {
+        if !relevan.contains(i) {
+            continue;
+        }
+        let it = &e.items[*i];
         let Some(to) = &it.to else { continue };
         let Some(ts_dir) = karantina_sah(&it.from, to, &nama).filter(|_| !is_protected(to, ctx)) else {
             gagal.push((to.clone(), "Path di luar karantina, tidak dihapus".into()));
@@ -643,10 +893,12 @@ pub fn empty_quarantine(op_id: u64, ctx: &ProtectCtx, j: &Journal) -> Result<u64
                 continue;
             }
         }
-        match hapus_pohon(to, &mut bytes) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => gagal.push((to.clone(), alasan_io(&err).to_string())),
+        match hapus_terperiksa(to, simpul, &mut bytes) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => gagal.push((to.clone(), alasan_io(&err).to_string())),
+            _ if fs::symlink_metadata(to).is_ok() => {
+                gagal.push((to.clone(), "Ada isi yang baru, berubah, atau tidak terbaca; dibiarkan".into()));
+            }
+            _ => {}
         }
         rapikan_ke_atas(to.parent(), &ts_dir);
         if !ts_dirs.iter().any(|d| kunci(d) == kunci(&ts_dir)) {
@@ -655,6 +907,16 @@ pub fn empty_quarantine(op_id: u64, ctx: &ProtectCtx, j: &Journal) -> Result<u64
     }
     for d in &ts_dirs {
         rapikan_karantina(d);
+    }
+    // Item yang muncul sesudah diperiksa (mis. menyusul masuk karantina) tidak boleh dianggap terkosongkan.
+    for i in &relevan {
+        let it = &e.items[*i];
+        if let Some(to) = &it.to
+            && !p.pohon.iter().any(|(k, _)| k == i)
+            && fs::symlink_metadata(to).is_ok()
+        {
+            gagal.push((to.clone(), "Muncul sesudah diperiksa; dibiarkan".into()));
+        }
     }
     if !gagal.is_empty() {
         return Err(OpError::SebagianGagal { bytes, gagal });

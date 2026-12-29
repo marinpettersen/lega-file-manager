@@ -226,7 +226,7 @@ impl Berkas for BerkasPalsu {
         clone_hasil(&self.hasil_kosong_bin.lock().unwrap())
     }
 
-    fn empty_quarantine(&self, _op_id: u64, _ctx: &ProtectCtx, _j: &Journal) -> Result<HasilKosong, OpError> {
+    fn empty_quarantine(&self, _p: &lega_core::ops::delete::PeriksaKarantina, _ctx: &ProtectCtx, _j: &Journal) -> Result<HasilKosong, OpError> {
         self.panggilan.lock().unwrap().push("kosongkan_karantina".into());
         clone_hasil(&self.hasil_kosong_karantina.lock().unwrap())
     }

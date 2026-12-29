@@ -67,7 +67,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 export const api = {
   listDrives: () => call<DriveDto[]>("list_drives"),
-  refreshDrives: () => call<DriveDto[]>("refresh_drives"),
+  /** Dengan `drive`: menunggu jawaban drive itu, bukan jawaban drive mana pun yang pertama. */
+  refreshDrives: (a?: { drive: string }) => call<DriveDto[]>("refresh_drives", a),
 
   startScan: (a: { path: string }) => call<Id>("start_scan", a),
   cancelScan: () => call<boolean>("cancel_scan"),
@@ -98,7 +99,8 @@ export const api = {
   emptyRecycleBin: (a: { drive: string; volume: string | null; bytes: number | null; items: number | null }) => call<Freed>("empty_recycle_bin", a),
   /** `sidik` dari `operationContents`; bila isinya sudah berubah: galat `isi_berubah`. */
   emptyQuarantine: (a: { op_id: number; sidik: string }) => call<Freed>("empty_quarantine", a),
-  operationContents: (a: { op_id: number }) => call<IsiOperasi>("operation_contents", a),
+  operationContents: (a: { op_id: number; token: number }) => call<IsiOperasi>("operation_contents", a),
+  cancelOperationContents: (a: { token: number }) => call<void>("cancel_operation_contents", a),
 
   history: (a: { offset?: number; limit?: number } = {}) => call<{ total: number; items: HistoryRow[] }>("history", a),
   historyItems: (a: { op_id: number; offset?: number; limit?: number }) => call<{ total: number; items: OpItem[] }>("history_items", a),

@@ -143,6 +143,8 @@ pub struct AppState {
     pub em: Arc<dyn Pemancar>,
     pub drives: Arc<DrivePoller>,
     pub terakhir: Terakhir,
+    /// Bendera batal per penelusuran isi karantina (token dari frontend).
+    pub(crate) batal_isi: Mutex<HashMap<u64, Arc<AtomicBool>>>,
     pub(crate) inner: Mutex<Inner>,
     pub(crate) id_seq: AtomicU64,
     pub urutan: CacheUrutan,
@@ -286,6 +288,7 @@ impl AppState {
             protect: k.protect,
             journal: k.journal,
             berkas: k.berkas,
+            batal_isi: Mutex::default(),
             em: k.em,
             drives,
             terakhir,

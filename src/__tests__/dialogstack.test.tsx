@@ -30,9 +30,9 @@ function Bersarang({ onA, onB }: { onA: () => void; onB: () => void }) {
   return (
     <>
       <button onClick={() => setA(true)}>Buka A</button>
-      <ConfirmDialog open={a} onClose={() => setA(false)} onConfirm={onA} title="Dialog A" confirmLabel="Setuju A">
+      <ConfirmDialog tone="primary" open={a} onClose={() => setA(false)} onConfirm={onA} title="Dialog A" confirmLabel="Setuju A">
         <button onClick={() => setB(true)}>Buka B</button>
-        <ConfirmDialog open={b} onClose={() => setB(false)} onConfirm={onB} title="Dialog B" confirmLabel="Setuju B" />
+        <ConfirmDialog tone="primary" open={b} onClose={() => setB(false)} onConfirm={onB} title="Dialog B" confirmLabel="Setuju B" />
       </ConfirmDialog>
     </>
   );
@@ -110,9 +110,9 @@ describe("Dialog bertumpuk", () => {
       const [b, setB] = useState(false);
       return (
         <>
-          <ConfirmDialog open={a} onClose={() => setA(false)} onConfirm={onA} title="Dialog A" confirmLabel="Setuju A" />
+          <ConfirmDialog tone="primary" open={a} onClose={() => setA(false)} onConfirm={onA} title="Dialog A" confirmLabel="Setuju A" />
           <button onClick={() => setB(true)}>Buka B</button>
-          <ConfirmDialog open={b} onClose={() => setB(false)} onConfirm={onB} title="Dialog B" confirmLabel="Setuju B" />
+          <ConfirmDialog tone="primary" open={b} onClose={() => setB(false)} onConfirm={onB} title="Dialog B" confirmLabel="Setuju B" />
         </>
       );
     }
@@ -130,7 +130,7 @@ describe("Dialog bertumpuk", () => {
 describe("ConfirmDialog permanen (R-31)", () => {
   it("r31_ringkasan_permanen_disusun_di_satu_tempat_dengan_ukuran_jumlah_dan_tidak_tersedia", () => {
     const { rerender } = render(
-      <ConfirmDialog open onClose={() => {}} onConfirm={() => {}} title="Kosongkan Recycle Bin drive C:?" confirmLabel="Kosongkan Recycle Bin"
+      <ConfirmDialog tone="primary" open onClose={() => {}} onConfirm={() => {}} title="Kosongkan Recycle Bin drive C:?" confirmLabel="Kosongkan Recycle Bin"
         permanent={{ scope: "Recycle Bin drive C:", size: 2_469_606_195, count: 41, extra: "Item yang dihapus di luar Lega ikut terhapus." }}
         paths={Array.from({ length: 9 }, (_, i) => `C:\\Contoh\\Folder ${i}`)} />,
     );
@@ -149,7 +149,7 @@ describe("ConfirmDialog permanen (R-31)", () => {
     expect(catatan.querySelector(".lucide-check")).toBeNull();
 
     rerender(
-      <ConfirmDialog open onClose={() => {}} onConfirm={() => {}} title="Kosongkan karantina?" confirmLabel="Kosongkan karantina"
+      <ConfirmDialog tone="primary" open onClose={() => {}} onConfirm={() => {}} title="Kosongkan karantina?" confirmLabel="Kosongkan karantina"
         permanent={{ scope: "karantina drive E:", size: null, count: null }} />,
     );
     d = screen.getByRole("alertdialog");
@@ -183,11 +183,11 @@ function Tiga({ ctl }: { ctl: Kendali }) {
   return (
     <>
       <button onClick={() => setA(true)}>Buka A</button>
-      <ConfirmDialog open={a} onClose={() => setA(false)} onConfirm={() => {}} title="Dialog A" confirmLabel="Setuju A">
+      <ConfirmDialog tone="primary" open={a} onClose={() => setA(false)} onConfirm={() => {}} title="Dialog A" confirmLabel="Setuju A">
         <button onClick={() => setB(true)}>Buka B dari A</button>
       </ConfirmDialog>
-      <ConfirmDialog open={b} onClose={() => setB(false)} onConfirm={() => {}} title="Dialog B" confirmLabel="Setuju B" />
-      <ConfirmDialog open={c} onClose={() => setC(false)} onConfirm={() => {}} title="Dialog C" confirmLabel="Setuju C" />
+      <ConfirmDialog tone="primary" open={b} onClose={() => setB(false)} onConfirm={() => {}} title="Dialog B" confirmLabel="Setuju B" />
+      <ConfirmDialog tone="primary" open={c} onClose={() => setC(false)} onConfirm={() => {}} title="Dialog C" confirmLabel="Setuju C" />
     </>
   );
 }
@@ -255,7 +255,7 @@ describe("Dialog bertumpuk (putaran 2)", () => {
       const [buka, setBuka] = useState(true);
       return (
         <>
-          <ConfirmDialog open={buka} onClose={() => setBuka(false)} onConfirm={onConfirm} title="Hapus?" confirmLabel="Pindahkan ke Recycle Bin" />
+          <ConfirmDialog tone="primary" open={buka} onClose={() => setBuka(false)} onConfirm={onConfirm} title="Hapus?" confirmLabel="Pindahkan ke Recycle Bin" />
           <ToastHost />
         </>
       );
@@ -280,7 +280,7 @@ describe("Dialog bertumpuk (putaran 2)", () => {
     const onConfirm = vi.fn();
     function Layar() {
       const [buka, setBuka] = useState(true);
-      return <ConfirmDialog open={buka} onClose={() => setBuka(false)} onConfirm={onConfirm} title="Hapus?" confirmLabel="Pindahkan ke Recycle Bin" />;
+      return <ConfirmDialog tone="primary" open={buka} onClose={() => setBuka(false)} onConfirm={onConfirm} title="Hapus?" confirmLabel="Pindahkan ke Recycle Bin" />;
     }
     render(<Layar />, { container: pasangRoot() });
     (document.activeElement as HTMLElement).blur(); // fokus lepas ke body
@@ -291,7 +291,7 @@ describe("Dialog bertumpuk (putaran 2)", () => {
 
   it("ru6_enter_saat_fokus_di_body_hanya_mengembalikan_fokus_penekanan_berikutnya_baru_mengonfirmasi", async () => {
     const onConfirm = vi.fn();
-    render(<ConfirmDialog open onClose={() => {}} onConfirm={onConfirm} title="Kosongkan?" confirmLabel="Kosongkan Recycle Bin" />, { container: pasangRoot() });
+    render(<ConfirmDialog tone="primary" open onClose={() => {}} onConfirm={onConfirm} title="Kosongkan?" confirmLabel="Kosongkan Recycle Bin" />, { container: pasangRoot() });
     maju(400);
     (document.activeElement as HTMLElement).blur(); // fokus lepas ke body
     const dibatalkan = !fireEvent.keyDown(document.body, { key: "Enter" });
@@ -308,7 +308,7 @@ describe("Dialog bertumpuk (putaran 2)", () => {
 
   it("ru6_enter_ditahan_dari_body_tidak_pernah_mengonfirmasi", async () => {
     const onConfirm = vi.fn();
-    render(<ConfirmDialog open onClose={() => {}} onConfirm={onConfirm} title="Kosongkan?" confirmLabel="Kosongkan Recycle Bin" />, { container: pasangRoot() });
+    render(<ConfirmDialog tone="primary" open onClose={() => {}} onConfirm={onConfirm} title="Kosongkan?" confirmLabel="Kosongkan Recycle Bin" />, { container: pasangRoot() });
     maju(400);
     (document.activeElement as HTMLElement).blur();
     fireEvent.keyDown(document.body, { key: "Enter" });
@@ -381,13 +381,13 @@ describe("Dialog bertumpuk (putaran 3)", () => {
       return (
         <>
           <button onClick={() => setKini("a")}>Buka A</button>
-          <ConfirmDialog open={kini === "a"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog A" confirmLabel="Setuju A">
+          <ConfirmDialog tone="primary" open={kini === "a"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog A" confirmLabel="Setuju A">
             <button onClick={() => setKini("b")}>Ganti ke B</button>
           </ConfirmDialog>
-          <ConfirmDialog open={kini === "b"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog B" confirmLabel="Setuju B">
+          <ConfirmDialog tone="primary" open={kini === "b"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog B" confirmLabel="Setuju B">
             <button onClick={() => setKini("c")}>Ganti ke C</button>
           </ConfirmDialog>
-          <ConfirmDialog open={kini === "c"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog C" confirmLabel="Setuju C" />
+          <ConfirmDialog tone="primary" open={kini === "c"} onClose={() => setKini(null)} onConfirm={() => {}} title="Dialog C" confirmLabel="Setuju C" />
         </>
       );
     }

@@ -205,9 +205,11 @@ export async function urungkan(opId: number): Promise<void> {
   // Hanya ringkasan dan toast milik operasi ini yang dibuang: toast lama tidak boleh menghapus milik operasi yang baru.
   if (toastTertunda?.op === opId) toastTertunda = null;
   const t = useAksi.getState().tampil;
+  // Hasil urungkan dan galat hanya sementara: keduanya tidak menggantikan dialog yang sudah tersisih.
+  if (t && t.jenis !== "galat" && t.jenis !== "hasil_urung") sesudahUrung = t;
   const milikIni =
-    (t?.jenis === "hasil_hapus" && t.laporan.op_id === opId) || (t?.jenis === "konfirmasi_urung" && t.baris.id === opId) || t?.jenis === "galat" || t?.jenis === "hasil_urung";
-  sesudahUrung = milikIni ? null : t;
+    (sesudahUrung?.jenis === "hasil_hapus" && sesudahUrung.laporan.op_id === opId) || (sesudahUrung?.jenis === "konfirmasi_urung" && sesudahUrung.baris.id === opId);
+  if (milikIni) sesudahUrung = null;
   penutup.forEach((tutup) => tutup(opId));
   useAksi.setState({ tampil: { jenis: "mengurungkan" } });
   try {
@@ -290,7 +292,7 @@ async function kosongkan<T>(f: () => Promise<T>): Promise<T> {
 export async function bukaLagi(t: TampilOperasi): Promise<void> {
   if (t.jenis !== "konfirmasi_urung" && t.jenis !== "kosongkan_bin" && t.jenis !== "kosongkan_karantina") return;
   if (t.jenis === "kosongkan_bin") {
-    await useApp.getState().refreshDrives();
+    await useApp.getState().refreshDrives(t.root);
     const d = useApp.getState().drives?.find((x) => x.root === t.root);
     const v = d ? recycleView(d) : null;
     if (useAksi.getState().tampil !== t) return;

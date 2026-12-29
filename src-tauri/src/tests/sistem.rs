@@ -483,3 +483,26 @@ fn r28a_huruf_dengan_pembacaan_macet_ditolak_seketika_menyebut_drive_dan_drive_l
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn r31a_baca_ulang_satu_drive_menunggu_jawaban_drive_itu() {
+    let em = PemancarPalsu::baru();
+    let sumber = SumberPalsu::baru(vec![drive_palsu('C', 100), drive_palsu('D', 50)], None);
+    let p = DrivePoller::baru(sumber.clone(), em, RegistriBaca::baru());
+    p.atur_tunggu(Duration::from_secs(20));
+    p.poll_sekali();
+    tunggu_diam(&p);
+    let g = Gerbang::baru();
+    sumber.macet.lock().unwrap().insert('C', g.clone());
+    sumber.daftar.lock().unwrap()[0].free = 7;
+    let ini = p.clone();
+    let pekerja = std::thread::spawn(move || ini.segarkan_drive('c').unwrap());
+    g.tunggu_sampai();
+    // D sudah menjawab; hasil belum boleh kembali sebelum C.
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!pekerja.is_finished(), "jangan kembali hanya karena drive lain menjawab");
+    g.buka();
+    let c = pekerja.join().unwrap().into_iter().find(|d| d.root.starts_with('C')).unwrap();
+    assert_eq!(c.free, Some(7));
+}
+

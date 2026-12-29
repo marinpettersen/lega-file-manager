@@ -93,7 +93,11 @@ export function mockRiwayat(params: URLSearchParams) {
           if (!e) throw galat("entri_tidak_ada", "Entri riwayat tidak ditemukan");
           // Karantina yang terputus: hanya yang sempat dipindah, seperti backend.
           const jumlah = e.jenis === "karantina" && e.status === "tidak_selesai" ? e.item_ok : e.item_total;
-          return { jumlah, bytes: e.size, sampel: e.sampel.slice(0, jumlah), sidik: `${e.id}-${jumlah}` };
+          // `?isi=berubah`, atau karantina yang selesai: contoh isi yang ditambahi dari luar.
+          const berubah = params.get("isi") === "berubah";
+          const ditambah = e.jenis === "karantina" && (berubah || e.status === "selesai") ? 3 : 0;
+          const ubah_di = ditambah ? "C:\\.lega-karantina\\20261215-100000\\Contoh\\Aplikasi Portabel" : null;
+          return { jumlah, berkas: jumlah + ditambah, bytes: e.size, sampel: e.sampel.slice(0, jumlah), sidik: `${e.id}-${jumlah}`, tak_terbaca: berubah ? ["C:\\.lega-karantina\\20261215-100000\\Contoh\\Aplikasi Portabel\\terkunci"] : [], ditambah, hilang: 0, ubah_di, ukuran_beda: false };
         }
         case "undo":
           return operasi(async () => {

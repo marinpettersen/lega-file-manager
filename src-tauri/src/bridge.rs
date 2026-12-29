@@ -29,9 +29,9 @@ pub async fn list_drives(st: S<'_>) -> Result<Vec<crate::drives::DriveDto>, AppE
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn refresh_drives(st: S<'_>) -> Result<Vec<crate::drives::DriveDto>, AppError> {
+pub async fn refresh_drives(st: S<'_>, drive: Option<String>) -> Result<Vec<crate::drives::DriveDto>, AppError> {
     let st = st.inner().clone();
-    blok(move || c::refresh_drives(&st)).await
+    blok(move || c::refresh_drives(&st, drive.as_deref())).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -183,9 +183,14 @@ pub async fn empty_quarantine(st: S<'_>, op_id: u64, sidik: String) -> Result<Fr
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn operation_contents(st: S<'_>, op_id: u64) -> Result<IsiDto, AppError> {
+pub async fn operation_contents(st: S<'_>, op_id: u64, token: u64) -> Result<IsiDto, AppError> {
     let st = st.inner().clone();
-    blok(move || c::operation_contents(&st, op_id)).await
+    blok(move || c::operation_contents(&st, op_id, token)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn cancel_operation_contents(st: S<'_>, token: u64) {
+    c::cancel_operation_contents(st.inner(), token);
 }
 
 #[tauri::command(rename_all = "snake_case")]

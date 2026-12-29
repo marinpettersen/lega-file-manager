@@ -42,6 +42,14 @@ const klik = async (el: Element, detail = 0) => {
 const tekan = async (key: string, el: Element = document.body) => {
   await act(async () => void fireEvent.keyDown(el, { key }));
 };
+/** Enter baru (bukan pengulangan) pada panel dialog, sesudah jeda: di dialog berbahaya tidak mengirim apa pun (R-U6). */
+const enterDiPanel = async (panel: HTMLElement) => {
+  fireEvent.keyUp(window, { key: "Enter" });
+  jam += 1000;
+  await act(async () => panel.focus());
+  await tekan("Enter", panel);
+};
+const pathTampil = (d: HTMLElement) => [...d.querySelectorAll("li [title]")].map((e) => e.getAttribute("title")!);
 const MB = 1024 ** 2;
 const urut = (x: readonly string[]) => [...x].sort();
 
@@ -98,14 +106,14 @@ describe("uji acak Rapikan", () => {
     const catatToast = () => {
       for (const t of useApp.getState().toasts) if (t.action && !opToast.has(t.id) && antre.length > 0) opToast.set(t.id, antre.shift()!);
     };
-    const hitung = { dialog: 0, kirim: 0, usang: 0, karantina: 0, urung: 0 };
+    const hitung = { dialog: 0, kirim: 0, usang: 0, karantina: 0, urung: 0, enter: 0 };
     const jejak: string[] = [];
 
     for (let i = 0; i < langkah; i++) {
       const tanya = screen.queryByRole("alertdialog");
       const hasil = screen.queryByRole("dialog");
       // Tindakan dipilih menurut keadaan, supaya tiap cabang sering dilalui.
-      const menu = tanya ? [2, 2, 3, 3, 4, 6] : hasil ? [5, 5, 5, 2, 6] : [0, 1, 1, 1, 2, 6, 7];
+      const menu = tanya ? [2, 2, 3, 3, 4, 6, 8] : hasil ? [5, 5, 5, 2, 6] : [0, 1, 1, 1, 2, 6, 7];
       const apa = menu[acak(menu.length)];
       jejak.push(`${i}:${apa}`);
       if (apa === 0 && !tanya && !hasil && daftar.length > 0) {
@@ -144,8 +152,14 @@ describe("uji acak Rapikan", () => {
         if (konfirmasi.usang) expect(tombol.disabled, jejak.join(" ")).toBe(true);
         if (!tombol.disabled) {
           const sebelum = p.ditolak.length;
+          const tampil = pathTampil(tanya);
           await klik(tombol, 1);
           await rap.jeda(40);
+          // Yang ditampilkan dialog adalah yang dikirim.
+          const terkirim = rap.tb.dipanggil("delete_items").at(-1)!.paths as string[];
+          // Dialog menampilkan paling banyak lima; semuanya harus termasuk yang dikirim, dan jumlahnya cocok.
+          expect(tampil.length, jejak.join(" ")).toBe(Math.min(terkirim.length, 5));
+          for (const x of tampil) expect(terkirim, jejak.join(" ")).toContain(x);
           harapanHapus.push(urut(konfirmasi.paths));
           hitung.kirim++;
           expect(p.ditolak.length).toBe(sebelum + 1);
@@ -181,6 +195,10 @@ describe("uji acak Rapikan", () => {
           // Urungkan tidak membuang dialog yang sedang menunggu jawaban.
           if (konfirmasi) expect(screen.queryByRole("alertdialog"), jejak.join(" ")).not.toBeNull();
         }
+      } else if (apa === 8 && tanya) {
+        await enterDiPanel(tanya);
+        await rap.jeda(20);
+        hitung.enter++;
       } else if (apa === 7) {
         await act(async () => void fireEvent.keyDown(document.activeElement ?? document.body, { key: "Enter", repeat: true }));
       }
@@ -232,14 +250,14 @@ describe("uji acak Duplikat", () => {
     const pilihan = () => [...tandai].sort().map((group) => ({ group, keep: simpan.get(group)! }));
     let konfirmasi: { isi: string; usang: boolean } | null = null;
     const harapan: { group: string; keep: string }[][] = [];
-    const hitung = { dialog: 0, kirim: 0, usang: 0 };
+    const hitung = { dialog: 0, kirim: 0, usang: 0, enter: 0 };
     const baris = (nama: string) => within(screen.getByRole("grid", { name: "Grup duplikat" })).getAllByRole("row").find((r) => r.querySelector("[data-nama]")?.textContent === `${nama}.txt`)!;
     const jejak: string[] = [];
 
     for (let i = 0; i < langkah; i++) {
       const tanya = screen.queryByRole("alertdialog");
       const hasil = screen.queryByRole("dialog");
-      const menu = tanya ? [3, 4, 4, 5] : hasil ? [5] : [0, 0, 1, 2, 2];
+      const menu = tanya ? [3, 4, 4, 5, 6] : hasil ? [5] : [0, 0, 1, 2, 2];
       const apa = menu[acak(menu.length)];
       jejak.push(`${i}:${apa}`);
       const bebas = !tanya && !hasil;
@@ -285,6 +303,10 @@ describe("uji acak Duplikat", () => {
           hitung.kirim++;
           konfirmasi = null;
         }
+      } else if (apa === 6 && tanya) {
+        await enterDiPanel(tanya);
+        await dup.jeda(20);
+        hitung.enter++;
       } else if (apa === 5 && (tanya || hasil)) {
         await tekan("Escape", (tanya ?? hasil)!);
         konfirmasi = null;
@@ -311,13 +333,16 @@ describe("uji acak pengosongan dan urungkan", () => {
     async (benih) => {
       const acak = pengacak(benih);
       dasar.pasang();
-      let drive: DriveDto = DRIVE_SIAP;
+      // Dua drive ber-Recycle Bin: yang dikosongkan harus persis yang disebut dialog.
+      const drives: DriveDto[] = [DRIVE_SIAP, { ...DRIVE_SIAP, root: "E:\\", label: "Data", volume: "vol-E", recycle: { ...DRIVE_SIAP.recycle!, size: 7 * MB, items: 5 } }];
+      const semua = () => [...drives, DRIVE_TANPA_RECYCLE];
       let versi = 0;
-      dasar.tb.timpa.list_drives = dasar.tb.timpa.refresh_drives = () => [drive, DRIVE_TANPA_RECYCLE];
+      dasar.tb.timpa.list_drives = dasar.tb.timpa.refresh_drives = semua;
       const riwayat = [1, 2, 3].map((id) => dasar.entri(id, { jenis: "karantina", bisa_dikosongkan: true }));
       dasar.tb.riwayat = riwayat;
       const sidik = (id: unknown) => `${id}-${versi}`;
-      dasar.tb.timpa.operation_contents = (a) => ({ jumlah: 1 + versi, bytes: MB, sampel: [], sidik: sidik(a.op_id) });
+      // Satu folder dikarantina; isinya bertambah dari luar tiap `versi` naik.
+      dasar.tb.timpa.operation_contents = (a) => ({ jumlah: 1, berkas: 2 + versi, bytes: (1 + versi) * MB, sampel: [], sidik: sidik(a.op_id), tak_terbaca: [], ditambah: versi, hilang: 0, ubah_di: null, ukuran_beda: false });
       dasar.tb.timpa.empty_quarantine = (a) => {
         if (a.sidik !== sidik(a.op_id)) throw { kode: "isi_berubah", pesan: "Isi karantina sudah berubah." };
         return { freed: 1, bytes: 1, peringatan: null };
@@ -327,24 +352,28 @@ describe("uji acak pengosongan dan urungkan", () => {
       await dasar.jeda(40);
 
       const harapan = { bin: [] as unknown[], karantina: [] as unknown[], urung: [] as number[] };
-      const hitung = { bin: 0, karantina: 0, urung: 0, usang: 0 };
+      const hitung = { bin: 0, binE: 0, karantina: 0, urung: 0, usang: 0, berubah: 0 };
       for (let i = 0; i < 40; i++) {
         const apa = acak(3);
         const ubah = acak(2) === 0;
         const id = 1 + acak(3);
         const tombolBaris = (kata: string) => screen.getAllByRole("button", { name: new RegExp(`^${kata} `) }).filter((b) => b.getAttribute("aria-label")!.includes("Karantina"))[id - 1];
         if (apa === 0) {
-          await klik(within(screen.getByRole("main")).getByRole("button", { name: "Kosongkan Recycle Bin drive C:" }));
+          const k = acak(2);
+          const drive = drives[k];
+          const huruf = drive.root.slice(0, 2);
+          await klik(within(screen.getByRole("main")).getByRole("button", { name: `Kosongkan Recycle Bin drive ${huruf}` }));
           await dasar.jeda(10);
           const d = screen.getByRole("alertdialog");
-          const sebut = { drive: "C:\\", volume: drive.volume, bytes: drive.recycle!.size, items: drive.recycle!.items };
+          const sebut = { drive: drive.root, volume: drive.volume, bytes: drive.recycle!.size, items: drive.recycle!.items };
           if (ubah) {
             const r = drive.recycle!;
             const baru: DriveDto[] = [{ ...drive, volume: `${drive.volume}+` }, { ...drive, recycle: { ...r, size: r.size + 1 } }, { ...drive, recycle: { ...r, items: r.items + 1 } }];
-            drive = baru[acak(3)];
+            drives[k] = baru[acak(3)];
             // Kadang peristiwanya datang dulu, kadang baru terlihat saat dibaca ulang.
-            if (acak(2) === 0) await act(async () => useApp.getState().applyDrives([drive, DRIVE_TANPA_RECYCLE]));
+            if (acak(2) === 0) await act(async () => useApp.getState().applyDrives(semua()));
           }
+          await enterDiPanel(d);
           jam += 1000;
           const tombol = within(d).getByRole<HTMLButtonElement>("button", { name: "Kosongkan Recycle Bin" });
           if (!tombol.disabled) await klik(tombol, 1);
@@ -356,12 +385,18 @@ describe("uji acak pengosongan dan urungkan", () => {
           } else {
             harapan.bin.push(sebut);
             hitung.bin++;
+            if (k === 1) hitung.binE++;
           }
         } else if (apa === 1) {
           await klik(tombolBaris("Kosongkan"));
           await dasar.jeda(20);
           const d = screen.getByRole("alertdialog");
-          expect(d.textContent).toContain(`${1 + versi} item`);
+          expect(d.textContent).toContain(`${2 + versi} file di dalamnya`);
+          if (versi > 0) {
+            expect(d.textContent).toContain(`Isi karantina berubah sejak dipindahkan: ${versi} file ditambahkan atau diganti`);
+            hitung.berubah++;
+          }
+          await enterDiPanel(d);
           const disebut = sidik(id);
           if (ubah) versi++;
           jam += 1000;

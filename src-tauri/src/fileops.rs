@@ -2,6 +2,7 @@
 //! kosongkan, urungkan) lewat trait [`Berkas`], sehingga test memakai tiruan dan tidak pernah menyentuh
 //! Recycle Bin atau drive nyata.
 
+use lega_core::ops::delete::PeriksaKarantina;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
@@ -46,7 +47,8 @@ pub trait Berkas: Send + Sync {
     /// Kosongkan seluruh Recycle Bin satu drive (R-31a, permanen).
     fn empty_recycle(&self, drive: &Path, j: &Journal) -> Result<HasilKosong, OpError>;
     /// Kosongkan karantina satu operasi (R-31, permanen).
-    fn empty_quarantine(&self, op_id: u64, ctx: &ProtectCtx, j: &Journal) -> Result<HasilKosong, OpError>;
+    /// Hanya yang tercantum di `p` (yang dibandingkan dengan dialog) yang boleh dihapus.
+    fn empty_quarantine(&self, p: &PeriksaKarantina, ctx: &ProtectCtx, j: &Journal) -> Result<HasilKosong, OpError>;
     fn undo(&self, op_id: u64, j: &Journal) -> Result<OpReport, OpError>;
 }
 
@@ -181,10 +183,10 @@ impl Berkas for BerkasNyata {
         terjemahkan_kosong(lega_core::ops::delete::empty_recycle_bin(drive, j))
     }
 
-    fn empty_quarantine(&self, op_id: u64, ctx: &ProtectCtx, j: &Journal) -> Result<HasilKosong, OpError> {
+    fn empty_quarantine(&self, p: &PeriksaKarantina, ctx: &ProtectCtx, j: &Journal) -> Result<HasilKosong, OpError> {
         // Ruang kosong diukur di drive tempat karantina berada (dari catatan riwayat).
         let drive = j
-            .get(op_id)
+            .get(p.op_id())
             .ok()
             .flatten()
             .and_then(|e| match e.kind {
@@ -193,7 +195,7 @@ impl Berkas for BerkasNyata {
             })
             .and_then(|r| crate::sistem::akar_drive(&r));
         let sebelum = drive.as_deref().and_then(crate::sistem::ruang_kosong);
-        let bytes = match lega_core::ops::delete::empty_quarantine(op_id, ctx, j) {
+        let bytes = match lega_core::ops::delete::kosongkan_terperiksa(p, ctx, j) {
             Ok(b) => b,
             // Sudah dikosongkan tetapi riwayat gagal diperbarui: bukan kegagalan, tampilkan sebagai peringatan.
             Err(OpError::SudahKosong(m)) => return Ok(HasilKosong { freed: None, bytes: None, peringatan: Some(m) }),

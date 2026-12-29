@@ -120,7 +120,7 @@ export function bigFilesSample(n: number): BigFile[] {
     const panjang = i % 63 === 0;
     const [ext, kind] = JENIS[i % JENIS.length];
     return {
-      root: "C:\\", volume: "vol-C", id: i + 1,
+      root: "C:\\", id: i + 1,
       path: panjang ? longPath("C:\\", i) : `C:\\Contoh\\${NAMA[i % NAMA.length]}\\berkas-${i + 1}.${ext}`,
       size: Math.round((4 * GB) / (1 + i * 0.07)) + 100 * MB, kind: panjang ? "dokumen" : kind, mtime: i % 11 === 0 ? null : 1_797_000_000 - i * 40_000, protected: i % 50 === 3,
     };

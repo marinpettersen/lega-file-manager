@@ -474,3 +474,19 @@ fn r31_karantina_yang_berubah_sejak_dialog_ditolak_sebelum_dikosongkan() {
     assert_eq!(env.berkas.jumlah("kosongkan_karantina"), 1);
     assert_eq!(c::operation_contents(&env.st, 999).unwrap_err().kode, "entri_tidak_ada");
 }
+
+#[test]
+fn r30_pengosongan_karantina_yang_gagal_sebagian_menandai_pohon_perlu_pindai_ulang() {
+    let env = Lingkungan::baru();
+    let a = env.file("q/a.bin", 10);
+    env.pindai_tmp();
+    let j = env.st.journal.as_ref().unwrap();
+    let items = [OpItem { from: PathBuf::from("Q:\\asal"), to: Some(a), size: 10, ok: true, error: None, dipulihkan: None }];
+    let id = j.begin(OpKind::Karantina { root: env.p("q") }, &items).unwrap();
+    j.finish(id, items.to_vec(), OpStatus::Selesai).unwrap();
+    let isi = c::operation_contents(&env.st, id).unwrap();
+    assert!(!c::list_scans(&env.st)[0].perlu_pindai_ulang);
+    *env.berkas.hasil_kosong_karantina.lock().unwrap() = Err(GalatPalsu::SebagianGagal("sedang dipakai".into()));
+    assert!(c::empty_quarantine(&env.st, id, &isi.sidik).is_err());
+    assert!(c::list_scans(&env.st)[0].perlu_pindai_ulang);
+}

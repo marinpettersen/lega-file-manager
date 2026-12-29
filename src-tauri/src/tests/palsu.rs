@@ -93,6 +93,7 @@ pub enum GalatPalsu {
     TidakBisaDiurungkan(String),
     TidakBerlaku(String),
     SudahKosong(String),
+    SebagianGagal(String),
 }
 
 impl GalatPalsu {
@@ -102,6 +103,7 @@ impl GalatPalsu {
             GalatPalsu::TidakBisaDiurungkan(m) => OpError::TidakBisaDiurungkan(m.clone()),
             GalatPalsu::TidakBerlaku(m) => OpError::TidakBerlaku(m.clone()),
             GalatPalsu::SudahKosong(m) => OpError::SudahKosong(m.clone()),
+            GalatPalsu::SebagianGagal(m) => OpError::SebagianGagal { bytes: 1, gagal: vec![(std::path::PathBuf::from("Q:\\asal"), m.clone())] },
         }
     }
 }

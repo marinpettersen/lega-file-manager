@@ -2,6 +2,19 @@
 
 Entri terbaru di atas.
 
+## 2026-12-29 — Tugas 19: putaran perbaikan 1 (pengosongan permanen terikat pada yang disebut dialog)
+- **Apa dan kenapa** (R-28, R-30, R-31, R-31a, R-34, R-35, R-U5, R-U6):
+  - **Kosongkan Recycle Bin** bisa mengosongkan isi yang tidak disebut dialog (media ditukar, atau isi berubah di Explorer). Kini beda media, ukuran, jumlah, atau keberadaan membuat dialog usang untuk seterusnya (ada tombol buka lagi), dibaca ulang tepat sebelum dikirim, dan backend menolak bila yang dibacanya berbeda. Sisa celah: antara pembacaan di backend dan `SHEmptyRecycleBinW`; Windows tidak menyediakan pengosongan bersyarat.
+  - **Kosongkan karantina** menyebut angka baris Riwayat ("0 item" untuk operasi terputus). Angka, ukuran, dan contoh kini dari himpunan yang benar-benar dikosongkan, dengan sidik; perubahan di antaranya ditolak. Konfirmasi urungkan memakai sumber yang sama.
+  - Sesudah pengosongan karantina gagal sebagian, pohon ditandai perlu pindai ulang dan dibaca ulang.
+  - Temuan kecil: urungkan dari toast lama tidak membuang ringkasan operasi baru; peringatan Duplikat soal area terlindungi (seluruh permintaan ditolak); urungkan gagal memuat ulang; Enter yang ditahan tidak menutup dialog; judul karantina gagal; Ctrl+Z melewati 100 entri; format toast; "0 B" di Riwayat; fokus Rapikan; toast dan baris pertama Riwayat; judul ringkasan campuran; mock 700 file.
+- **Keputusan pemilik:** Enter di dialog hapus dan kedua dialog pengosongan membatalkan, karena fokus awal di "Batal" (SPEC R-U6 sudah diubah). Konfirmasi dengan keyboard: Tab ke tombol merah lalu Enter. Enter dalam 250 ms sesudah dialog muncul diabaikan sama sekali.
+- **Kontrak (tambahan):** `DriveDto.volume`; perintah `operation_contents` → `{jumlah, bytes, sampel, sidik}`; `empty_recycle_bin(drive, volume, bytes, items)`; `empty_quarantine(op_id, sidik)`; kode galat `isi_berubah`.
+- **Verifikasi:** `npm test`, `npm run build`, `cargo test -p lega-core`, `cargo test -p lega`, clippy `-D warnings` (angka di laporan tugas). Edge headless dengan mock untuk keadaan yang berubah. Aplikasi Tauri tidak dijalankan; Recycle Bin sungguhan tidak disentuh. Skrip tangkapan layar menghapus profil peramban yang dibuatnya sendiri.
+- **Bukti gagal:** mutasi pada penjaga usang, baca ulang, sumber angka, `muat()`, penanda pindai ulang, sidik backend, fokus dan penanganan Enter, serta tiap temuan kecil: semuanya membuat test gagal. Uji acak baru `hapusAcakLuas.test.tsx` (Rapikan, Duplikat, pengosongan) menangkap: tanpa penjaga usang, karantina tidak persis, `op_id` urungkan salah, Recycle Bin tanpa penjaga.
+- **Checklist UI (R-U8):** *unslop*: kalimat polos, tanpa warna atau hiasan baru. *NN/g:* pencegahan kesalahan (dialog usang dengan sebab), pemulihan (buka lagi dengan angka terbaru). *Laws of UX:* Von Restorff tetap satu tombol merah per dialog.
+- Cek manual USB dan D: di entri di bawah **masih BELUM dikerjakan**.
+
 ## 2026-12-26 — Tugas 19: alur hapus, Riwayat, Recycle Bin
 - **Apa** (R-12, R-17, R-28 sampai R-35, R-28a, R-U5 sampai R-U7, AC-7, AC-9, AC-16 sampai AC-19, AC-21, AC-22): tombol "Hapus" (garis merah) dan Del di Peta Disk, File Besar, Duplikat, dan Rapikan; dialog konfirmasi; tawaran karantina untuk item yang ditolak Recycle Bin; ringkasan hasil campuran; layar Riwayat (halaman, detail, urungkan, kosongkan karantina, Recycle Bin per drive); Ctrl+Z dengan konfirmasi yang menyebut operasinya.
 - **Keputusan, kenapa:**

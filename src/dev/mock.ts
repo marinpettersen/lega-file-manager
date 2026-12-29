@@ -136,6 +136,7 @@ async function tangani(cmd: string, a: InvokeArgs | undefined): Promise<unknown>
     case "quarantine_items":
     case "history":
     case "history_items":
+    case "operation_contents":
     case "empty_recycle_bin":
     case "empty_quarantine":
       return riwayat.tangani(cmd, args);

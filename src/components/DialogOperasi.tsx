@@ -234,7 +234,7 @@ function KonfirmasiUrung({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
         if (useAksi.getState().tampil === t) void urungkan(b.id);
       }}
       title={`Urungkan ${NAMA_URUNG[b.jenis]}?`}
-      summary={isi ? `${batas}${formatCount(isi.jumlah)} item (${formatBytes(isi.bytes)}), ${formatWaktu(b.time)}, dikembalikan ke tempat asalnya.` : "Menghitung isi operasi ini…"}
+      summary={isi ? `${batas}${formatCount(isi.jumlah)} item (${formatBytes(isi.bytes)}), ${formatWaktu(b.time)}, dikembalikan ke tempat asalnya.` : galat ? undefined : "Menghitung isi operasi ini…"}
       paths={isi?.sampel.map((i) => i.from)}
       total={isi?.jumlah}
       belumSiap={!isi}
@@ -335,7 +335,7 @@ function KosongkanKarantina({ t, b }: { t: TampilOperasi; b: HistoryRow }) {
       }}
       title="Kosongkan karantina?"
       permanent={isi ? { scope: "karantina ini", size: isi.bytes, count: isi.jumlah } : undefined}
-      summary={isi ? undefined : "Menghitung isi karantina…"}
+      summary={isi || galat ? undefined : "Menghitung isi karantina…"}
       paths={isi?.sampel.map((i) => i.from)}
       total={isi?.jumlah}
       belumSiap={!isi}

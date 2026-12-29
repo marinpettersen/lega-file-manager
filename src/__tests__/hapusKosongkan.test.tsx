@@ -176,6 +176,17 @@ describe("Kosongkan karantina menyebut persis yang akan hilang", () => {
     expect(konfirm()).toHaveTextContent("2 GB, 2 item");
   });
 
+  it.each([[/^Kosongkan Karantina/], [/^Urungkan Karantina/]])("r31_r34_isi_yang_gagal_dihitung_disebut_tanpa_masih_menghitung_%s", async (nama) => {
+    tb.riwayat = [terputus()];
+    tb.timpa.operation_contents = () => {
+      throw { kode: "gagal", pesan: "Riwayat tidak terbaca" };
+    };
+    await tampil();
+    await bukaBaris(nama);
+    expect(konfirm()).toHaveTextContent("Riwayat tidak terbaca");
+    expect(konfirm().textContent).not.toContain("Menghitung");
+  });
+
   it("r34_konfirmasi_urungkan_memakai_sumber_yang_sama", async () => {
     tb.riwayat = [terputus()];
     tb.timpa.operation_contents = () => isiOperasi(2);
@@ -203,6 +214,61 @@ async function hapus(p: PermintaanHapus) {
 }
 /** Jawaban hapus yang menampilkan ringkasan (ada yang ditolak). */
 const campuran = (op_id: number) => lapor(["C:\\a"], { op_id, skipped: [{ path: "C:\\b", kode: "terlalu_besar", pesan: "Terlalu besar" }] });
+
+/**
+ * Tekan `key` seperti di peramban pada elemen yang sedang fokus: Enter pada tombol menjadi klik bila tidak dicegah,
+ * Tab yang tidak dicegah memindah fokus ke tombol berikutnya.
+ */
+async function ketik(key: "Enter" | "Tab") {
+  const el = document.activeElement as HTMLElement;
+  let lanjut = true;
+  await act(async () => {
+    lanjut = fireEvent.keyDown(el, { key });
+  });
+  if (lanjut && key === "Enter" && el.tagName === "BUTTON") await klik(el);
+  if (lanjut && key === "Tab") {
+    const semua = within(konfirm()).getAllByRole("button");
+    await act(async () => semua[semua.indexOf(el) + 1].focus());
+  }
+  await act(async () => void fireEvent.keyUp(document.activeElement ?? document.body, { key }));
+  await jeda(40);
+}
+
+describe("Enter di dialog hapus dan pengosongan: fokus awal di Batal (R-U6)", () => {
+  const dialog: [string, string, string, () => Promise<void>][] = [
+    ["r28_ru6_hapus", "Hapus ke Recycle Bin", "delete_items", async () => {
+      await tampil("peta");
+      await act(async () => mintaHapus(permintaan()));
+    }],
+    ["r31a_ru6_kosongkan_recycle_bin", "Kosongkan Recycle Bin", "empty_recycle_bin", async () => {
+      await tampil();
+      await bukaBin();
+    }],
+    ["r31_ru6_kosongkan_karantina", "Kosongkan karantina", "empty_quarantine", async () => {
+      tb.riwayat = [terputus()];
+      await tampil();
+      await bukaBaris(/^Kosongkan Karantina/);
+    }],
+  ];
+
+  it.each(dialog)("%s_enter_tanpa_memindah_fokus_membatalkan_tanpa_mengirim_apa_pun", async (_id, _nama, perintah, buka) => {
+    await buka();
+    await jeda(300); // melewati penjaga Enter tertahan; sebelum itu Enter diabaikan sama sekali
+    expect(document.activeElement).toBe(tombol(/Batal/));
+    await ketik("Enter");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(tb.dipanggil(perintah)).toEqual([]);
+  });
+
+  it.each(dialog)("%s_tab_ke_tombol_merah_lalu_enter_mengonfirmasi", async (_id, nama, perintah, buka) => {
+    await buka();
+    await jeda(300);
+    await ketik("Tab");
+    expect(document.activeElement).toBe(tombol(nama));
+    await ketik("Enter");
+    expect(tb.dipanggil(perintah)).toHaveLength(1);
+  });
+});
 
 describe("temuan tinjauan", () => {
   it("r34_urungkan_dari_toast_lama_tidak_membuang_ringkasan_operasi_yang_lebih_baru", async () => {

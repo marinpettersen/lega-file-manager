@@ -2,6 +2,17 @@
 
 Entri terbaru di atas.
 
+## 2026-12-30 — Uji bersama 2: Duplikat, Rapikan, pratinjau, dan peringatan pindaian usang di Rapikan
+- **Uji di aplikasi rilis oleh pemilik** (folder contoh sintetis), dicocokkan dengan isi disk dan Recycle Bin:
+  - Duplikat: 2 grup, 11 MB; 3 salinan masuk Recycle Bin, satu per grup tetap ada (R-17, R-28).
+  - Rapikan: kata kunci menemukan nama beraksen dan nama mirip, dan file di dalam zip (R-19, R-21); 5 item dipindah ke folder baru lalu diurungkan, semuanya kembali ke tempat asal (R-24, R-34, AC-19).
+  - Pratinjau PDF, PNG, dan WAV tampil di WebView2 (R-36).
+- **Temuan dan perbaikan** (R-27, R-34): sesudah urungkan, item yang kembali belum ada di pindaian lama, jadi pencarian Rapikan tidak menampilkannya dan layarnya tidak mengatakan apa-apa. Rapikan kini menampilkan peringatan dan tombol "Pindai ulang", seperti tiga layar lain.
+- **Bukti gagal:** `r27_r34_pindaian_usang_disebut_dan_bisa_dipindai_ulang` gagal tanpa perubahan di `Rapikan.tsx`.
+- **Verifikasi:** `npm test` 461 lulus, `tsc` bersih; Edge headless 960x600 gelap.
+- **Checklist UI (R-U8):** *unslop*: pola dan token yang sama dengan layar lain. *NN/g:* status sistem terlihat, konsistensi. *Laws of UX:* satu tindakan di sebelah pesannya. *ui-ux-pro-max:* pesan menyebut akibat dan jalan keluarnya.
+- **Dicatat untuk nanti:** folder baru yang dibuat saat memindahkan tertinggal kosong sesudah diurungkan.
+
 ## 2026-12-30 — Uji bersama 1: hapus dan urungkan di aplikasi asli, tombol kembali
 - **Uji di aplikasi rilis oleh pemilik** (folder contoh sintetis di drive internal): dua file, 250 MB dan 120 MB, dihapus ke Recycle Bin lalu diurungkan, satu lewat tombol dan satu lewat Ctrl+Z. Keduanya kembali ke tempat asal dengan ukuran yang sama (R-28, R-34, AC-16).
 - **Tombol kembali di Peta Disk** (R-8, diminta dan disetujui pemilik): Backspace dan breadcrumb tidak cukup terlihat. Tombol panah di kiri breadcrumb naik satu tingkat, selalu ada supaya letaknya tidak bergeser, dan nonaktif di akar pindaian.

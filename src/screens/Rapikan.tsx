@@ -584,6 +584,12 @@ export function Rapikan() {
           label={<LabelSakelar penuh="Periksa isi arsip (zip, tar, 7z)" pendek="Isi arsip" />}
         />
       </div>
+      {scans.filter((s) => s.perlu_pindai_ulang).map((s) => (
+        <div key={s.root} className="flex shrink-0 items-center gap-3 rounded-card border border-line bg-raised px-4 py-2">
+          <p className="min-w-0 flex-1 text-small break-words text-text">Isi {s.root} berubah sejak dipindai, jadi sebagian file bisa tidak muncul di sini.</p>
+          <Button size="sm" onClick={() => useApp.getState().requestScan(s.root)}>Pindai ulang</Button>
+        </div>
+      ))}
       <div className="grid min-h-60 flex-1 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="flex min-h-0 flex-col rounded-card border border-line bg-card">
           {p.hits.length > 0 ? <div className="min-h-0 flex-1"><Daftar p={p} kw={kwHasil} /></div> : null}

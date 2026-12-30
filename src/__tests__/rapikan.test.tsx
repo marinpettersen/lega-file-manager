@@ -7,7 +7,7 @@ import { cariSekarang, pilihanRapikan, setKataKunci, setOpsiRapikan, startRapika
 import { usePindai } from "../lib/scan";
 import { useApp } from "../lib/store";
 import { auditKontras } from "../test/contrast";
-import { arsip, arsipSelesai, hit, jeda, kirim, laporan, MB, pasang, rencana, tb } from "../test/rapikan";
+import { arsip, arsipSelesai, hit, jeda, kirim, laporan, MB, pasang, pindaian, rencana, tb } from "../test/rapikan";
 import { tunda } from "../test/dup";
 import { mockRapikan } from "../dev/rapikan";
 import type { Hit, MovePlan, OpReport } from "../lib/types";
@@ -65,6 +65,17 @@ describe("keadaan", () => {
     await tampil();
     expect(screen.getByText("Belum ada hasil pindaian")).toBeInTheDocument();
     await klik(tombol("Pindai C:"));
+    expect(useApp.getState().scanRequest?.path).toBe("C:\\");
+  });
+
+  it("r27_r34_pindaian_usang_disebut_dan_bisa_dipindai_ulang", async () => {
+    await cari([A]);
+    expect(screen.queryByText(/berubah sejak dipindai/)).toBeNull();
+    // Sesudah urungkan: item yang kembali tidak ada di pindaian lama, jadi layarnya harus mengatakannya.
+    tb.scans = [{ ...pindaian("C:\\"), perlu_pindai_ulang: true }];
+    await act(async () => usePindai.setState({ scans: tb.scans }));
+    expect(screen.getByText("Isi C:\\ berubah sejak dipindai, jadi sebagian file bisa tidak muncul di sini.")).toBeInTheDocument();
+    await klik(tombol("Pindai ulang"));
     expect(useApp.getState().scanRequest?.path).toBe("C:\\");
   });
 

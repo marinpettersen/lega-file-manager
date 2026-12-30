@@ -4,7 +4,7 @@ Aplikasi desktop Windows untuk **melihat ke mana ruang disk habis**, lalu **memb
 
 Lega menggabungkan peta disk, pencari duplikat, dan perapian file berdasarkan kata kunci dalam satu aplikasi. Semua penghapusan lewat Recycle Bin dan bisa diurungkan.
 
-> **Status:** sedang dibangun (v0.1 / MVP). Belum ada rilis.
+> **Status:** semua fitur v0.1 sudah dibangun dan sedang diuji. Belum ada rilis. Hapus dan karantina di drive USB belum diuji dengan perangkat sungguhan.
 
 ![Peta Disk](docs/screenshots/peta-disk.png)
 
@@ -21,22 +21,7 @@ Lega menggabungkan peta disk, pencari duplikat, dan perapian file berdasarkan ka
 
 ![Peta Disk tema gelap](docs/screenshots/peta-disk-gelap.png)
 
-<sub>Gambar di atas adalah desain Figma dengan data contoh, bukan tangkapan layar aplikasi.</sub>
-
-### Tampilan yang sudah dibangun
-
-<table>
-  <tr>
-    <td><img src="docs/screenshots/ui-dialog-kosongkan.png" alt="Dialog konfirmasi sebelum mengosongkan Recycle Bin, tema terang"></td>
-    <td><img src="docs/screenshots/ui-kerangka-gelap.png" alt="Kerangka aplikasi Lega: daftar drive dan menu, tema gelap"></td>
-  </tr>
-  <tr>
-    <td align="center">Konfirmasi sebelum mengosongkan Recycle Bin (tema terang)</td>
-    <td align="center">Daftar drive dan menu (tema gelap)</td>
-  </tr>
-</table>
-
-<sub>Tangkapan layar aplikasi dengan data contoh. Isi setiap layar masih dibangun, dan gambarnya akan diperbarui.</sub>
+<sub>Tangkapan layar aplikasi dengan data contoh.</sub>
 
 ## Fitur v0.1
 
@@ -90,8 +75,8 @@ npm run tauri dev
 Untuk pengujian:
 
 ```powershell
-cargo test -p lega-core   # logika inti
-npm test                  # frontend (Vitest, tersedia mulai tahap UI)
+cargo test --workspace   # logika inti dan shell Tauri
+npm test                 # frontend (Vitest)
 ```
 
 Untuk build rilis:

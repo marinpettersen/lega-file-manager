@@ -2,6 +2,11 @@
 
 Entri terbaru di atas.
 
+## 2026-12-30 — README memakai gambar aplikasi
+- **Apa:** empat gambar README (Peta Disk terang dan gelap, Duplikat, Rapikan) diganti dari desain Figma menjadi tangkapan layar tampilan aplikasi dengan data contoh. Dua gambar lama yang sudah usang dihapus. Status dan perintah test disesuaikan.
+- **Kenapa:** isi layar sudah selesai dibangun, jadi gambar desain tidak lagi mewakili aplikasi.
+- **Verifikasi:** keempat gambar dilihat satu per satu: semua path dan nama sintetis, tidak ada data pemilik. Tidak ada perubahan kode, jadi test tidak dijalankan ulang.
+
 ## 2026-12-30 — Tinjauan akhir seluruh kode: karantina bukan salinan yang disimpan, dan entri riwayat tidak ditutup keliru
 - **Apa dan kenapa** (R-17, R-28, R-31, R-31a, R-32, R-34), dari satu tinjauan atas seluruh cabang:
   - **Kritis: salinan di karantina bisa menjadi "yang disimpan".** Salinan hidup dihapus, lalu karantina dikosongkan, dan tidak ada salinan tersisa. Isi `.lega-karantina` kini tidak ikut dicari sebagai duplikat, ditolak sebagai salinan yang disimpan, dan tidak bisa dipindahkan lewat Rapikan.

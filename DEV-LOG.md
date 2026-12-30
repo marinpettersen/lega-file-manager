@@ -2,6 +2,16 @@
 
 Entri terbaru di atas.
 
+## 2026-12-30 — Uji bersama 4: centang otomatis baru, pindah dan urungkan, pindai ulang di aplikasi rilis
+- **Uji di aplikasi rilis oleh Claude** atas izin pemilik, hanya di folder contoh sintetis, dicocokkan dengan isi disk:
+  - Centang otomatis (R-22): 6 nama dengan kata kunci di awal kata tercentang. Nama mirip, nama yang cocok di tengah kata, dan isi `node_modules` tampil terpisah tanpa centang.
+  - Pindah 5 item ke folder baru, lalu diurungkan dari dialog hasil: ke-20 file kembali ke tempat asal dengan MD5 yang sama (R-24, R-34, AC-19).
+  - Peringatan pindaian usang tampil sesudah pindah dan sesudah urungkan; "Pindai ulang" memperbarui hasil, dan kata kunci tetap terisi (R-27, R-34).
+  - Urungkan penghapusan duplikat dari Riwayat (dengan build sebelumnya): 3 salinan kembali ke tempat asal, isinya sama dengan salinan yang disimpan (R-34).
+- **Dicatat untuk nanti:** "Pindai ulang" dari Rapikan berpindah ke Peta Disk, jadi pengguna harus membuka Rapikan lagi; folder baru tetap tertinggal kosong sesudah pemindahan diurungkan.
+- **Belum diuji di aplikasi asli:** drive USB (penolakan hapus dan karantina), kapasitas Recycle Bin terlampaui, mengosongkan Recycle Bin dan karantina, menutup jendela saat menghapus, "Buka" dan "Buka di Explorer", serta HEIC, Office, dan OneDrive sungguhan.
+- Tidak ada perubahan kode.
+
 ## 2026-12-30 — Uji bersama 3: pindai satu drive penuh, dan centang otomatis Rapikan yang lebih hati-hati
 - **Uji di aplikasi rilis oleh pemilik:** satu drive internal dipindai penuh; jumlahnya sekitar 4 GB di bawah angka terpakai dari Windows dan ditandai "≥" karena ada 2 lokasi yang tidak terbaca (R-U5). Lama pindainya belum dicatat.
 - **Temuan** (R-22): di drive penuh, satu kata kunci pendek cocok di tengah nama file program di dalam `node_modules`, dan 72 item langsung tercentang. Satu klik "Pindahkan" bisa merusak proyek. Tidak ada yang sempat dipindahkan.

@@ -43,8 +43,9 @@ pub fn di_bawah_ketat(k: &[String], akar: &[String]) -> bool {
 /// Terima path dari frontend: absolut berawalan huruf drive (atau UNC), tanpa `.`/`..`, tanpa awalan `\\.\`
 /// atau `\\?\` selain bentuk drive/UNC. Hasilnya path biasa (tanpa `\\?\`), tanpa pemisah di ujung.
 pub fn dari_frontend(teks: &str) -> Result<PathBuf, AppError> {
-    let t = teks.trim();
-    if t.is_empty() {
+    // Tidak dipangkas: Windows membolehkan nama berakhiran spasi Unicode, dan memangkasnya menunjuk item lain.
+    let t = teks;
+    if t.trim().is_empty() {
         return Err(AppError::path_tidak_valid("kosong"));
     }
     if t.contains('\0') {
@@ -91,4 +92,19 @@ pub fn root_drive(teks: &str) -> Option<PathBuf> {
     let b = t.as_bytes();
     let ok = (b.len() == 3 && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')) && b[0].is_ascii_alphabetic();
     ok.then(|| PathBuf::from(format!("{}:\\", (b[0] as char).to_ascii_uppercase())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows membolehkan nama berakhiran spasi Unicode; membuangnya menunjuk item lain (R-28).
+    #[test]
+    fn r28_spasi_unicode_di_ujung_nama_tidak_dibuang() {
+        for c in ['\u{a0}', '\u{3000}'] {
+            let teks = format!("D:\\Foto{c}");
+            assert_ne!(kunci(&dari_frontend(&teks).unwrap()), kunci(Path::new("D:\\Foto")));
+        }
+        assert!(dari_frontend("  ").is_err());
+    }
 }

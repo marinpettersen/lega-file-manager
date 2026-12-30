@@ -2,6 +2,20 @@
 
 Entri terbaru di atas.
 
+## 2026-12-30 — Tinjauan akhir seluruh kode: karantina bukan salinan yang disimpan, dan entri riwayat tidak ditutup keliru
+- **Apa dan kenapa** (R-17, R-28, R-31, R-31a, R-32, R-34), dari satu tinjauan atas seluruh cabang:
+  - **Kritis: salinan di karantina bisa menjadi "yang disimpan".** Salinan hidup dihapus, lalu karantina dikosongkan, dan tidak ada salinan tersisa. Isi `.lega-karantina` kini tidak ikut dicari sebagai duplikat, ditolak sebagai salinan yang disimpan, dan tidak bisa dipindahkan lewat Rapikan.
+  - **Drive dilepas dianggap "item sudah tidak ada".** Urungkan atau kosongkan karantina saat USB dilepas menutup entri selamanya. Kini disebut "Drive tidak terpasang" dan entri tetap terbuka.
+  - **Mengosongkan Recycle Bin satu drive menutup entri yang juga punya item di drive lain.** Kini hanya item drive itu yang ditandai; sisanya masih bisa diurungkan.
+  - **Urungkan pemindahan yang terputus saat menghapus sumber** melaporkan "Tidak pernah dipindahkan" dan menutup entri. Kini disebut ada di asal dan di tujuan, tidak ada yang disentuh, dan entri tetap terbuka. Ini menggantikan catatan 2026-12-14 yang menyebut pemulihan lewat nama bebas: salinan di tujuan tidak bisa dibedakan dari berkas lain yang senama.
+  - **Path dari layar dipangkas**, sehingga nama berakhiran spasi Unicode bisa menunjuk item di sebelahnya. Pemangkasan dibuang.
+- **Bukti gagal:** tujuh test baru ditulis dan gagal sebelum kodenya diubah. Test kedelapan (nama berakhiran spasi biasa atau titik) langsung lulus: sudah terjaga.
+- **Verifikasi:** `cargo test --workspace` 487 lulus (7 diabaikan), clippy `-D warnings` bersih, `npm test` 462 lulus, `tsc` bersih. Putaran perbaikan ini belum ditinjau ulang secara terpisah dan belum dicoba di aplikasi rilis.
+- **Batasan:** kalau huruf drive yang dilepas dipakai USB lain, item tetap dianggap tidak ada, karena riwayat tidak menyimpan identitas volume. Isi karantinanya sendiri tidak terhapus.
+- **Tidak tercakup tinjauan:** pembaca arsip dan pratinjau (`archive.rs`, `preview.rs`), kecepatan dan memori pada sejuta file, drive USB, jaringan, dan OneDrive sungguhan.
+- **Ditunda:** batas kedalaman folder saat pindah antar drive; progres dan pembatalan saat mengurungkan pindah antar drive; waktu pembuatan dan aliran data alternatif tidak ikut tersalin antar drive (perlu disebut di SPEC).
+- **Checklist UI (R-U8):** hanya satu baris teks di detail Riwayat (alasan per item); tanpa komponen atau warna baru.
+
 ## 2026-12-30 — Uji bersama 4: centang otomatis baru, pindah dan urungkan, pindai ulang di aplikasi rilis
 - **Uji di aplikasi rilis oleh Claude** atas izin pemilik, hanya di folder contoh sintetis, dicocokkan dengan isi disk:
   - Centang otomatis (R-22): 6 nama dengan kata kunci di awal kata tercentang. Nama mirip, nama yang cocok di tengah kata, dan isi `node_modules` tampil terpisah tanpa centang.

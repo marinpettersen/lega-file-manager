@@ -964,3 +964,55 @@ fn r23_panjang_nama_folder_dihitung_dalam_satuan_utf16() {
     assert_eq!(rencana("\u{1F4C1}".repeat(128)).as_deref(), Some("Nama folder baru terlalu panjang"));
     assert_eq!(rencana("\u{1F4C1}".repeat(127)), None);
 }
+
+#[test]
+fn r32_item_di_karantina_tidak_bisa_dipindahkan() {
+    let u = Uji::new();
+    let a = u.fx.file(".lega-karantina/20000229-030405/a.txt", 5);
+    let dest = u.fx.dir("tujuan");
+    let r = pindah(vec![target(&a)], &Dest::Existing(dest.clone()), &u.journal(), BIASA).unwrap();
+    assert!(r.done.is_empty());
+    assert!(alasan(&r.skipped, &a).unwrap().to_string().contains("Riwayat"));
+    assert!(a.exists());
+}
+
+/// Huruf drive yang tidak terpasang di mesin ini.
+fn drive_kosong() -> PathBuf {
+    ('D'..='Z').rev().map(|c| PathBuf::from(format!("{c}:\\"))).find(|p| fs::metadata(p).is_err()).expect("huruf drive bebas")
+}
+
+#[test]
+fn r34_urungkan_pindah_saat_drive_dilepas_tetap_bisa_dicoba_lagi() {
+    let u = Uji::new();
+    let j = u.journal();
+    let it = lega_core::OpItem { from: u.fx.p("a.txt"), to: Some(drive_kosong().join("x\\a.txt")), size: 1, ok: true, error: None, dipulihkan: None };
+    let id = j.begin(OpKind::Move { dest: drive_kosong().join("x") }, std::slice::from_ref(&it)).unwrap();
+    j.finish(id, vec![it], OpStatus::Selesai).unwrap();
+    let un = undo(id, &j).unwrap();
+    assert!(un.skipped[0].1.to_string().contains("tidak terpasang"), "{:?}", un.skipped);
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::Selesai);
+}
+
+#[test]
+fn r34_urungkan_pindah_terputus_dengan_sumber_tersisa_tidak_menutup_entri() {
+    let u = Uji::new();
+    let a = u.fx.p("src/album");
+    tulis(&a.join("sisa.txt"), b"s");
+    let to = u.fx.p("tujuan/album");
+    tulis(&to.join("sisa.txt"), b"s");
+    tulis(&to.join("sudah.txt"), b"d");
+    let j = u.journal();
+    let it = lega_core::OpItem { from: a.clone(), to: Some(to.clone()), size: 2, ok: false, error: None, dipulihkan: None };
+    let id = j.begin(OpKind::Move { dest: u.fx.p("tujuan") }, &[it]).unwrap();
+    drop(j);
+    let j = u.journal(); // dibuka ulang sesudah "crash": TidakSelesai
+    let un = undo(id, &j).unwrap();
+    let teks = un.skipped[0].1.to_string();
+    assert!(teks.contains("asal dan di tujuan"), "{teks}");
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::TidakSelesai, "masih bisa dicoba lagi");
+    assert!(a.join("sisa.txt").exists() && to.join("sudah.txt").exists(), "tidak ada yang disentuh");
+    // Sesudah pengguna memindahkan sisa di asal, urungkan berhasil penuh.
+    fs::rename(&a, u.fx.p("src/album lama")).unwrap();
+    undo(id, &j).unwrap();
+    assert!(a.join("sudah.txt").exists());
+}

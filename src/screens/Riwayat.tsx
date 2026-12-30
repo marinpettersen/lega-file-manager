@@ -140,7 +140,7 @@ function Detail({ baris, onClose }: { baris: HistoryRow; onClose: () => void }) 
             <span className="text-text"><TeksPath teks={i.from} /></span>
             <span className="block text-meta text-sec">
               <Num>{ukuran(i.size)}</Num>
-              {i.ok ? null : ` · ${i.error ?? "Tidak dikerjakan"}`}
+              {i.error ? ` · ${i.error}` : i.ok ? null : " · Tidak dikerjakan"}
               {i.dipulihkan ? <> · Dikembalikan ke <TeksPath teks={i.dipulihkan} /></> : null}
             </span>
           </li>

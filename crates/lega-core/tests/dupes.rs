@@ -732,3 +732,26 @@ fn r17_removal_targets_menolak_bila_identitas_file_tidak_terbaca() {
     let g = grup(vec![mk(a), mk(folder)]);
     assert!(matches!(removal_targets(&g, 0), Err(OpError::TidakBerlaku(_))));
 }
+
+#[test]
+fn r17_salinan_di_karantina_tidak_dihitung_dan_tidak_boleh_jadi_yang_disimpan() {
+    let fx = Fixture::new();
+    let data = isi(7, 200 * KIB);
+    let hidup = tulis(&fx, "foto/a.bin", &data);
+    let karantina = tulis(&fx, ".Lega-Karantina/20000229-030405/foto/b.bin", &data);
+    assert!(cari(&pindai(&fx), 1, &ctx_bebas()).is_empty(), "satu salinan hidup bukan duplikat");
+
+    // Penjaga kedua: grup lama (sebelum dikarantina) tidak boleh menyimpan salinan di karantina.
+    let df = |p: &Path| {
+        let t = lega_core::ops::Target::from_path(p).unwrap();
+        DupFile { id: NodeId(0), tree_idx: 0, path: t.path, size: t.size, mtime: t.mtime, created: 1 }
+    };
+    let g = grup(vec![df(&karantina), df(&hidup)]);
+    assert!(matches!(removal_targets(&g, 0), Err(OpError::TidakBerlaku(m)) if m.contains("karantina")));
+
+    // Dua salinan hidup tetap ditemukan, tanpa yang di karantina.
+    tulis(&fx, "foto/c.bin", &data);
+    let g = cari(&pindai(&fx), 1, &ctx_bebas());
+    assert_eq!(g.len(), 1);
+    assert_eq!(nama(&g[0]), ["a.bin", "c.bin"]);
+}

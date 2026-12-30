@@ -759,7 +759,10 @@ pub fn move_items_berhitung(
     let lolos: Vec<Target> = saring(norm, ctx, &mut rep.skipped)
         .into_iter()
         .filter_map(|x| {
-            if sudah_di_tujuan(&x, &dir) {
+            if super::delete::di_karantina(&x.path) {
+                rep.skipped.push((x.path, SkipReason::Gagal("Item karantina dikembalikan lewat Riwayat".into())));
+                None
+            } else if sudah_di_tujuan(&x, &dir) {
                 rep.skipped.push((x.path, SkipReason::Gagal("Sudah berada di folder tujuan".into())));
                 None
             } else if x.path.file_name().is_none() {
@@ -907,6 +910,11 @@ pub(super) fn undo_move(e: &OpEntry, opts: &MoveOpts, rep: &mut OpReport, h: &mu
         };
         match fs::symlink_metadata(&to) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if !super::drive_terpasang(&to) {
+                    h.bisa_diulang += 1;
+                    rep.skipped.push((asal, SkipReason::Gagal(super::ALASAN_DRIVE_LEPAS.into())));
+                    continue;
+                }
                 let alasan = if !it.ok && ada(&asal) { "Tidak pernah dipindahkan" } else { "Item sudah tidak ada di tujuan" };
                 rep.skipped.push((asal, SkipReason::Gagal(alasan.into())));
                 continue;
@@ -918,9 +926,11 @@ pub(super) fn undo_move(e: &OpEntry, opts: &MoveOpts, rep: &mut OpReport, h: &mu
             }
             Ok(_) => {}
         }
-        // Entri terputus: item yang gagal hanya dipulihkan bila asalnya sudah kosong.
+        // Entri terputus dengan dua-duanya ada: bisa jadi terhenti saat menghapus sumber (salinan di tujuan lengkap),
+        // bisa jadi berkas lain yang kebetulan senama. Tidak ditebak; entri tetap terbuka supaya bisa dicoba lagi.
         if !it.ok && ada(&asal) {
-            rep.skipped.push((asal, SkipReason::Gagal("Tidak pernah dipindahkan".into())));
+            h.bisa_diulang += 1;
+            rep.skipped.push((asal, SkipReason::Gagal("Ada di asal dan di tujuan karena pemindahan terputus. Periksa keduanya, pindahkan yang di asal, lalu coba ulang.".into())));
             continue;
         }
         let (Some(dir), Some(name)) = (asal.parent(), asal.file_name()) else {

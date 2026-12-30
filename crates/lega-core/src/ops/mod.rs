@@ -293,6 +293,14 @@ pub(crate) fn drive_root(p: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Drive (atau share) tempat `p` berada terpasang dan bisa dibaca. Dipakai untuk membedakan "item sudah tidak ada"
+/// dari "drive dilepas": yang kedua tidak boleh menutup entri riwayat (R-34).
+pub(crate) fn drive_terpasang(p: &Path) -> bool {
+    drive_root(p).is_none_or(|r| fs::metadata(r).is_ok())
+}
+
+pub(crate) const ALASAN_DRIVE_LEPAS: &str = "Drive tidak terpasang. Pasang lagi, lalu coba ulang.";
+
 /// Komponen `p` di bawah `root` (keduanya dibandingkan lewat `kunci`). `None` bila `p`
 /// bukan turunan ketat `root` atau memuat `.`/`..`.
 pub(crate) fn rel_under(p: &Path, root: &Path) -> Option<PathBuf> {

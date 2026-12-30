@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use rayon::prelude::*;
 use serde::{Serialize, Serializer};
 
+use crate::ops::delete::di_karantina;
 use crate::ops::{OpError, Target, kunci};
 use crate::protect::{ProtectCtx, is_protected};
 use crate::tree::{NodeId, Tree, WAKTU_TIDAK_DIKETAHUI};
@@ -153,7 +154,8 @@ fn batal(ctl: &DupCtl) -> bool {
 }
 
 /// Kandidat (R-13): file biasa, bukan tautan, belum dihapus dari pohon, `size >= min_size`
-/// (dan > 0), bukan area terlindungi (R-12), dan punya setidaknya satu file lain dengan
+/// (dan > 0), bukan area terlindungi (R-12), bukan isi karantina (bisa dikosongkan kapan saja, jadi tidak
+/// boleh menjadi satu-satunya salinan yang tersisa, R-17), dan punya setidaknya satu file lain dengan
 /// ukuran sama. Path yang sama di dua pohon dihitung sekali. Terurut (ukuran, path).
 fn kumpulkan(trees: &[&Tree], min_size: u64, ctx: &ProtectCtx, ctl: &DupCtl) -> Result<Vec<Kand>, Cancelled> {
     let min = min_size.max(1);
@@ -185,7 +187,7 @@ fn kumpulkan(trees: &[&Tree], min_size: u64, ctx: &ProtectCtx, ctl: &DupCtl) -> 
         for (ti, id) in anggota {
             let t = trees[ti];
             let path = t.path_of(id);
-            if is_protected(&path, ctx) || !terlihat.insert(kunci(&path)) {
+            if is_protected(&path, ctx) || di_karantina(&path) || !terlihat.insert(kunci(&path)) {
                 continue;
             }
             let node = t.node(id);
@@ -570,6 +572,9 @@ pub fn removal_targets(g: &DupGroup, keep: usize) -> Result<Vec<Target>, OpError
     // Cek ulang salinan yang disimpan tepat sebelum menghasilkan target: bila sudah hilang,
     // berubah, atau bukan file lagi, menghapus yang lain bisa menghapus semua salinan (R-17).
     let simpan = &g.files[keep];
+    if di_karantina(&simpan.path) {
+        return Err(OpError::TidakBerlaku("Salinan yang disimpan ada di karantina; pindai ulang lalu pilih salinan lain".into()));
+    }
     let utuh = std::fs::symlink_metadata(&simpan.path)
         .is_ok_and(|md| md.is_file() && md.len() == simpan.size && crate::scan::waktu(&md).0 == simpan.mtime);
     if !utuh {

@@ -917,3 +917,61 @@ fn r31_folder_sangat_dalam_disebut_tak_terbaca_dan_tidak_menjatuhkan_aplikasi() 
     let isi = isi(&j, id);
     assert_eq!(isi.tak_terbaca.len(), 1);
 }
+
+/// Huruf drive yang tidak terpasang di mesin ini.
+fn drive_kosong() -> PathBuf {
+    ('D'..='Z').rev().map(|c| PathBuf::from(format!("{c}:\\"))).find(|p| fs::metadata(p).is_err()).expect("huruf drive bebas")
+}
+
+#[test]
+fn r31_r34_karantina_di_drive_yang_dilepas_tidak_dianggap_kosong() {
+    let u = Uji::new();
+    let j = u.journal();
+    let d = drive_kosong();
+    let ts = d.join(".lega-karantina").join(TS);
+    let it = OpItem { from: d.join("data\\a.txt"), to: Some(ts.join("data\\a.txt")), size: 1, ok: true, error: None, dipulihkan: None };
+    let id = j.begin(OpKind::Karantina { root: ts }, std::slice::from_ref(&it)).unwrap();
+    j.finish(id, vec![it], OpStatus::Selesai).unwrap();
+
+    let un = undo(id, &j).unwrap();
+    assert!(un.skipped[0].1.to_string().contains("tidak terpasang"), "{:?}", un.skipped);
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::Selesai, "masih bisa diurungkan sesudah dipasang lagi");
+    let p = periksa_karantina(id, &j, &AtomicBool::new(false));
+    assert!(matches!(&p, Err(OpError::TidakBerlaku(m)) if m.contains("tidak terpasang")), "{:?}", p.err());
+    assert!(empty_quarantine(id, &ctx_bebas(), &j).is_err());
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::Selesai);
+}
+
+#[test]
+fn r31a_kosongkan_satu_drive_tidak_menutup_item_di_drive_lain() {
+    let u = Uji::new();
+    let j = u.journal();
+    let it = |p: &str| OpItem { from: PathBuf::from(p), to: None, size: 1, ok: true, error: None, dipulihkan: None };
+    let items = vec![it("C:\\data\\a.txt"), it("D:\\data\\b.txt")];
+    let id = j.begin(OpKind::Recycle, &items).unwrap();
+    j.finish(id, items, OpStatus::Selesai).unwrap();
+
+    mark_recycle_emptied(Path::new("C:\\"), &j).unwrap();
+    let e = j.get(id).unwrap().unwrap();
+    assert_eq!(e.status, OpStatus::Selesai, "item D: masih ada di Recycle Bin-nya");
+    assert_eq!(e.items[0].error.as_deref(), Some("Recycle Bin sudah dikosongkan"));
+    assert_eq!(e.items[1].error, None);
+    let isi = lega_core::ops::delete::isi_operasi(id, &j, &AtomicBool::new(false)).unwrap().unwrap();
+    assert_eq!(isi.jumlah, 1, "dialog urungkan hanya menyebut yang masih ada");
+
+    mark_recycle_emptied(Path::new("D:\\"), &j).unwrap();
+    assert_eq!(j.get(id).unwrap().unwrap().status, OpStatus::TidakBisaDiurungkan { alasan: "Recycle Bin sudah dikosongkan".into() });
+}
+
+#[test]
+fn r28_nama_berakhiran_spasi_atau_titik_ditolak_karena_windows_membuka_item_lain() {
+    let u = Uji::new();
+    let a = u.fx.file("Foto", 5);
+    let mut t = target(&a);
+    for akhir in [" ", "."] {
+        t.path = PathBuf::from(format!("{}{akhir}", a.display()));
+        let r = quarantine_in(vec![t.clone()], &ctx_bebas(), &u.journal(), SEKARANG, u.fx.path()).unwrap();
+        assert!(r.done.is_empty(), "{akhir:?}");
+        assert!(a.exists(), "{akhir:?}: item lain tidak boleh tersentuh");
+    }
+}

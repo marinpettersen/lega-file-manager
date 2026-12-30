@@ -53,7 +53,7 @@ pub fn margin_kapasitas(total: u64) -> u64 {
 }
 
 /// Apakah salah satu komponen path bernama `.lega-karantina`?
-fn di_karantina(p: &Path) -> bool {
+pub(crate) fn di_karantina(p: &Path) -> bool {
     p.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().to_lowercase() == NAMA_KARANTINA))
 }
 
@@ -505,10 +505,14 @@ pub(super) fn cek_status(e: &OpEntry, tindakan: &str) -> Result<(), OpError> {
 
 /// Indeks item yang mungkin masih perlu ditangani: yang `ok`, atau semua item bila
 /// operasinya terputus (`TidakSelesai`: tidak ada progres per item, jangan menebak); yang
-/// sudah dipulihkan urungkan sebelumnya tidak termasuk.
+/// sudah dipulihkan urungkan sebelumnya, atau yang Recycle Bin drive-nya sudah dikosongkan
+/// ([`mark_recycle_emptied`]), tidak termasuk.
 pub(super) fn idx_relevan(e: &OpEntry) -> Vec<usize> {
     let semua = e.status == OpStatus::TidakSelesai;
-    (0..e.items.len()).filter(|&i| (semua || e.items[i].ok) && e.items[i].dipulihkan.is_none()).collect()
+    (0..e.items.len()).filter(|&i| {
+        let it = &e.items[i];
+        (semua || it.ok) && it.dipulihkan.is_none() && it.error.as_deref() != Some(ALASAN_BIN_KOSONG)
+    }).collect()
 }
 
 /// Yang disebut dialog konfirmasi "Kosongkan Recycle Bin" (R-31a). `None` pada `bytes`/`items` = dialog menyebutnya
@@ -778,7 +782,14 @@ pub fn periksa_karantina(op_id: u64, j: &Journal, batal: &AtomicBool) -> Result<
         return Err(OpError::TidakBerlaku("Entri ini bukan karantina".into()));
     }
     cek_status(&e, "dikosongkan")?;
+    cek_drive_karantina(&e)?;
     Ok(periksa_entri(&e, j, batal))
+}
+
+/// Drive yang dilepas membuat isi karantina tampak hilang; mengosongkannya akan menutup entri padahal isinya masih ada.
+fn cek_drive_karantina(e: &OpEntry) -> Result<(), OpError> {
+    let lepas = idx_relevan(e).iter().any(|&i| e.items[i].to.as_deref().is_some_and(|to| !super::drive_terpasang(to)));
+    if lepas { Err(OpError::TidakBerlaku(super::ALASAN_DRIVE_LEPAS.into())) } else { Ok(()) }
 }
 
 /// Menolak mengosongkan karantina bila isinya tidak lagi sama dengan yang disebut dialog (R-31).
@@ -952,6 +963,12 @@ pub fn kosongkan_terperiksa(p: &PeriksaKarantina, ctx: &ProtectCtx, j: &Journal)
             gagal.push((to.clone(), "Muncul sesudah diperiksa; dibiarkan".into()));
         }
     }
+    // Drive dilepas di tengah jalan: item yang "tidak ada" belum tentu terhapus.
+    if bytes == 0 {
+        cek_drive_karantina(&e)?;
+    } else if cek_drive_karantina(&e).is_err() {
+        gagal.push((p.pohon.first().and_then(|(i, _)| e.items[*i].to.clone()).unwrap_or_default(), super::ALASAN_DRIVE_LEPAS.into()));
+    }
     if !gagal.is_empty() {
         return Err(OpError::SebagianGagal { bytes, gagal });
     }
@@ -961,8 +978,9 @@ pub fn kosongkan_terperiksa(p: &PeriksaKarantina, ctx: &ProtectCtx, j: &Journal)
 }
 
 /// Tandai entri Recycle yang masih bisa diurungkan dan punya item di drive `drive` sebagai
-/// `TidakBisaDiurungkan { "Recycle Bin sudah dikosongkan" }` (R-31a). Mengembalikan jumlah
-/// entri yang ditandai.
+/// `TidakBisaDiurungkan { "Recycle Bin sudah dikosongkan" }` (R-31a). Entri yang juga punya item di drive lain tetap
+/// terbuka: hanya item drive ini yang ditandai (`OpItem.error`), sisanya masih bisa diurungkan (R-34). Mengembalikan
+/// jumlah entri yang ditandai.
 pub fn mark_recycle_emptied(drive: &Path, j: &Journal) -> io::Result<usize> {
     let key = drive_key(drive).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bukan root drive"))?;
     let mut n = 0;
@@ -970,10 +988,21 @@ pub fn mark_recycle_emptied(drive: &Path, j: &Journal) -> io::Result<usize> {
         if e.kind != OpKind::Recycle || cek_status(&e, "").is_err() {
             continue;
         }
-        if idx_relevan(&e).iter().any(|&i| drive_key(&e.items[i].from).as_deref() == Some(key.as_str())) {
-            j.set_status(e.id, OpStatus::TidakBisaDiurungkan { alasan: ALASAN_BIN_KOSONG.into() })?;
-            n += 1;
+        let relevan = idx_relevan(&e);
+        let kena: Vec<usize> = relevan.iter().copied().filter(|&i| drive_key(&e.items[i].from).as_deref() == Some(key.as_str())).collect();
+        if kena.is_empty() {
+            continue;
         }
+        if kena.len() == relevan.len() {
+            j.set_status(e.id, OpStatus::TidakBisaDiurungkan { alasan: ALASAN_BIN_KOSONG.into() })?;
+        } else {
+            let mut items = e.items.clone();
+            for i in kena {
+                items[i].error = Some(ALASAN_BIN_KOSONG.into());
+            }
+            j.finish(e.id, items, e.status.clone())?;
+        }
+        n += 1;
     }
     Ok(n)
 }
@@ -1056,6 +1085,11 @@ fn undo_karantina(e: &OpEntry, nama: &str, rep: &mut OpReport, h: &mut Hitung) {
         };
         match fs::symlink_metadata(&to) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if !super::drive_terpasang(&to) {
+                    h.bisa_diulang += 1;
+                    rep.skipped.push((asal, SkipReason::Gagal(super::ALASAN_DRIVE_LEPAS.into())));
+                    continue;
+                }
                 // Item rencana entri terputus yang tidak sempat dipindah: masih di tempat asal.
                 let alasan = if !it.ok && ada(&asal) { "Tidak pernah dipindahkan ke karantina" } else { ALASAN_KARANTINA_KOSONG };
                 rep.skipped.push((asal, SkipReason::Gagal(alasan.into())));
@@ -1069,6 +1103,7 @@ fn undo_karantina(e: &OpEntry, nama: &str, rep: &mut OpReport, h: &mut Hitung) {
             Ok(_) => {}
         }
         if !matches!(reparse_di_leluhur(&to), Ok(false)) {
+            h.bisa_diulang += 1; // isinya masih ada; entri tidak boleh ditutup sebagai "sudah dikosongkan"
             rep.skipped.push((asal, SkipReason::Gagal("Ada tautan di jalur karantina, tidak dipulihkan".into())));
             continue;
         }
@@ -1105,11 +1140,17 @@ fn undo_recycle(e: &OpEntry, rep: &mut OpReport, h: &mut Hitung) -> Result<(), O
         let id = it.to.as_ref().map(|p| p.as_os_str());
         let pos = match cocokkan_bin(id, &kunci_asli(&asal), e.time, &entries, &dipakai) {
             Cocok::Ada(p) => p,
+            Cocok::TidakAda if !super::drive_terpasang(&asal) => {
+                h.bisa_diulang += 1;
+                rep.skipped.push((asal, SkipReason::Gagal(super::ALASAN_DRIVE_LEPAS.into())));
+                continue;
+            }
             Cocok::TidakAda => {
                 rep.skipped.push((asal, SkipReason::Gagal(ALASAN_BIN_KOSONG.into())));
                 continue;
             }
             Cocok::Ambigu => {
+                h.bisa_diulang += 1;
                 rep.skipped.push((asal, SkipReason::Gagal("Tidak bisa dipastikan item mana di Recycle Bin".into())));
                 continue;
             }

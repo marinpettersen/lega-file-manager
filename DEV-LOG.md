@@ -2,6 +2,15 @@
 
 Entri terbaru di atas.
 
+## 2026-12-30 — Uji bersama 5: perbaikan tinjauan akhir di aplikasi rilis
+- **Apa:** build rilis dari `e2dab7c` dicoba di folder contoh sintetis (R-17, R-22, R-27, R-34).
+- **Hasil:**
+  - File 250 MB yang kembarannya ada di `.lega-karantina` tiruan tidak muncul di Duplikat; dua grup yang memang duplikat tetap muncul.
+  - Di Rapikan, file di karantina tampil di "Tengah kata atau folder program" dan tidak dicentang otomatis.
+  - Pindah satu file lalu Urungkan: kembali ke tempat asal, checksum semua file contoh sama dengan sebelum uji.
+- **Tidak dicoba di aplikasi:** penolakan memindahkan item karantina (kotak centang tidak terjangkau kendali latar belakang), drive dilepas, Recycle Bin beda drive, dan pemindahan terputus. Keempatnya dan nama berspasi Unicode hanya terbukti lewat test otomatis.
+- **Kecil, ditunda:** sesudah Urungkan dari dialog, pemberitahuan lama "1 item dipindahkan" beserta tombol Urungkan masih terlihat selama dialog hasil terbuka.
+
 ## 2026-12-30 — README memakai gambar aplikasi
 - **Apa:** empat gambar README (Peta Disk terang dan gelap, Duplikat, Rapikan) diganti dari desain Figma menjadi tangkapan layar tampilan aplikasi dengan data contoh. Dua gambar lama yang sudah usang dihapus. Status dan perintah test disesuaikan.
 - **Kenapa:** isi layar sudah selesai dibangun, jadi gambar desain tidak lagi mewakili aplikasi.

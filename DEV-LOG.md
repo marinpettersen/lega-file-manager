@@ -2,6 +2,13 @@
 
 Entri terbaru di atas.
 
+## 2026-12-30 — Uji bersama 1: hapus dan urungkan di aplikasi asli, tombol kembali
+- **Uji di aplikasi rilis oleh pemilik** (folder contoh sintetis di drive internal): dua file, 250 MB dan 120 MB, dihapus ke Recycle Bin lalu diurungkan, satu lewat tombol dan satu lewat Ctrl+Z. Keduanya kembali ke tempat asal dengan ukuran yang sama (R-28, R-34, AC-16).
+- **Tombol kembali di Peta Disk** (R-8, diminta dan disetujui pemilik): Backspace dan breadcrumb tidak cukup terlihat. Tombol panah di kiri breadcrumb naik satu tingkat, selalu ada supaya letaknya tidak bergeser, dan nonaktif di akar pindaian.
+- **Bukti gagal:** `r8_tombol_kembali_naik_satu_tingkat_dan_nonaktif_di_akar` ditulis dan gagal sebelum tombolnya ada.
+- **Verifikasi:** `npm test` 460 lulus, `tsc` bersih; Edge headless 1200x800 dan 960x600, terang dan gelap.
+- **Checklist UI (R-U8):** *unslop*: ikon Lucide 16 px, warna netral, jarak 8 px. *ui-ux-pro-max* (dibaca manual): ikon tanpa teks punya label dan keterangan, perilaku kembali bisa ditebak; 32 px karena aplikasi desktop dengan mouse. *NN/g:* pengenalan alih-alih mengingat, kebebasan pengguna. *Laws of UX:* Jakob (letak seperti Explorer), Fitts.
+
 ## 2026-12-29 — Tugas 19: karantina berisi folder read-only dan folder sangat dalam
 - **Apa dan kenapa** (R-31, AC-17), dari tinjauan ulang kedua:
   - Folder read-only (Windows menandai begitu folder dengan ikon sendiri) tidak bisa dihapus dari karantina: isinya hilang, tetapi Lega melaporkan gagal dan entri Riwayat tetap menawarkan "Urungkan". Atributnya kini dibuka dulu, hanya pada folder nyata, dan dikembalikan bila foldernya tidak jadi terhapus.

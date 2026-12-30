@@ -156,6 +156,26 @@ describe("Peta Disk", () => {
     expect(dipanggil("view_children").length).toBe(sebelum);
   });
 
+  it("r8_tombol_kembali_naik_satu_tingkat_dan_nonaktif_di_akar", async () => {
+    await buka();
+    const kembali = () => screen.getByRole("button", { name: "Kembali satu tingkat" });
+    expect(kembali()).toBeDisabled();
+    fireEvent.click(petak(/^Proyek Aurora,/));
+    await waitFor(() => expect(petak(/^Sketsa,/)).toBeInTheDocument());
+    fireEvent.click(petak(/^Sketsa,/));
+    await waitFor(() => expect(petak(/^satu\.bin,/)).toBeInTheDocument());
+    expect(kembali()).toBeEnabled();
+    expect(kembali()).toHaveAttribute("title", "Kembali ke Proyek Aurora (Backspace)");
+
+    fireEvent.click(kembali());
+    // Satu tingkat, bukan langsung ke akar; folder asal terpilih dan difokus.
+    await waitFor(() => expect(petak(/^Sketsa,/)).toHaveAttribute("aria-pressed", "true"));
+    await waitFor(() => expect(document.activeElement).toBe(petak(/^Sketsa,/)));
+    fireEvent.click(kembali());
+    await waitFor(() => expect(petak(/^Proyek Aurora,/)).toHaveAttribute("aria-pressed", "true"));
+    expect(kembali()).toBeDisabled();
+  });
+
   it("r8_petak_dan_baris_terpilih_bergaris_tepi_tebal", async () => {
     await buka();
     fireEvent.click(baris("Proyek Aurora"));

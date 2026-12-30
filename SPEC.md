@@ -123,7 +123,7 @@ lega/
 
 ### Peta Disk
 - **R-7** Treemap memakai algoritma squarified. Isinya anak langsung dari folder yang sedang dibuka. Anak yang ukurannya di bawah 0,5% dari folder digabung jadi petak "Lainnya".
-- **R-8** Klik petak folder untuk masuk ke folder itu. Breadcrumb dipakai untuk naik, dan tombol Backspace naik satu level. Petak atau baris yang dipilih ditandai dengan garis tepi tebal.
+- **R-8** Klik petak folder untuk masuk ke folder itu. Breadcrumb, tombol kembali di sebelah kirinya, dan tombol Backspace dipakai untuk naik; tombol kembali dan Backspace naik satu tingkat. Petak atau baris yang dipilih ditandai dengan garis tepi tebal.
 - **R-9** Warna petak mengikuti **kategori dominan menurut byte** di dalamnya. Kategorinya: Aplikasi & cache, Dokumen, Media, Arsip & unduhan, Kode & toolchain, Lainnya. Pemetaan ekstensi ke kategori ada di satu tabel di `lega-core`.
 - **R-10** Tabel di bawah treemap berisi nama, ukuran, porsi (bilah + %), jumlah file, dan waktu diubah. Bisa diurutkan per kolom, defaultnya dari ukuran terbesar.
 

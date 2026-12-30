@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronRight, File, Folder, FolderOpen, HardDrive, Link2, Play } from "lucide-react";
+import { ArrowLeft, ChevronRight, File, Folder, FolderOpen, HardDrive, Link2, Play } from "lucide-react";
 import { create } from "zustand";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
@@ -629,6 +629,16 @@ function Isi({ data }: { data: ChildrenView }) {
       ) : null}
       {hilang ? <p role="status" className="shrink-0 rounded-card border border-line bg-raised px-4 py-2 text-small text-text">Drive {hilang} tidak terhubung. Angka di bawah berasal dari pindaian sebelumnya.</p> : null}
       <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+        <button
+          type="button"
+          aria-label="Kembali satu tingkat"
+          title={induk === null ? undefined : `Kembali ke ${data.crumbs[data.crumbs.length - 2][1]} (Backspace)`}
+          disabled={induk === null}
+          onClick={naik}
+          className="-mr-2 grid size-8 shrink-0 place-items-center rounded-control border border-line bg-card text-text transition-colors hover:bg-raised disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-card"
+        >
+          <ArrowLeft aria-hidden="true" size={16} />
+        </button>
         <nav aria-label="Lokasi folder" className="flex min-w-60 flex-1 items-center gap-1">
           {remah.map((r, i) =>
             r === null ? (

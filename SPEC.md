@@ -168,7 +168,11 @@ lega/
   - arsip yang sedang dipakai aplikasi lain atau tidak boleh diakses tetap tampil dengan keterangan "Tidak bisa dibuka", bukan "Rusak".
 
   Pemeriksaan berjalan di latar dengan progres dan bisa dibatalkan.
-- **R-22** Status awal "Relevan": kelompok 1 dicentang, kelompok 2 dan 3 tidak dicentang. Pengguna menandai Relevan atau Bukan lewat checkbox atau tombol di panel pratinjau.
+- **R-22** Status awal "Relevan": item kelompok 1 dicentang hanya kalau memenuhi dua syarat berikut. Kelompok 2 dan 3 tidak dicentang.
+  1. Kata kuncinya ada di **awal kata** pada nama. Awal kata adalah awal nama, sesudah pemisah, pergantian huruf dan angka, atau batas camelCase. Contoh untuk `zeta`: `zeta_notulen` dan `ProyekZeta` dicentang, `normalizeTailwind` tidak. Aksara tanpa huruf besar-kecil selalu dianggap awal kata.
+  2. Item itu **bukan folder program dan tidak berada di dalamnya**. Folder program adalah folder yang namanya diawali titik (misalnya `.git`, `.venv`), `node_modules`, `bower_components`, `site-packages`, `dist-packages`, `__pycache__`, `venv`, `AppData`, `ProgramData`, `Program Files`, `Program Files (x86)`, dan `$Recycle.Bin`. Yang diperiksa hanya folder di bawah akar pindaian, karena akar itu dipilih sendiri oleh pengguna.
+
+  Item kelompok 1 yang tidak memenuhi syarat tetap ditampilkan di bawahnya dengan judul sendiri. Pengguna menandai Relevan atau Bukan lewat checkbox atau tombol di panel pratinjau.
 - **R-23** Hanya item yang dicentang Relevan yang dipindahkan, dan tujuannya bisa salah satu dari:
   - **folder yang sudah ada** di drive mana saja, dipilih lewat dialog folder Windows atau daftar "Terakhir dipakai" (maksimal 5);
   - **folder baru**: nama yang diisi pengguna di dalam folder induk pilihan, di drive mana saja.

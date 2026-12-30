@@ -20,7 +20,7 @@ export const JEDA_KETIK_MS = 200;
 export const MAKS_HASIL = 20_000;
 const PER_HALAMAN = 2000;
 
-export type Grup = "nama" | "mirip" | "arsip" | "belum" | "tertutup";
+export type Grup = "nama" | "lain" | "mirip" | "arsip" | "belum" | "tertutup";
 export type Baris =
   | { jenis: "judul"; kunci: string; grup: Grup; hits: Hit[] }
   | { jenis: "item"; kunci: string; grup: Grup; hit: Hit };
@@ -324,13 +324,13 @@ saatUrungkan((opId) => {
 function susunBaris(nama: Hit[], arsipHits: Hit[]): { baris: Baris[]; hits: Hit[] } {
   const isi = new Map<string, Hit>();
   for (const h of arsipHits) isi.set(h.path, h);
-  const grup: Record<Grup, Hit[]> = { nama: [], mirip: [], arsip: [], belum: [], tertutup: [] };
+  const grup: Record<Grup, Hit[]> = { nama: [], lain: [], mirip: [], arsip: [], belum: [], tertutup: [] };
   const ada = new Set<string>();
   for (const h of nama) {
     if (ada.has(h.path)) continue;
     ada.add(h.path);
     const a = isi.get(h.path);
-    grup[h.group === "mirip" ? "mirip" : "nama"].push(a ? { ...h, archive_hits: a.archive_hits, archive_note: a.archive_note } : h);
+    grup[h.group === "mirip" ? "mirip" : h.relevant ? "nama" : "lain"].push(a ? { ...h, archive_hits: a.archive_hits, archive_note: a.archive_note } : h);
   }
   for (const h of arsipHits) {
     if (ada.has(h.path)) continue;
@@ -350,8 +350,8 @@ function susunBaris(nama: Hit[], arsipHits: Hit[]): { baris: Baris[]; hits: Hit[
   return { baris, hits };
 }
 
-/** Relevan menurut pengguna, atau centang awal kelompoknya (R-22). Area terlindungi tidak pernah (R-12). */
-export const relevan = (h: Hit, pilihan: ReadonlyMap<string, boolean>): boolean => !h.protected && (pilihan.get(h.path) ?? h.group === "nama");
+/** Relevan menurut pengguna, atau centang awal dari backend (R-22). Area terlindungi tidak pernah (R-12). */
+export const relevan = (h: Hit, pilihan: ReadonlyMap<string, boolean>): boolean => !h.protected && (pilihan.get(h.path) ?? h.relevant);
 
 function ringkas({ baris, hits }: { baris: Baris[]; hits: Hit[] }, pilihan: ReadonlyMap<string, boolean>): Pilihan {
   const folder = new Set<string>();

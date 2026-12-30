@@ -166,10 +166,72 @@ fn r22_status_awal_relevan() {
         assert_eq!(h.relevant, h.group == MatchGroup::Nama, "{:?}", h.path);
     }
     assert!(hits.iter().any(|h| h.group == MatchGroup::Mirip && !h.relevant));
-    // Arsip (Tugas 12) juga tidak relevan di awal: dijaga lewat konstruktor kelompok.
-    assert!(!lega_core::search::relevan_awal(MatchGroup::Arsip));
-    assert!(lega_core::search::relevan_awal(MatchGroup::Nama));
-    assert!(!lega_core::search::relevan_awal(MatchGroup::Mirip));
+}
+
+/// Satu file bernama `nama` di `C:\zz`; `true` bila kelompok 1 dan dicentang di awal.
+fn dicentang(nama: &str, kw: &str) -> bool {
+    let t = Tree::from_nodes(PathBuf::from("C:\\zz"), vec![node("C:\\zz", None, true, 0), node(nama, Some(0), false, 1)], vec![]);
+    let hits = search_names(&[&t], kw, &opts());
+    assert_eq!(hits.len(), 1, "{nama} / {kw}");
+    assert_eq!(hits[0].group, MatchGroup::Nama, "{nama} / {kw}");
+    hits[0].relevant
+}
+
+#[test]
+fn r22_hanya_kata_kunci_di_awal_kata_yang_dicentang() {
+    for (nama, kw) in [
+        ("zeta_notulen.docx", "zeta"),
+        ("rapat ZETA.docx", "zeta"),
+        ("ProyekZeta.txt", "zeta"),
+        ("HTMLZeta.txt", "zeta"),
+        ("2024zeta.txt", "zeta"),
+        ("laporan2024.xlsx", "2024"),
+        ("rapat Zéta.txt", "zeta"),
+        ("normalizeTailwind zeta.js", "zeta"), // kemunculan kedua di awal kata
+        ("notulen rapat zeta.txt", "rapat zeta"),
+        ("会議資料.pdf", "資料"),
+        ("laporan.pdf", ".pdf"),
+        ("laporan.pdf", "laporan.pdf"),
+    ] {
+        assert!(dicentang(nama, kw), "{nama} / {kw}");
+    }
+    for (nama, kw) in [
+        ("normalizeTailwindDirectives.js", "zeta"),
+        ("rapatzeta.docx", "zeta"),
+        ("laporan2024.xlsx", "24"),
+        ("anggaran.xlsx", "garan.xlsx"),
+    ] {
+        assert!(!dicentang(nama, kw), "{nama} / {kw}");
+    }
+}
+
+#[test]
+fn r22_isi_folder_program_tidak_dicentang_dan_tampil_sesudah_yang_dicentang() {
+    let mut nodes = vec![node("C:\\zz\\node_modules", None, true, 0)]; // akar pilihan pengguna tidak dinilai
+    let program = [
+        "node_modules", "Node_Modules", "bower_components", "site-packages", "dist-packages", "__pycache__", "venv", ".git", ".venv",
+        "AppData", "ProgramData", "Program Files", "Program Files (x86)", "$Recycle.Bin",
+    ];
+    for p in program {
+        let induk = nodes.len() as u32;
+        nodes.push(node(p, Some(0), true, 0));
+        nodes.push(node("paket", Some(induk), true, 0));
+        nodes.push(node("zeta.js", Some(induk + 1), false, 1));
+    }
+    let biasa = nodes.len() as u32;
+    nodes.push(node("ventilasi", Some(0), true, 0));
+    nodes.push(node("zeta.txt", Some(biasa), false, 1));
+    nodes.push(node("zeta .venv.txt", Some(0), false, 1)); // file, bukan folder program
+    let t = Tree::from_nodes(PathBuf::from("C:\\zz\\node_modules"), nodes, vec![]);
+    let hits = search_names(&[&t], "zeta", &opts());
+    assert_eq!(hits.len(), program.len() + 2);
+    assert!(hits.iter().all(|h| h.group == MatchGroup::Nama));
+    assert_eq!(nama_hit(&hits[..2]), ["zeta.txt", "zeta .venv.txt"]);
+    assert!(hits[..2].iter().all(|h| h.relevant));
+    assert!(hits[2..].iter().all(|h| !h.relevant), "{:?}", hits[2..].iter().filter(|h| h.relevant).collect::<Vec<_>>());
+    // Folder programnya sendiri juga tidak dicentang.
+    let hits = search_names(&[&t], "node", &opts());
+    assert!(!hits.is_empty() && hits.iter().all(|h| !h.relevant));
 }
 
 #[test]

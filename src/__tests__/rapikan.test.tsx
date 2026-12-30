@@ -179,6 +179,25 @@ describe("kelompok dan relevansi", () => {
     expect(kotak(Z.path)).not.toBeChecked();
   });
 
+  it("r22_nama_yang_tidak_dicentang_backend_tampil_terpisah_dan_tidak_ikut_dipindahkan", async () => {
+    const N = hit("C:\\Contoh\\node_modules\\zeta.js", { relevant: false });
+    await cari([A, B, N, M]);
+    expect(terpilih()).toEqual([A.path, B.path]);
+    expect(kotak(N.path)).not.toBeChecked();
+    const teks = daftar().textContent!;
+    const judul = "Tengah kata atau folder program";
+    expect(teks.indexOf("Nama mengandung “zeta”")).toBeLessThan(teks.indexOf(judul));
+    expect(teks.indexOf(judul)).toBeLessThan(teks.indexOf("Nama mirip"));
+    expect(bilah().textContent).toContain("2 item relevan");
+    // Mencentang kelompok utama tidak menyentuhnya; pengguna tetap bisa memilihnya sendiri.
+    const semua = screen.getByRole("checkbox", { name: "Tandai semua: Nama mengandung “zeta”" });
+    await klik(semua);
+    await klik(semua);
+    expect(terpilih()).toEqual([A.path, B.path]);
+    await klik(kotak(N.path));
+    expect(terpilih()).toEqual([A.path, B.path, N.path]);
+  });
+
   it("r22_judul_kelompok_menandai_dan_mengosongkan_semuanya", async () => {
     await cari([A, B, M]);
     const semua = () => screen.getByRole("checkbox", { name: "Tandai semua: Nama mengandung “zeta”" });
@@ -726,7 +745,7 @@ describe("putaran perbaikan 1", () => {
     await ketik("zeta");
     await act(async () => useRapikan.getState().tandai([c1.path], false));
     await klik(pindahkan());
-    expect(dialog().textContent).toContain("2 hasil ikut di dalam folder yang dipindahkan, termasuk 1 yang ditandai Bukan");
+    expect(dialog().textContent).toContain("2 hasil ikut di dalam folder yang dipindahkan, termasuk 1 yang tidak dicentang");
   });
 
   it.each([

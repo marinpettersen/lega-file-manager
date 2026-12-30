@@ -71,9 +71,72 @@ pub struct Hit {
     pub relevant: bool,
 }
 
-/// Status awal Relevan menurut kelompok (R-22): hanya kelompok 1.
-pub fn relevan_awal(g: MatchGroup) -> bool {
-    g == MatchGroup::Nama
+/// Folder berisi file milik program atau proyek (R-22), selain yang namanya diawali titik.
+const FOLDER_PROGRAM: [&str; 11] = [
+    "node_modules",
+    "bower_components",
+    "site-packages",
+    "dist-packages",
+    "__pycache__",
+    "venv",
+    "AppData",
+    "ProgramData",
+    "Program Files",
+    "Program Files (x86)",
+    "$Recycle.Bin",
+];
+
+fn folder_program(name: &str) -> bool {
+    name.starts_with('.') || FOLDER_PROGRAM.iter().any(|f| f.eq_ignore_ascii_case(name))
+}
+
+/// Posisi `c` adalah awal kata (R-22). Huruf tanpa besar-kecil (mis. kanji) selalu dianggap awal kata.
+fn awal_kata(prev: Option<char>, c: char, next: Option<char>) -> bool {
+    let Some(p) = prev else { return true };
+    if !p.is_alphanumeric() || !c.is_alphanumeric() {
+        return true;
+    }
+    if p.is_numeric() || c.is_numeric() {
+        return p.is_numeric() != c.is_numeric();
+    }
+    if !p.is_lowercase() && !p.is_uppercase() {
+        return true;
+    }
+    c.is_uppercase() && (p.is_lowercase() || next.is_some_and(char::is_lowercase))
+}
+
+/// Kata kunci muncul di awal kata pada `teks`. `buf` = buffer kerja.
+fn cocok_di_awal_kata(teks: &str, kw: &Kw, buf: &mut String) -> bool {
+    fold_into(teks, buf, false);
+    let mut prev = None;
+    for (i, c) in buf.char_indices() {
+        let sisa = &buf[i..];
+        if awal_kata(prev, c, sisa.chars().nth(1)) {
+            let mut huruf = sisa.chars().flat_map(char::to_lowercase);
+            if kw.norm.chars().all(|k| huruf.next() == Some(k)) {
+                return true;
+            }
+        }
+        prev = Some(c);
+    }
+    false
+}
+
+/// Status awal Relevan (R-22) untuk hasil kelompok `Nama`: kata kunci di awal kata, dan item bukan folder program atau
+/// isinya. Akar pindaian tidak dinilai karena dipilih sendiri oleh pengguna.
+fn relevan_awal(t: &Tree, id: NodeId, kw: &Kw, buf: &mut String) -> bool {
+    let n = t.node(id);
+    if !cocok_di_awal_kata(dasar(&n.name, n.is_dir), kw, buf) && !(kw.titik && cocok_di_awal_kata(&n.name, kw, buf)) {
+        return false;
+    }
+    let mut kini = n;
+    while let Some(p) = kini.parent {
+        if kini.is_dir && folder_program(&kini.name) {
+            return false;
+        }
+        kini = t.node(p);
+    }
+    true
 }
 
 const AMBANG_MIRIP: f64 = 0.85;
@@ -323,6 +386,7 @@ struct Calon {
     dalam: u32,
     group: MatchGroup,
     score: f32,
+    relevan: bool,
 }
 
 /// Hasil pencarian yang sudah terurut. Path baru disusun saat sebuah halaman diminta.
@@ -361,7 +425,7 @@ impl HasilCari {
                     score: c.score,
                     archive_hits: 0,
                     archive_note: None,
-                    relevant: relevan_awal(c.group),
+                    relevant: c.relevan,
                 }
             })
             .collect()
@@ -394,8 +458,8 @@ fn banding_path(trees: &[&Tree], a: &Calon, b: &Calon) -> Ordering {
 }
 
 /// Cari nama file/folder yang cocok di semua pohon (R-19, R-20). Akar, node terhapus, dan
-/// tautan dilewati. Folder yang cocok tidak diperluas ke isinya. Urutan: kelompok, skor
-/// menurun, path. `None` bila `batal` diset sebelum selesai (pencarian yang lebih baru).
+/// tautan dilewati. Folder yang cocok tidak diperluas ke isinya. Urutan: kelompok, yang
+/// dicentang di awal (R-22), skor menurun, path. `None` bila `batal` diset sebelum selesai (pencarian yang lebih baru).
 pub fn cari(trees: &[&Tree], kw: &str, o: &SearchOpts, batal: &AtomicBool) -> Option<HasilCari> {
     let Some(kw) = Kw::new(kw) else { return Some(HasilCari::default()) };
     let kw = &kw;
@@ -430,7 +494,8 @@ pub fn cari(trees: &[&Tree], kw: &str, o: &SearchOpts, batal: &AtomicBool) -> Op
                     dalam += 1;
                     atas = t.node(p).parent;
                 }
-                Some(Calon { tree: ti as u32, id, dalam, group, score })
+                let relevan = group == MatchGroup::Nama && relevan_awal(t, id, kw, &mut b.cased);
+                Some(Calon { tree: ti as u32, id, dalam, group, score, relevan })
             })
             .flatten()
             .collect();
@@ -439,7 +504,7 @@ pub fn cari(trees: &[&Tree], kw: &str, o: &SearchOpts, batal: &AtomicBool) -> Op
     if batal.load(Relaxed) {
         return None;
     }
-    urut.par_sort_unstable_by(|a, b| a.group.cmp(&b.group).then_with(|| b.score.total_cmp(&a.score)).then_with(|| banding_path(trees, a, b)));
+    urut.par_sort_unstable_by(|a, b| a.group.cmp(&b.group).then_with(|| b.relevan.cmp(&a.relevan)).then_with(|| b.score.total_cmp(&a.score)).then_with(|| banding_path(trees, a, b)));
     let nama = urut.partition_point(|c| c.group == MatchGroup::Nama);
     let per_kelompok = [nama, urut.len() - nama];
     (!batal.load(Relaxed)).then_some(HasilCari { urut, per_kelompok })

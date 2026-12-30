@@ -118,7 +118,7 @@ function Isian({ p, judul }: { p: Pilihan; judul: string }) {
       <h2 id={judul} className="text-panel font-semibold text-text">Pindahkan {formatCount(paths.length)} item</h2>
       {p.ikut.size > 0 ? (
         <p className="text-small text-text">
-          <Num>{formatCount(p.ikut.size)}</Num> hasil ikut di dalam folder yang dipindahkan{bukan > 0 ? <>, termasuk <Num>{formatCount(bukan)}</Num> yang ditandai Bukan</> : null}.
+          <Num>{formatCount(p.ikut.size)}</Num> hasil ikut di dalam folder yang dipindahkan{bukan > 0 ? <>, termasuk <Num>{formatCount(bukan)}</Num> yang tidak dicentang</> : null}.
         </p>
       ) : null}
       {total > MAKS_HASIL ? <p className="text-small text-text"><CatatanBatas total={total} /></p> : null}

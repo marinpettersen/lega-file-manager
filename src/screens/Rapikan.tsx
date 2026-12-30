@@ -43,7 +43,7 @@ const KOLOM = "40px minmax(0,1fr) auto";
 const EKOR = 12;
 
 const judulGrup = (g: Grup, kw: string): string =>
-  ({ nama: `Nama mengandung “${kw}”`, mirip: "Nama mirip", arsip: "Ditemukan di dalam arsip", belum: "Arsip yang belum diperiksa", tertutup: "Tidak bisa dibuka" })[g];
+  ({ nama: `Nama mengandung “${kw}”`, lain: "Tengah kata atau folder program", mirip: "Nama mirip", arsip: "Ditemukan di dalam arsip", belum: "Arsip yang belum diperiksa", tertutup: "Tidak bisa dibuka" })[g];
 
 const toastGalat = (e: unknown) => useApp.getState().pushToast({ tone: "error", message: toAppError(e).pesan });
 
@@ -424,7 +424,7 @@ function hapusRelevan(): void {
     tidakLengkap: p.tidakLengkap,
     paths,
     peringatan: [
-      ...(bukan > 0 ? [`Ikut terhapus di dalam folder: ${formatCount(bukan)} hasil yang Anda tandai Bukan.`] : []),
+      ...(bukan > 0 ? [`Ikut terhapus di dalam folder: ${formatCount(bukan)} hasil yang tidak dicentang.`] : []),
       ...(otomatis > 0 ? [`${formatCount(otomatis)} item dicentang otomatis karena namanya cocok. Periksa daftarnya sebelum menghapus.`] : []),
       ...peringatanSalinan(paths),
     ],

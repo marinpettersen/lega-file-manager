@@ -33,6 +33,8 @@ const DASAR: Hit[] = [
   item("C:\\Contoh\\Unduhan\\zeta catatan.txt", 0.02),
   item("C:\\Contoh\\Unduhan\\zeta cadangan.zip", 184),
   item("C:\\Windows\\Temp\\zeta.log", 3, { protected: true }),
+  item("C:\\Contoh\\Aplikasi\\node_modules\\penata\\normalizeTailwind.js", 0.003, { relevant: false }),
+  item("C:\\Contoh\\Aplikasi\\node_modules\\rumus\\zeta.js", 0.005, { relevant: false }),
   item("C:\\Contoh\\Media\\zetta.pdf", 8, { group: "mirip", score: 0.93 }),
   item("C:\\Contoh\\Media\\ze-ta rekap.xlsx", 0.9, { group: "mirip", score: 0.95 }),
 ];
@@ -70,7 +72,7 @@ export function mockRapikan(cara: string | null) {
       .filter((h) => !ikutPergi(pergi, h.path))
       .filter((h) => (o.fuzzy || h.group !== "mirip") && (o.kind === "semua" || (o.kind === "folder") === h.is_dir))
       .filter((h) => !o.drives || o.drives.includes(h.root))
-      .sort((a, b) => a.group.localeCompare(b.group) * -1 || b.score - a.score || a.path.localeCompare(b.path));
+      .sort((a, b) => a.group.localeCompare(b.group) * -1 || Number(b.relevant) - Number(a.relevant) || b.score - a.score || a.path.localeCompare(b.path));
   }
 
   function rencana(paths: string[], dest: Dest): MovePlan {

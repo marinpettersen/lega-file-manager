@@ -2,6 +2,16 @@
 
 Entri terbaru di atas.
 
+## 2026-12-30 — Uji bersama 3: pindai satu drive penuh, dan centang otomatis Rapikan yang lebih hati-hati
+- **Uji di aplikasi rilis oleh pemilik:** satu drive internal dipindai penuh; jumlahnya sekitar 4 GB di bawah angka terpakai dari Windows dan ditandai "≥" karena ada 2 lokasi yang tidak terbaca (R-U5). Lama pindainya belum dicatat.
+- **Temuan** (R-22): di drive penuh, satu kata kunci pendek cocok di tengah nama file program di dalam `node_modules`, dan 72 item langsung tercentang. Satu klik "Pindahkan" bisa merusak proyek. Tidak ada yang sempat dipindahkan.
+- **Perbaikan** (R-22, SPEC diubah dengan persetujuan pemilik): hanya nama dengan kata kunci di awal kata dan di luar folder program yang dicentang. Sisanya tampil sesudahnya dengan judul "Tengah kata atau folder program", tanpa centang. Dihitung di `lega-core`; layar memakai nilai dari backend, bukan menebak dari kelompok.
+- Kalimat dialog "hasil yang Anda tandai Bukan" menjadi "hasil yang tidak dicentang", karena sekarang sebagian tidak dicentang oleh Lega sendiri.
+- **Bukti gagal:** `r22_hanya_kata_kunci_di_awal_kata_yang_dicentang`, `r22_isi_folder_program_tidak_dicentang_dan_tampil_sesudah_yang_dicentang`, dan `r22_nama_yang_tidak_dicentang_backend_tampil_terpisah_dan_tidak_ikut_dipindahkan` ditulis dan gagal sebelum kodenya diubah.
+- **Verifikasi:** `cargo test --workspace` lulus tanpa gagal, clippy `-D warnings` bersih, `npm test` 462 lulus, `tsc` bersih. P-4: 1 juta nama, 305 ms. Edge headless 1200x800 terang dan 960x600 gelap.
+- **Batasan:** file kode sumber milik pengguna sendiri di dalam proyek, di luar folder program, tetap dicentang kalau namanya cocok di awal kata.
+- **Checklist UI (R-U8):** *unslop*: pola judul kelompok yang sudah ada, tanpa warna baru. *NN/g:* pencegahan kesalahan, status terlihat. *Laws of UX:* kesamaan wilayah (yang aman dan yang perlu diperiksa dipisah). *ui-ux-pro-max:* pilihan awal yang aman untuk tindakan berisiko.
+
 ## 2026-12-30 — Uji bersama 2: Duplikat, Rapikan, pratinjau, dan peringatan pindaian usang di Rapikan
 - **Uji di aplikasi rilis oleh pemilik** (folder contoh sintetis), dicocokkan dengan isi disk dan Recycle Bin:
   - Duplikat: 2 grup, 11 MB; 3 salinan masuk Recycle Bin, satu per grup tetap ada (R-17, R-28).

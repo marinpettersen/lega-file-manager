@@ -2,6 +2,23 @@
 
 Entri terbaru di atas.
 
+## 2027-01-02 — Verifikasi v0.1: kecepatan pindai dan tinjauan semua layar
+- **Apa:** pindaian satu drive internal penuh (bukan C:, SSD NVMe) di aplikasi rilis dengan izin pemilik, hanya membaca; dan tinjauan tampilan semua layar. Hanya durasi, jumlah, dan memori yang dicatat.
+- **Hasil ukur:**
+  - **P-1 (indikasi, belum terbukti untuk C:):** lebih dari 1,3 juta file selesai dalam sekitar 75 detik, kira-kira dua jam sesudah laptop dinyalakan. Dengan laju itu 800 ribu file butuh sekitar 45 detik (target 2 menit). C: sendiri belum diukur, dan cache sistem tidak dijamin dingin karena satu folder besar di drive itu sempat dibaca sebelumnya.
+  - **P-2 (sebagian):** membuka File Besar saat pindaian berjalan langsung berhasil, dan jendela tidak pernah berstatus tidak merespons di 525 sampel (sekitar tiap 0,3 detik). Batas 100 ms tidak diukur, dan keadaan saat menghitung hash belum diuji pada data besar.
+  - **P-3:** memori privat `lega.exe` 265 MB sesudah pindaian. Puncaknya 483 MB, kurang dari satu detik, saat pohon disusun di akhir. Untuk lebih dari 1,3 juta file itu setara paling banyak sekitar 200 MB dan 370 MB per satu juta, di bawah target 400 MB. Proses WebView2 tidak ikut dihitung.
+  - **P-4:** 305 ms untuk 1 juta nama (diukur 2026-12-30).
+- **Cara mengukur:** contoh memori dan waktu CPU proses sekitar tiap 0,3 detik; akhir pindaian dibaca dari saat CPU kembali diam.
+- **Checklist UI (R-U8):** Peta Disk, File Besar, Duplikat (sedang mencari), Rapikan, Riwayat, dialog hapus, dialog kosongkan karantina, belum dipindai, dan memindai; masing-masing terang dan gelap di 1200x800 dan 960x600 dengan data contoh.
+  - *unslop:* tidak ada gradien, kilau, huruf kapital paksa, atau emoji buatan aplikasi; warna penuh hanya di treemap. Tidak ada yang perlu dirombak.
+  - *ui-ux-pro-max:* urutan prioritas 1 sampai 10 dilihat dari gambar; tidak ada teks terpotong tanpa elipsis atau gulir mendatar. Kontras tidak diukur ulang di tinjauan ini.
+  - *NN/g:* status terlihat (progres, "Hampir penuh", "tidak lengkap"), pencegahan kesalahan (fokus awal di "Batal"). Satu kekurangan di bawah.
+  - *Laws of UX:* Fitts (aksi utama di tempat tetap), Hick (satu aksi utama per layar), kesamaan wilayah (kartu drive dan kelompok hasil).
+- **Kecil, ditunda:** saat pindaian pertama masih berjalan, File Besar, Duplikat, dan Rapikan tetap menulis "Belum ada hasil pindaian" dengan tombol "Pindai" aktif. Menekannya hanya memunculkan pemberitahuan bahwa pemindaian lain sedang berjalan. Judul kolom "Paling hemat dulu" terlipat dua baris di 960x600.
+- **Kode:** hanya catatan R-37 di `spec_trace` yang diperbarui (PDF, PNG, dan WAV sudah dicek di aplikasi). `cargo test -p lega-core --test spec_trace` 5 lulus.
+- **Masih belum diuji di aplikasi asli:** drive USB, kapasitas Recycle Bin terlampaui, mengosongkan Recycle Bin dan karantina, menutup jendela saat menghapus, "Buka" dan "Buka di Explorer", video, HEIC, Office, dan OneDrive sungguhan.
+
 ## 2026-12-30 — Uji bersama 5: perbaikan tinjauan akhir di aplikasi rilis
 - **Apa:** build rilis dari `e2dab7c` dicoba di folder contoh sintetis (R-17, R-22, R-27, R-34).
 - **Hasil:**

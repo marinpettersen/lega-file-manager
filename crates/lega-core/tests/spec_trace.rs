@@ -24,7 +24,7 @@ const SEBAGIAN: &[(&str, &str, &str)] = &[
     ("R-32", "karantina, urungkan, dan kosongkan karantina teruji di folder sementara dan layar tiruan; drive tanpa Recycle Bin sungguhan (USB exFAT) belum dicek", "cek manual bersama pemilik"),
     ("R-38", "\"Buka\" dan \"Buka di Explorer\" teruji di layar yang memakainya; membuka Windows sungguhan hanya dicek manual (test memakai perekam `shell::rekaman`); detail Riwayat tidak punya tombol ini", "cek manual bersama pemilik"),
     ("AC-17b", "teks toast dan ringkasan teruji dengan jawaban tiruan; angka ruang yang diukur dari drive sungguhan baru terlihat saat pemilik mengosongkan", "cek manual bersama pemilik"),
-    ("R-37", "semua jenis pratinjau teruji dengan jawaban tiruan (komponen `Preview`); penampil PDF WebView2, pemutar video/audio, dan skema `lega` di aplikasi nyata belum dicek", "cek manual bersama pemilik"),
+    ("R-37", "semua jenis pratinjau teruji dengan jawaban tiruan (komponen `Preview`); PDF, PNG, dan WAV sudah tampil di aplikasi nyata (DEV-LOG Uji bersama 2); video, HEIC, dan Office sungguhan belum dicek", "cek manual bersama pemilik"),
 ];
 
 fn is_alnum(b: u8) -> bool {

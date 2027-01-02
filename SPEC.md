@@ -123,7 +123,7 @@ lega/
 
 ### Peta Disk
 - **R-7** Treemap memakai algoritma squarified. Isinya anak langsung dari folder yang sedang dibuka. Anak yang ukurannya di bawah 0,5% dari folder digabung jadi petak "Lainnya".
-- **R-8** Klik petak folder untuk masuk ke folder itu. Breadcrumb dipakai untuk naik, dan tombol Backspace naik satu level. Petak atau baris yang dipilih ditandai dengan garis tepi tebal.
+- **R-8** Klik petak folder untuk masuk ke folder itu. Breadcrumb, tombol kembali di sebelah kirinya, dan tombol Backspace dipakai untuk naik; tombol kembali dan Backspace naik satu tingkat. Petak atau baris yang dipilih ditandai dengan garis tepi tebal.
 - **R-9** Warna petak mengikuti **kategori dominan menurut byte** di dalamnya. Kategorinya: Aplikasi & cache, Dokumen, Media, Arsip & unduhan, Kode & toolchain, Lainnya. Pemetaan ekstensi ke kategori ada di satu tabel di `lega-core`.
 - **R-10** Tabel di bawah treemap berisi nama, ukuran, porsi (bilah + %), jumlah file, dan waktu diubah. Bisa diurutkan per kolom, defaultnya dari ukuran terbesar.
 
@@ -162,10 +162,17 @@ lega/
 - **R-21** Pemeriksaan arsip hanya membaca daftar entri, tidak mengekstrak:
   - zip dan 7z dibaca dari direktori atau header-nya;
   - tar.gz perlu didekompresi berurutan, jadi hanya diperiksa kalau ukurannya ≤ 2 GB (ambang ini bisa diubah);
-  - arsip yang lebih besar, terenkripsi, atau rusak tetap tampil dengan keterangan "Tidak diperiksa: terlalu besar", "Terkunci", atau "Rusak".
+  - arsip yang lebih besar, terenkripsi, atau rusak tetap tampil dengan keterangan "Tidak diperiksa: terlalu besar", "Terkunci", atau "Rusak";
+  - isi tar.gz setelah didekompresi dibatasi 16 GB sebagai pengaman terhadap arsip yang mengembang tidak wajar. Arsip yang melewatinya tetap tampil dengan keterangan "Tidak diperiksa: terlalu besar";
+  - arsip OneDrive yang hanya tersimpan online tidak dibuka, karena membukanya berarti mengunduhnya. Arsip ini tetap tampil dengan keterangan "Tidak diperiksa: hanya tersimpan online";
+  - arsip yang sedang dipakai aplikasi lain atau tidak boleh diakses tetap tampil dengan keterangan "Tidak bisa dibuka", bukan "Rusak".
 
   Pemeriksaan berjalan di latar dengan progres dan bisa dibatalkan.
-- **R-22** Status awal "Relevan": kelompok 1 dicentang, kelompok 2 dan 3 tidak dicentang. Pengguna menandai Relevan atau Bukan lewat checkbox atau tombol di panel pratinjau.
+- **R-22** Status awal "Relevan": item kelompok 1 dicentang hanya kalau memenuhi dua syarat berikut. Kelompok 2 dan 3 tidak dicentang.
+  1. Kata kuncinya ada di **awal kata** pada nama. Awal kata adalah awal nama, sesudah pemisah, pergantian huruf dan angka, atau batas camelCase. Contoh untuk `zeta`: `zeta_notulen` dan `ProyekZeta` dicentang, `normalizeTailwind` tidak. Aksara tanpa huruf besar-kecil selalu dianggap awal kata.
+  2. Item itu **bukan folder program dan tidak berada di dalamnya**. Folder program adalah folder yang namanya diawali titik (misalnya `.git`, `.venv`), `node_modules`, `bower_components`, `site-packages`, `dist-packages`, `__pycache__`, `venv`, `AppData`, `ProgramData`, `Program Files`, `Program Files (x86)`, dan `$Recycle.Bin`. Yang diperiksa hanya folder di bawah akar pindaian, karena akar itu dipilih sendiri oleh pengguna.
+
+  Item kelompok 1 yang tidak memenuhi syarat tetap ditampilkan di bawahnya dengan judul sendiri. Pengguna menandai Relevan atau Bukan lewat checkbox atau tombol di panel pratinjau.
 - **R-23** Hanya item yang dicentang Relevan yang dipindahkan, dan tujuannya bisa salah satu dari:
   - **folder yang sudah ada** di drive mana saja, dipilih lewat dialog folder Windows atau daftar "Terakhir dipakai" (maksimal 5);
   - **folder baru**: nama yang diisi pengguna di dalam folder induk pilihan, di drive mana saja.
@@ -230,6 +237,7 @@ lega/
 - **R-U1** Token warna dan tipografi mengikuti Figma draf 3, frame "11 · Tipografi":
   - netral ink (`#F5F7FA` / `#FFFFFF` / `#ECEFF4`, teks `#111827` / `#4B5565` / `#6B7487`), aksen `#2563EB`, positif `#16A34A`, negatif `#DC2626`;
   - tema gelap (frame 10): halaman `#0B0D14`, sisi `#07080D`, kartu `#11141C`, naik `#1A1E28`, teks `#EEF0F5` / `#A3A9B8` / `#7A8296`, aksen `#3B82F6`, positif `#4CC38A`, negatif `#E5484D`; garis tipis memakai warna teks dengan opasitas 10%;
+  - turunan untuk keterbacaan (terang / gelap): teks aksen `#1D4ED8` / `#93C5FD`, teks positif kecil `#15803D` / `#4CC38A`, teks di atas aksen dan di atas negatif `#FFFFFF` / `#07080D`;
   - tema mengikuti pengaturan terang/gelap Windows;
   - tidak boleh menulis warna literal di komponen, semua lewat token.
 - **R-U2** Tipografi:
@@ -237,11 +245,11 @@ lega/
   - skala (ukuran/tinggi baris dalam px): 24/32 judul, 16/24 panel, 14/20 isi, 13/20 teks kedua, 12/16 meta;
   - ketebalan maksimal 600;
   - path ditulis dengan Plex Sans, dipotong di tengah, dan versi lengkapnya muncul di tooltip;
-  - angka memakai satu format Indonesia (`61,2 GB`, `412.380`).
+  - angka memakai satu format Indonesia (`61,2 GB`, `412.380`). Ukuran ditulis dengan paling banyak satu angka desimal, dan ",0" tidak ditulis (`270 GB`, bukan `270,0 GB`).
 - **R-U3** Jarak kelipatan 4 px. Baris tabel 40 px, baris dua tingkat 52 px, menu 36 px. Sudut: kontrol 8, kartu 12, dialog 16. Teks tidak pernah dipaksa huruf kapital.
 - **R-U4** Warna penuh hanya dipakai di treemap dan angka "dibebaskan". Aksen hanya untuk aksi utama, pilihan, dan progres. Merah hanya untuk hapus.
 - **R-U5** Teks UI berbahasa Indonesia dengan kalimat aktif, dan tombol menyebut aksinya. Data yang tidak diketahui ditulis "Tidak tersedia", tidak boleh 0.
-- **R-U6** Pintasan keyboard: Backspace (naik folder), Del (dialog hapus), Enter (konfirmasi), Esc (batal/tutup), Ctrl+Z (urungkan).
+- **R-U6** Pintasan keyboard: Backspace (naik folder), Del (dialog hapus), Enter (menjalankan tombol yang sedang fokus), Esc (batal/tutup), Ctrl+Z (urungkan). Di dialog hapus dan dialog pengosongan, fokus awal ada di "Batal", jadi Enter membatalkan.
 - **R-U7** Daftar panjang (tabel, hasil, grup) divirtualisasi supaya 100 ribu baris tetap lancar.
 - **R-U8** Setiap penyerahan UI melewati pemeriksaan skill ui-ux-pro-max dan unslop, heuristik NN/g, dan Laws of UX. Hasil pemeriksaannya dicatat di DEV-LOG.
 
@@ -278,7 +286,7 @@ lega/
 | AC-18 | Catatan riwayat ditulis sebelum operasi dimulai; operasi yang terputus tetap terlihat dengan status "Tidak selesai" | R-33 |
 | AC-19 | Urungkan pindah mengembalikan semua item ke path asal | R-34 |
 | AC-20 | Pratinjau teks dibatasi 64 KB, docx menampilkan teks paragraf, dan kata kunci disorot | R-36, R-37 |
-| AC-21 | Format angka Indonesia (`61,2 GB`, `412.380`) dan path dipotong di tengah | R-U2 |
+| AC-21 | Format angka Indonesia (`61,2 GB`, `270 GB`, `412.380`) dan path dipotong di tengah | R-U2 |
 | AC-22 | Tidak ada warna literal di komponen; tema terang dan gelap sama-sama terbaca | R-U1 |
 
 ## 10. Cara kerja & pengujian
@@ -340,6 +348,19 @@ Penghapusannya tetap lewat R-28 sampai R-35.
 ## 13. Deviasi dari desain Figma
 
 - Layar 9: toast setelah hapus diganti dari "4,2 GB dibebaskan" menjadi "4,2 GB dipindahkan ke Recycle Bin" (R-30). Info Recycle Bin per drive dan tombol "Kosongkan Recycle Bin" (R-31a) belum digambar di Figma. Letaknya: di bawah setiap drive di sisi kiri, dan di kepala halaman Riwayat.
+
+### Deviasi dari aturan (disetujui pemilik, 2026-12-14)
+- **R-3 (hardlink):** deteksi hardlink hanya dilakukan untuk file berukuran ≥ 1 MiB. Hardlink ke file yang lebih kecil bisa terhitung lebih dari sekali, dengan selisih paling beberapa KB. Alasannya: membuka handle untuk setiap file akan memperlambat pindaian jauh melebihi target P-1.
+- **R-3 (placeholder cloud):** file OneDrive yang hanya tersimpan online dihitung 0 B, karena tidak memakai ruang di disk lokal. Yang dimaksud adalah file dengan atribut `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN`, atau `OFFLINE`. File tetap masuk jumlah file, dan foldernya tetap ditelusuri. File yang sudah diunduh tetap dihitung dengan ukuran logisnya.
+- **AC-13 (pindah antar drive):** ada dua jenis item di dalam folder yang tidak ikut dipindah. Keduanya tetap di folder asal dan dilaporkan di ringkasan:
+  - **Symlink, junction, dan mount point.** Lega tidak mengikutinya.
+  - **File OneDrive yang hanya tersimpan online.** Lega tidak membacanya, karena membacanya akan memicu unduhan.
+
+  Karena itu, folder asal bisa tidak hilang sepenuhnya. Pindah di drive yang sama tetap memakai rename, sehingga semua isinya ikut pindah.
+- **R-2 (reparse point):** tautan yang tidak diikuti adalah reparse point jenis *name surrogate*, yaitu symlink, junction, dan mount point. Reparse point lain, seperti placeholder cloud dan dedup, dipindai seperti biasa.
+- **R-37 (isi arsip, disetujui 2026-12-15):** entri arsip yang berupa foto HEIC, arsip lain, atau jenis yang tidak punya pratinjau sendiri hanya menampilkan keterangan. Thumbnail Windows Shell membutuhkan file di disk, sedangkan Lega tidak mengekstrak apa pun saat pratinjau (R-36). Entri foto jpg/png/webp/gif/bmp, PDF, video, audio, teks, docx, dan xlsx tetap bisa dipratinjau sampai 20 MB. File yang tidak berada di dalam arsip tidak terpengaruh.
+- **R-14 (file yang sama di dua alamat, disetujui 2026-12-16):** satu file fisik yang terlihat di dua alamat bukan duplikat dan hanya dihitung sekali. Contohnya hardlink, atau folder yang sama dipindai lewat drive jaringan, `subst`, atau junction. Alasannya: menghapus salah satu alamatnya tidak mengosongkan ruang, atau malah menghapus satu-satunya file.
+- **R-17 (identitas file tidak terbaca, disetujui 2026-12-16):** sebelum menghapus duplikat, Lega membandingkan identitas file di disk (volume dan file ID). Kalau Lega tidak bisa memastikan bahwa salinan yang dihapus berbeda dari yang disimpan, misalnya di sebagian drive jaringan, penghapusannya ditolak disertai alasannya. File itu tetap bisa dihapus manual lewat Explorer.
 
 ## 14. Diserahkan ke builder
 
